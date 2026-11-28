@@ -32,8 +32,8 @@ jobs:
         with:
           url: https://sessionly.example.com
           token: ${{ secrets.SESSIONLY_TOKEN }}
-          # Every file that holds Sessionly jobs, on every Sessionly job (see CI below).
-          sessionly-workflows: sessionly.yml, sessionly-nightly.yml, sessionly-ci.yml
+          # The other files that hold Sessionly jobs, by your names (see CI below).
+          sessionly-workflows: sessionly-nightly.yml, sessionly-ci.yml
 ```
 
 1. On the server's Team page, create a token with the role **CI** and save it as the
@@ -70,7 +70,7 @@ shows a warning that the token is missing.
 | `fix-words` | | Words that make a later commit a fix, separated by commas, in place of the default list. |
 | `bug-labels` | | Words that make a linked issue's label a bug label, separated by commas, in place of the default list. |
 | `ci` | `true` | Read what CI made of the pull request's commits: when it is reported, on `workflow_run`, and on the scheduled run. Needs `checks: read` and `statuses: read`, and `actions: read` to tell Sessionly's own runs apart and to read merge commits (see below). |
-| `sessionly-workflows` | | The workflow files that hold only Sessionly's jobs (`sessionly.yml`, or `.github/workflows/sessionly.yml`), separated by commas or new lines: their runs are left out of the CI it reads, in place of this run's own file. See below. |
+| `sessionly-workflows` | | The other workflow files that hold Sessionly's jobs (`sessionly-nightly.yml`, or `.github/workflows/sessionly-nightly.yml`), separated by commas or new lines: their runs are left out of the CI it reads, with this run's own file's; `none` for no file at all. See below. |
 | `ci-ignore` | | Checks and statuses to leave out, by name, separated by commas or new lines; `*` stands for any text. Sessionly's own workflow runs are left out by file (`sessionly-workflows`), not here. |
 | `ci-only` | | Count only the checks and statuses named here (as `ci-ignore` names them). |
 | `ci-check-names` | `false` | Also send the names of the checks that failed on a red commit (at most 20, each cut to 100 characters). Off by default: names can carry the names of clients, environments or systems. |
@@ -87,6 +87,7 @@ A manually started workflow can report existing pull requests: one by its number
 with `all`, or those numbered from one to another with `20-60`.
 
 ```yaml
+# in .github/workflows/sessionly.yml, beside the report job
 on:
   workflow_dispatch:
     inputs:
@@ -108,7 +109,7 @@ jobs:
           token: ${{ secrets.SESSIONLY_TOKEN }}
           pr-number: ${{ inputs.number }}
           backfill: true
-          sessionly-workflows: sessionly.yml, sessionly-nightly.yml, sessionly-ci.yml
+          sessionly-workflows: sessionly-nightly.yml, sessionly-ci.yml
 ```
 
 Reporting several is for bringing a repository up to date: after adding the Action, or after
@@ -167,7 +168,7 @@ jobs:
         with:
           url: https://sessionly.example.com
           token: ${{ secrets.SESSIONLY_TOKEN }}
-          sessionly-workflows: sessionly.yml, sessionly-nightly.yml, sessionly-ci.yml
+          sessionly-workflows: sessionly.yml, sessionly-ci.yml
 ```
 
 Counting after merge needs `contents: read`; reading later commits also needs the checkout
@@ -238,20 +239,20 @@ for approval when its pull request is closed) is left out as nothing.
 
 **Sessionly's own runs are left out by workflow file.** The Action asks GitHub which workflow
 run each of a commit's checks is from (`actions: read`), and leaves out the runs of the files
-that hold Sessionly's jobs: this run's own file, or, where `sessionly-workflows` is set, exactly
-the files it names. So keep the Sessionly jobs in workflow files of their own, as the examples
-here are, and with Sessionly's jobs in several files set `sessionly-workflows` to all of them on
-every Sessionly job (the examples name their three: `sessionly.yml`, `sessionly-nightly.yml`,
-`sessionly-ci.yml`), since each run knows only its own file. A reusable workflow runs as its
-caller's file: name that one; the reusable file matches nothing. Where a Sessionly job has to
-sit in a CI workflow, set `sessionly-workflows` to the files that hold only Sessionly jobs (or
-to `none`): then that CI file's jobs count, and only this job's own check run (the
-`check-run-id` input, which the workflow run fills in) is left out of it. On a pull request
-event, where this run's check runs are on the head it reads, a CI job of this run in a file not
-named is seen, and that file is then read but for the check runs named as this job, with a
-warning once to set `sessionly-workflows`; on other events the file goes whole. Without
-`actions: read`, only this job's own check run and skipped runs are left out, workflow runs that
-never had jobs are not counted, the run warns once, and the CI of merge commits is not known.
+that hold Sessionly's jobs: this run's own file, and the files `sessionly-workflows` adds
+(`none` for no file at all). So keep the Sessionly jobs in workflow files of their own, as the
+examples here are, and with them in several files have each job add the others (the examples
+do, by their file names: `sessionly.yml`, `sessionly-nightly.yml` and `sessionly-ci.yml`; use
+yours). A Sessionly job that has to sit in a CI workflow: on a pull request event, where this
+run's check runs are on the head it reads, a CI job of this run in its file is seen, and the
+file is then read but for the check runs named as this job (the `check-run-id` input, which the
+workflow run fills in), with a warning once; on other events the file goes whole, so keep such a
+job out of the schedule and `workflow_run` files, or set `sessionly-workflows: none`, which
+leaves out only this job's own check run and skipped runs. A reusable workflow runs as its
+caller's file: a caller that holds only Sessionly jobs is this run's own file, and needs no
+naming; one called from a CI file is the CI-file case. Without `actions: read`, only this job's
+own check run and skipped runs are left out, workflow runs that never had jobs are not counted,
+the run warns once, and the CI of merge commits is not known.
 
 It is read three ways, each needing `checks: read` and `statuses: read`; without them the run
 warns once and CI is not known, and nothing else is affected:
@@ -286,14 +287,14 @@ warns once and CI is not known, and nothing else is affected:
           with:
             url: https://sessionly.example.com
             token: ${{ secrets.SESSIONLY_TOKEN }}
-            sessionly-workflows: sessionly.yml, sessionly-nightly.yml, sessionly-ci.yml
+            sessionly-workflows: sessionly.yml, sessionly-nightly.yml
   ```
 
 - **On the scheduled run**, apart from counting and later commits and needing no checkout: the
   heads still pending (reported in the last 7 days) and the merge commits of merged pull
-  requests with agent lines merged in the last 7 days, not read yet or read while still
-  running; 50 of each a run. After that a merge is not asked for again, and one read as still
-  running by then has none to go by.
+  requests with agent lines whose merge commit was first reported in the last 7 days, not read
+  yet or read while still running: 50 heads and 50 merge commits a run. A merge commit not read
+  in its 7 days is not asked for again, and one read as still running by then has none to go by.
 
 This job's own check run is known by the `check-run-id` input, which the workflow run fills in
 (or, given none, by the run's page). A state that came out one way or the other is replaced only
