@@ -62,9 +62,9 @@ const PATCH_TOOL: &str = "apply_patch";
 /// start and end are looked at as a shell command's are.
 pub const TURN_TOOL: &str = "Turn";
 
-/// How long looking at the working tree may take for one event. A hook must
-/// not stall the session: past this, the look is abandoned and no more are
-/// tried in that session.
+/// How long one look at the working tree may take. A hook must not stall
+/// the session. A look that runs out of time is tried once more; a
+/// repository that misses both is left alone.
 const BUDGET: Duration = Duration::from_secs(5);
 
 /// A comparison longer than this is not stored.
@@ -115,7 +115,7 @@ struct State {
     at: u64,
     /// Shell commands that have begun and not ended.
     open: u32,
-    /// Repositories where looking took too long once: there it is not tried again.
+    /// Repositories a look could not be finished for, twice: there it is not tried again.
     too_slow: Vec<String>,
     /// Files the agent's file tools are changing or changed lately.
     edited: Vec<Edited>,
@@ -499,7 +499,7 @@ fn shell(
             ..State::default()
         };
     }
-    let git = Git {
+    let mut git = Git {
         root,
         dir,
         deadline: Instant::now() + BUDGET,
@@ -508,7 +508,20 @@ fn shell(
     let head_before = state.head.take();
     let seen_before = state.seen_at;
     let mut said = None;
-    match git.snapshot() {
+    // One look that runs out of time is tried again. Git killed at the
+    // deadline leaves its index lock, and a busy machine is not a
+    // repository to leave alone.
+    let read = match git.snapshot() {
+        Err(Stop::TimedOut) => {
+            let mut lock = git.index().into_os_string();
+            lock.push(".lock");
+            let _ = fs::remove_file(lock);
+            git.deadline = Instant::now() + BUDGET;
+            git.snapshot()
+        }
+        other => other,
+    };
+    match read {
         Ok((tree, head)) => {
             // Only what changed while a shell command ran is the command's:
             // without its start having been seen, the last look may be from
@@ -1468,6 +1481,52 @@ mod tests {
             "{said}"
         );
         assert_eq!(said["changes"].as_array().unwrap().len(), 1);
+    }
+
+    /// Git that sleeps for 6s the first time it is run, then is git again.
+    /// Dropped at the end of the test, so later tests on this thread run git.
+    #[cfg(unix)]
+    struct SlowOnce(#[allow(dead_code)] tempfile::TempDir);
+
+    #[cfg(unix)]
+    impl SlowOnce {
+        fn arm() -> SlowOnce {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("git");
+            let flag = dir.path().join("slept");
+            let text = format!(
+                "#!/usr/bin/env bash\nif [ ! -e {flag:?} ]; then touch {flag:?}; sleep 6; fi\nexec git \"$@\"\n"
+            );
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::git::run_instead(Some(path));
+            SlowOnce(dir)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for SlowOnce {
+        fn drop(&mut self) {
+            crate::git::run_instead(None);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_look_that_runs_out_of_time_once_is_tried_again() {
+        let repo = Repo::new();
+        let _slow = SlowOnce::arm();
+        // The opening look is killed at the budget. The try after it reads
+        // the tree, so what the command changed is still said.
+        let said = repo.command(|| repo.write("old.txt", "one\n"));
+        assert_eq!(repo.changes(said), [file("old.txt", "M", &["-two"])]);
+        // And the repository is not left alone afterwards.
+        let said = repo.command(|| repo.write("old.txt", "one\ntwo\nthree\n"));
+        assert_eq!(
+            repo.changes(said),
+            [file("old.txt", "M", &["+two", "+three"])]
+        );
     }
 
     #[test]
