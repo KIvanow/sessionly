@@ -774,7 +774,7 @@ async function readOutcomes(db: OrgDb, chosen: { sql: string; params: unknown[] 
   // A head whose CI came out one way or the other: only then is where a session's lines arrived worth reading.
   const judged = `EXISTS (SELECT 1 FROM pull_heads k WHERE k.org_id = r.org_id AND k.repo = r.repo AND k.number = r.number AND k.ci_state IN ('success', 'failure'))`;
   const pulls = await db.query(
-    `SELECT p.repo, p.number, p.merged_at, p.outcomes_scanned_until, p.merge_ci, ${READABLE} AS readable,
+    `SELECT p.repo, p.number, p.merged_at, p.outcomes_scanned_until, p.merge_ci, coalesce(p.merge_known_at, p.merged_at) AS merge_known_at, ${READABLE} AS readable,
             CASE WHEN p.changed THEN p.last_files END AS last_files, CASE WHEN p.changed THEN p.common_lines END AS common_lines
      FROM (SELECT r.*, ${changed} AS changed FROM pull_requests r ${chosen.sql}) p
      WHERE p.state = 'merged' AND p.merged_at IS NOT NULL
@@ -847,7 +847,7 @@ async function readOutcomes(db: OrgDb, chosen: { sql: string; params: unknown[] 
       commits: kept.map((row) => split(row, its, copies!)),
       // What CI said of its heads and its merge commit, and where each session's lines arrived.
       heads: pushed.map((h) => h.state),
-      merge_ci: mergeCiOf(p.merge_ci, time(p.merged_at), now)?.state ?? null,
+      merge_ci: mergeCiOf(p.merge_ci, time(p.merge_known_at), now)?.state ?? null,
       arrived: new Map(its.map((h) => [holderKey(h), redOnArrival(pushed, at, h.matched)])),
     };
   });

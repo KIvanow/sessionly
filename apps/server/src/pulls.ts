@@ -815,16 +815,17 @@ export function checkReport(body: unknown): PullReport {
   if (!r || typeof r !== "object") fail("the report is not an object");
   const text = (key: string) => (typeof r[key] === "string" && r[key] !== "" ? (r[key] as string) : fail(`${key} is required`));
   const optional = (key: string) => (typeof r[key] === "string" && r[key] !== "" ? (r[key] as string) : null);
+  // Whole numbers, as kept: a Postgres integer.
   const whole = (key: string) => {
     const n = r[key] ?? 0;
-    return Number.isInteger(n) && (n as number) >= 0 ? (n as number) : fail(`${key} must be a whole number`);
+    return Number.isInteger(n) && (n as number) >= 0 && (n as number) <= MOST_COUNT ? (n as number) : fail(`${key} must be a whole number of at most ${MOST_COUNT}`);
   };
   const when = (key: string, required: boolean) => {
     const value = optional(key);
     if (!value) return required ? fail(`${key} is required`) : null;
     return Number.isNaN(Date.parse(value)) ? fail(`${key} is not a time`) : new Date(value).toISOString();
   };
-  if (!Number.isInteger(r.number) || (r.number as number) < 1) fail("number must be a pull request number");
+  if (!Number.isInteger(r.number) || (r.number as number) < 1 || (r.number as number) > MOST_COUNT) fail("number must be a pull request number");
   const state = r.state === "open" || r.state === "merged" || r.state === "closed" ? r.state : fail("state must be open, merged or closed");
   const aliases = r.aliases ?? [];
   if (!Array.isArray(aliases) || aliases.length > 20 || !aliases.every((a) => typeof a === "string" && a !== "")) {
@@ -1465,6 +1466,8 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
     base_ref: report.base_ref,
     head_sha: report.head_sha ?? null,
     merge_commit_sha: report.merge_commit_sha ?? null,
+    // When the commit it was merged as was first known: kept from the first report that named it.
+    merge_known_at: report.state === "merged" && report.merge_commit_sha ? new Date().toISOString() : null,
     created_at: report.created_at,
     merged_at: report.merged_at,
     closed_at: report.closed_at,
@@ -1521,7 +1524,9 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
         ? `coalesce(EXCLUDED.head_sha, pull_requests.head_sha)`
         : name === "merge_commit_sha"
           ? `CASE WHEN EXCLUDED.state = 'merged' THEN coalesce(EXCLUDED.merge_commit_sha, pull_requests.merge_commit_sha) END`
-          : `EXCLUDED.${name}`;
+          : name === "merge_known_at"
+            ? `CASE WHEN EXCLUDED.state = 'merged' THEN coalesce(pull_requests.merge_known_at, EXCLUDED.merge_known_at) END`
+            : `EXCLUDED.${name}`;
   await db.query(
     `INSERT INTO pull_requests (${names.join(", ")})
      VALUES (${names.map((name, i) => `$${i + 1}${casts[name] ?? ""}`).join(", ")})

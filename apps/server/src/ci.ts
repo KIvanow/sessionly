@@ -86,7 +86,8 @@ async function agePending(db: OrgDb, repo: string): Promise<void> {
   );
   await db.query(
     `UPDATE pull_requests SET merge_ci = merge_ci || '{"state": "none"}'::jsonb
-     WHERE org_id = $1 AND repo = $2 AND state = 'merged' AND merge_ci->>'state' = 'pending' AND merged_at < now() - make_interval(days => ${PENDING_DAYS})`,
+     WHERE org_id = $1 AND repo = $2 AND state = 'merged' AND merge_ci->>'state' = 'pending'
+       AND coalesce(merge_known_at, merged_at) < now() - make_interval(days => ${PENDING_DAYS})`,
     [db.orgId, repo],
   );
 }
@@ -96,9 +97,10 @@ async function agePending(db: OrgDb, repo: string): Promise<void> {
  * pending (reported in the last `PENDING_DAYS`; older ones are taken to
  * have none first), and the commits merged pull requests with agent lines
  * were merged as, of which nothing is known yet or only that CI was
- * pending, merged in the last `PENDING_DAYS` (one the Action could not
- * read by then is not asked for again, as a head is not). Oldest first,
- * `DUE_AT_ONCE` of each. No hashes.
+ * pending, whose merge commit was first reported in the last `PENDING_DAYS`
+ * (one the Action could not read by then is not asked for again, as a head
+ * is not; one reported long after merging, a backfill, has its days from
+ * the report). Oldest first, `DUE_AT_ONCE` of each. No hashes.
  */
 export async function ciDue(db: OrgDb, repo: string): Promise<PullCiDue> {
   await agePending(db, repo);
@@ -112,7 +114,7 @@ export async function ciDue(db: OrgDb, repo: string): Promise<PullCiDue> {
     `SELECT p.number, p.merge_commit_sha AS sha, p.base_ref FROM pull_requests p
      WHERE p.org_id = $1 AND p.repo = $2 AND p.state = 'merged' AND p.merged_at IS NOT NULL AND p.merge_commit_sha IS NOT NULL
        AND (p.merge_ci IS NULL OR p.merge_ci->>'state' = 'pending')
-       AND p.merged_at >= now() - make_interval(days => ${PENDING_DAYS})
+       AND coalesce(p.merge_known_at, p.merged_at) >= now() - make_interval(days => ${PENDING_DAYS})
        AND EXISTS (SELECT 1 FROM pull_sessions s WHERE s.org_id = p.org_id AND s.repo = p.repo AND s.number = p.number AND ${KEPT})
      ORDER BY p.merged_at, p.number LIMIT ${DUE_AT_ONCE}`,
     [db.orgId, repo],
@@ -218,14 +220,15 @@ export function ciOfRow(row: Record<string, unknown>, now: number): PullCi {
 
 /**
  * The merge commit's CI as kept (`merge_ci`), checked field by field: null
- * where none was. One read as pending `PENDING_DAYS` after merging or more
- * has none, as a head would (the schedule writes that; this reads it so).
+ * where none was. One read as pending `PENDING_DAYS` or more after the
+ * merge commit was first known (`since`) has none, as a head would (the
+ * schedule writes that; this reads it so).
  */
-export function mergeCiOf(value: unknown, mergedAt: number | null = null, now = Date.now()): PullCi | null {
+export function mergeCiOf(value: unknown, since: number | null = null, now = Date.now()): PullCi | null {
   const kept = json<Record<string, unknown> | null>(value);
   if (!kept || typeof kept !== "object" || typeof kept.state !== "string") return null;
   let state = (["pending", "success", "failure", "none"] as CiState[]).includes(kept.state as CiState) ? (kept.state as CiState) : "none";
-  if (state === "pending" && mergedAt != null && now >= mergedAt + PENDING_DAYS * DAY) state = "none";
+  if (state === "pending" && since != null && now >= since + PENDING_DAYS * DAY) state = "none";
   const count = (n: unknown): number | null => (typeof n === "number" && Number.isFinite(n) ? n : null);
   const names = Array.isArray(kept.failed_checks) ? kept.failed_checks.filter((n): n is string => typeof n === "string") : [];
   return {
@@ -249,13 +252,13 @@ export async function ciOf(
   repo: string,
   number: number,
   now = Date.now(),
-): Promise<{ heads: PullHead[]; merge_ci: PullCi | null; merge_commit_sha: string | null; red_on_arrival: Map<string, boolean | null> }> {
+): Promise<{ heads: PullHead[]; merge_ci: PullCi | null; merge_commit_sha: string | null; merge_known_at: string | null; red_on_arrival: Map<string, boolean | null> }> {
   const rows = await db.query(
     `SELECT sha, first_reported_at, ci_state, ci_failed, ci_total, ci_cancelled, ci_checked_at, failed_checks, hashes
      FROM pull_heads WHERE org_id = $1 AND repo = $2 AND number = $3 ORDER BY first_reported_at, sha`,
     [db.orgId, repo, number],
   );
-  const [pull] = await db.query(`SELECT merge_ci, merge_commit_sha, merged_at FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`, [db.orgId, repo, number]);
+  const [pull] = await db.query(`SELECT merge_ci, merge_commit_sha, coalesce(merge_known_at, merged_at) AS merge_known_at FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`, [db.orgId, repo, number]);
   const read: HeadRead[] = rows.map((row) => ({
     sha: String(row.sha),
     first_reported_at: time(row.first_reported_at),
@@ -269,8 +272,9 @@ export async function ciOf(
   );
   return {
     heads: rows.map((row) => ({ sha: String(row.sha), first_reported_at: iso(row.first_reported_at)!, ci: ciOfRow(row, now) })),
-    merge_ci: pull ? mergeCiOf(pull.merge_ci, pull.merged_at == null ? null : time(pull.merged_at), now) : null,
+    merge_ci: pull ? mergeCiOf(pull.merge_ci, pull.merge_known_at == null ? null : time(pull.merge_known_at), now) : null,
     merge_commit_sha: (pull?.merge_commit_sha as string) ?? null,
+    merge_known_at: pull?.merge_commit_sha == null ? null : iso(pull.merge_known_at),
     red_on_arrival: new Map(sessions.map((s) => [`${s.machine_id}\n${s.source}\n${s.session_id}`, redOnArrival(read, at, json<Lines | null>(s.matched))])),
   };
 }

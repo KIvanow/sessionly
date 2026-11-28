@@ -1047,8 +1047,11 @@ const MIGRATIONS: string[] = [
   ...rowLevelSecurity("pull_heads"),
   // What CI said of the commit a pull request was merged as: {state, failed,
   // total, cancelled, checked_at, failed_checks?}, the same as a head's.
-  // Null while no run said.
-  `ALTER TABLE pull_requests ADD COLUMN merge_ci jsonb`,
+  // Null while no run said. And when a report first named the commit it was
+  // merged as (`merge_known_at`): the 7 days it is asked for count from
+  // then, as a head's from when it was first reported, so one reported long
+  // after merging (a backfill) is read too. Null before 0.5.0 reports it.
+  `ALTER TABLE pull_requests ADD COLUMN merge_ci jsonb, ADD COLUMN merge_known_at timestamptz`,
 ];
 
 /**

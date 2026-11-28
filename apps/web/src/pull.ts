@@ -654,14 +654,24 @@ export function ciWords(ci: PullCi | null | undefined): string {
   return ci.cancelled ? `none to go by, ${checksOf(ci.cancelled)} cancelled` : "none to go by";
 }
 
+/** The days after a merge commit was first reported in which the Action is asked for its CI (the server's `PENDING_DAYS`). */
+const MERGE_CI_DAYS = 7;
+
 /**
  * What CI said of the commit a pull request was merged as, as a sentence
  * for its page. With no merge commit known (reported merged by an Action
- * from before 0.5.0) it is not known, and nothing reads it.
+ * from before 0.5.0) it is not known, and nothing reads it; one not read in
+ * the days it was asked for (`knownAt`, when its merge commit was first
+ * reported) is not known either, and no longer asked for.
  */
-export function mergeCiWords(ci: PullCi | null, mergeCommitKnown: boolean): string {
+export function mergeCiWords(ci: PullCi | null, mergeCommitKnown: boolean, knownAt: string | null = null, now: number = Date.now()): string {
   if (!mergeCommitKnown) return "Not known: it was reported merged by an Action from before 0.5.0, which named no merge commit.";
-  if (!ci || ci.state === "unknown") return "Not read yet: the Action reads the checks the push of the commit it was merged as started.";
+  if (!ci || ci.state === "unknown") {
+    const asked = knownAt == null || now < Date.parse(knownAt) + MERGE_CI_DAYS * 86_400_000;
+    return asked
+      ? "Not read yet: the Action reads the checks the push of the commit it was merged as started."
+      : `Not known: no run of the Action read the checks on the commit it was merged as in the ${MERGE_CI_DAYS} days after it was reported, and it is not asked for any more.`;
+  }
   const names = ci.failed_checks ? ` (${ci.failed_checks.join(", ")})` : "";
   if (ci.state === "failure") return `The base branch was red: ${ci.failed != null && ci.total != null ? `${count(ci.failed)} of ${checksOf(ci.total)} failed` : "checks failed"}${names}.`;
   if (ci.state === "success") return `The base branch was green${ci.total != null ? ` (${checksOf(ci.total)})` : ""}.`;

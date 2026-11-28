@@ -109,6 +109,13 @@ test("what CI said of a commit is read as sent, said in a few words, and not kno
   assert.equal(mergeCiWords(ciOf({ state: "none" }), true), "No checks to go by on the commit it was merged as.");
   assert.match(mergeCiWords(null, true), /^Not read yet/);
   assert.match(mergeCiWords(ciOf({ state: "unknown" }), true), /^Not read yet/);
+  // asked for in the 7 days after its merge commit was first reported, and not known after
+  const now = Date.parse("2026-11-28T00:00:00Z");
+  const daysAgo = (n: number) => new Date(now - n * 86_400_000).toISOString();
+  assert.match(mergeCiWords(null, true, daysAgo(6), now), /^Not read yet/);
+  assert.match(mergeCiWords(null, true, daysAgo(8), now), /^Not known: no run of the Action read .* in the 7 days .* not asked for any more\.$/);
+  assert.match(mergeCiWords(ciOf({ state: "unknown" }), true, daysAgo(8), now), /^Not known/);
+  assert.equal(mergeCiWords(ciOf({ state: "success", total: 1 }), true, daysAgo(8), now), "The base branch was green (1 check).");
   assert.match(mergeCiWords(null, false), /^Not known: .*before 0\.5\.0/);
   assert.match(mergeCiWords(ciOf({ state: "failure" }), false), /^Not known/);
   assert.deepEqual([arrivalWords(true), arrivalWords(false), arrivalWords(null), arrivalWords(undefined)], ["red", "green", "–", "–"]);

@@ -884,6 +884,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
       heads: ci.heads,
       merge_ci: ci.merge_ci,
       merge_commit_sha: ci.merge_commit_sha,
+      merge_known_at: ci.merge_known_at,
     } satisfies PullDetail);
   });
   // Match one pull request's lines again against the sessions held now.

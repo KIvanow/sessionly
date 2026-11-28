@@ -188,6 +188,20 @@ test("a report keeps the head it is at with the lines new there, answers which h
   assert.deepEqual((await headsOf(repo, 2)).map((x) => x.hashes), [{ "a.ts": [h(7), h(8)] }]);
 });
 
+test("a report is answered with the young heads still pending, however many old ones it has, and refuses numbers past an integer", async () => {
+  const repo = "github.com/acme/pending-heads";
+  assert.equal((await report(repo, 1, 1, [file("a.ts", 1)])).status, 200);
+  // 25 heads from before, never read: older than the 7 days a head is asked for.
+  for (let i = 2; i <= 26; i += 1) {
+    await db.query(`INSERT INTO pull_heads (org_id, repo, number, sha, first_reported_at, hashes) VALUES ('default', $1, 1, $2, now() - make_interval(days => 8, mins => $3), '{}')`, [repo, sha(i), i]);
+  }
+  const answered = await report(repo, 1, 27, [file("a.ts", 1, 2)]);
+  assert.deepEqual(answered.body.ci_pending.map((p: any) => p.sha), [sha(1), sha(27)]);
+  assert.equal((await report(repo, 2 ** 31, 1, [file("a.ts", 1)])).status, 422);
+  assert.equal((await report(repo, 2, 1, [file("a.ts", 1)], { commits: 2 ** 31 })).status, 422);
+  assert.equal((await report(repo, 2, 1, [file("a.ts", 1)], { commits: 2 ** 31 - 1 })).status, 200);
+});
+
 test("no more than 100 heads are kept for a pull request: the oldest go", async () => {
   const repo = "github.com/acme/many-heads";
   for (let i = 1; i <= MOST_HEADS + 3; i += 1) {
@@ -217,23 +231,37 @@ test("the Action is told which heads and merge commits to read CI for, and what 
   assert.equal((await report(repo, 2, 3, [file("a.ts", 1, 2)], { state: "merged", merged_at: ago(1), merge_commit_sha: sha(30), event: "closed" })).status, 200);
   assert.equal((await report(repo, 3, 4, [file("docs.md", 70)], { state: "merged", merged_at: ago(1), merge_commit_sha: sha(40), event: "closed" })).status, 200);
   assert.equal((await report(repo, 4, 5, [file("a.ts", 1, 2)], { state: "merged", merged_at: ago(2), event: "closed" })).status, 200);
-  // #5 merged 8 days ago with agent lines and never read: not asked for (the Action may not be able to read it), as a head that old is not.
-  assert.equal((await report(repo, 5, 6, [file("a.ts", 1, 2)], { state: "merged", merged_at: ago(8), merge_commit_sha: sha(50), event: "closed" })).status, 200);
+  // #5 merged 30 days ago and reported only now (a backfill): asked for, its 7 days counting from the report; #7 whose merge
+  // commit was first reported 8 days ago is not (the Action may not be able to read it), as a head that old is not.
+  assert.equal((await report(repo, 5, 6, [file("a.ts", 1, 2)], { state: "merged", merged_at: ago(30), merge_commit_sha: sha(50), event: "closed" })).status, 200);
+  assert.equal((await report(repo, 7, 8, [file("a.ts", 1, 2)], { state: "merged", merged_at: ago(2), merge_commit_sha: sha(70), event: "closed" })).status, 200);
+  await db.query(`UPDATE pull_requests SET merge_known_at = now() - interval '8 days' WHERE repo = $1 AND number = 7`, [repo]);
   const due = await call(tokens.ci, "GET", `/prs/ci/due?repo=${q}`);
   assert.equal(due.status, 200);
   assert.deepEqual(due.body, {
-    heads: [{ number: 1, sha: sha(1) }, { number: 1, sha: sha(2) }, { number: 2, sha: sha(3) }, { number: 3, sha: sha(4) }, { number: 4, sha: sha(5) }, { number: 5, sha: sha(6) }],
-    merges: [{ number: 2, sha: sha(30), base_ref: "main" }],
+    heads: [{ number: 1, sha: sha(1) }, { number: 1, sha: sha(2) }, { number: 2, sha: sha(3) }, { number: 3, sha: sha(4) }, { number: 4, sha: sha(5) }, { number: 5, sha: sha(6) }, { number: 7, sha: sha(8) }],
+    merges: [{ number: 5, sha: sha(50), base_ref: "main" }, { number: 2, sha: sha(30), base_ref: "main" }],
   });
-  // Of the merge states kept: pending is due (within the 7 days), none is not, and one read as pending 7 days ago has none.
+  // A report of #5 again does not move when its merge commit was first known.
+  assert.equal((await report(repo, 5, 6, [file("a.ts", 1, 2)], { state: "merged", merged_at: ago(30), merge_commit_sha: sha(50), event: "review" })).status, 200);
+  const [five] = await db.query(`SELECT merge_known_at < now() - interval '1 second' AS earlier, merge_known_at IS NOT NULL AS known FROM pull_requests WHERE repo = $1 AND number = 5`, [repo]);
+  assert.equal(five!.known, true);
+  await db.query(`UPDATE pull_requests SET merge_ci = NULL, merge_known_at = now() - interval '8 days' WHERE repo = $1 AND number = 5`, [repo]);
+  assert.deepEqual((await call(tokens.ci, "GET", `/prs/ci/due?repo=${q}`)).body.merges, [{ number: 2, sha: sha(30), base_ref: "main" }]);
+  assert.match((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=5`)).body.merge_known_at, /^\d{4}-/);
+  // Of the merge states kept: pending is due (within the 7 days), none is not, and one read as pending 7 days after its
+  // merge commit was first known has none, whatever the merge's own date.
   await db.query(`UPDATE pull_requests SET merge_ci = '{"state": "pending", "total": 1}' WHERE repo = $1 AND number = 2`, [repo]);
   assert.deepEqual((await call(tokens.ci, "GET", `/prs/ci/due?repo=${q}`)).body.merges, [{ number: 2, sha: sha(30), base_ref: "main" }]);
   await db.query(`UPDATE pull_requests SET merge_ci = '{"state": "none", "total": 0}' WHERE repo = $1 AND number = 2`, [repo]);
   assert.deepEqual((await call(tokens.ci, "GET", `/prs/ci/due?repo=${q}`)).body.merges, []);
-  await db.query(`UPDATE pull_requests SET merge_ci = '{"state": "pending", "total": 1}', merged_at = now() - interval '8 days' WHERE repo = $1 AND number = 2`, [repo]);
+  await db.query(`UPDATE pull_requests SET merge_ci = '{"state": "pending", "total": 1}', merged_at = now() - interval '20 days' WHERE repo = $1 AND number = 2`, [repo]);
+  assert.deepEqual((await call(tokens.ci, "GET", `/prs/ci/due?repo=${q}`)).body.merges, [{ number: 2, sha: sha(30), base_ref: "main" }]);
+  assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=2`)).body.merge_ci.state, "pending");
+  await db.query(`UPDATE pull_requests SET merge_known_at = now() - interval '8 days' WHERE repo = $1 AND number = 2`, [repo]);
   assert.deepEqual((await call(tokens.ci, "GET", `/prs/ci/due?repo=${q}`)).body.merges, []);
   assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=2`)).body.merge_ci.state, "none");
-  await db.query(`UPDATE pull_requests SET merge_ci = NULL, merged_at = now() - interval '1 day' WHERE repo = $1 AND number = 2`, [repo]);
+  await db.query(`UPDATE pull_requests SET merge_ci = NULL, merged_at = now() - interval '1 day', merge_known_at = now() WHERE repo = $1 AND number = 2`, [repo]);
   assert.ok(!JSON.stringify(due.body).includes("hashes"), "no hashes are sent out");
   assert.equal((await call(tokens.ann, "GET", `/prs/ci/due?repo=${q}`)).status, 403);
   assert.equal((await call(tokens.ci, "GET", `/prs/ci/due`)).status, 400);
@@ -277,17 +305,20 @@ test("the Action is told which heads and merge commits to read CI for, and what 
   // One that old no run has read is not due either, and stays as it is: not known, rather than none to go by.
   await db.query(`UPDATE pull_heads SET first_reported_at = now() - interval '8 days' WHERE repo = $1 AND number = 3`, [repo]);
   const aged = await call(tokens.ci, "GET", `/prs/ci/due?repo=${q}`);
-  assert.deepEqual(aged.body.heads.map((x: any) => x.number), [2, 4, 5]);
+  assert.deepEqual(aged.body.heads.map((x: any) => x.number), [2, 4, 5, 7]);
   assert.deepEqual((await headsOf(repo, 1)).map((x) => [x.sha, x.state]), [[sha(2), "none"], [sha(1), "success"]]);
   assert.deepEqual((await headsOf(repo, 3)).map((x) => x.state), ["pending"]);
   assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=3`)).body.heads[0].ci.state, "unknown");
-  // A commit that is a head of one pull request and the merge commit of another is read for each apart: a head entry
-  // touches no merge, and a merge entry no head.
-  assert.equal((await report(repo, 6, 30, [file("a.ts", 1, 2)], { state: "open", created_at: ago(1), event: "opened" })).status, 200);
-  assert.deepEqual((await call(tokens.ci, "PUT", "/prs/ci", { repo, heads: [{ number: 6, ...ci(30, "pending") }], merges: [{ number: 2, ...ci(30, "pending") }] })).body, { heads: 1, merges: 0 });
+  // A pull request merged as its own head (a rebase merge): a head entry touches no merge, and a merge entry no head.
+  assert.equal((await report(repo, 6, 60, [file("a.ts", 1, 2)], { state: "merged", merged_at: ago(1), merge_commit_sha: sha(60), event: "closed" })).status, 200);
+  assert.deepEqual((await call(tokens.ci, "PUT", "/prs/ci", { repo, heads: [{ number: 6, ...ci(60, "success") }], merges: [{ number: 6, ...ci(60, "pending") }] })).body, { heads: 1, merges: 1 });
+  const six = await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=6`);
+  assert.deepEqual([six.body.heads.map((x: any) => x.ci.state), six.body.merge_ci.state], [["success"], "pending"]);
+  // And one commit that is a head of one pull request and the merge commit of another likewise.
+  assert.equal((await report(repo, 8, 30, [file("a.ts", 1, 2)], { state: "open", created_at: ago(1), event: "opened" })).status, 200);
   await db.query(`UPDATE pull_requests SET merge_ci = NULL WHERE repo = $1 AND number = 2`, [repo]);
-  assert.deepEqual((await call(tokens.ci, "PUT", "/prs/ci", { repo, heads: [{ number: 6, ...ci(30, "success") }], merges: [{ number: 2, ...ci(30, "failure") }] })).body, { heads: 1, merges: 1 });
-  assert.deepEqual((await headsOf(repo, 6)).map((x) => x.state), ["success"]);
+  assert.deepEqual((await call(tokens.ci, "PUT", "/prs/ci", { repo, heads: [{ number: 8, ...ci(30, "success") }], merges: [{ number: 2, ...ci(30, "failure") }] })).body, { heads: 1, merges: 1 });
+  assert.deepEqual((await headsOf(repo, 8)).map((x) => x.state), ["success"]);
   assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=2`)).body.merge_ci.state, "failure");
   // Refused as a whole when any of it is wrong, and by a member.
   assert.equal((await call(tokens.ci, "PUT", "/prs/ci", { repo, heads: [{ number: 1, ...ci(1, "red") }] })).status, 422);
@@ -320,10 +351,13 @@ test("a pull request's page says what CI said of each head and of the merge, and
   const merged = await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=1`);
   assert.deepEqual({ ...merged.body.merge_ci, checked_at: typeof merged.body.merge_ci.checked_at }, { state: "failure", failed: 1, total: 3, cancelled: 0, checked_at: "string" });
   assert.equal(merged.body.merge_commit_sha, sha(20));
-  // One read as pending 7 days after merging has none, on the page as on the schedule.
+  // One read as pending 7 days after its merge commit was first reported has none, on the page as on the schedule;
+  // the merge's own date is not what counts.
   await db.query(`UPDATE pull_requests SET merge_ci = '{"state": "pending"}', merged_at = now() - interval '8 days' WHERE repo = $1 AND number = 1`, [repo]);
+  assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=1`)).body.merge_ci.state, "pending");
+  await db.query(`UPDATE pull_requests SET merge_known_at = now() - interval '8 days' WHERE repo = $1 AND number = 1`, [repo]);
   assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=1`)).body.merge_ci.state, "none");
-  await db.query(`UPDATE pull_requests SET merge_ci = '{"state": "failure", "failed": 1, "total": 3, "cancelled": 0}', merged_at = now() WHERE repo = $1 AND number = 1`, [repo]);
+  await db.query(`UPDATE pull_requests SET merge_ci = '{"state": "failure", "failed": 1, "total": 3, "cancelled": 0}', merged_at = now(), merge_known_at = now() WHERE repo = $1 AND number = 1`, [repo]);
   assert.ok(!JSON.stringify(merged.body.heads).includes("hashes"), "no hashes on the page");
   // A session deleted takes its arrival with it; the heads stay.
   assert.equal((await call(tokens.ann, "DELETE", "/sessions/m1/cursor/a-cursor")).status, 200);

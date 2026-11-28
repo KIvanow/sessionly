@@ -1177,6 +1177,8 @@ export interface PullDetail extends PullRow {
   merge_ci?: PullCi | null;
   /** The commit it was merged as, as reported; null until an Action of 0.5.0 or later reports it merged, and its CI is then not known. Left out by a server from before this. */
   merge_commit_sha?: string | null;
+  /** When that commit was first reported: its CI is asked for in the 7 days from then. Null with no merge commit known. Left out by a server from before this. */
+  merge_known_at?: string | null;
 }
 
 /**

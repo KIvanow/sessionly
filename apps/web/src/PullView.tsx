@@ -151,7 +151,7 @@ export function PullView({
 
       {outcomes && <LaterCommits outcomes={outcomes} />}
 
-      {heads && <Pushes heads={heads} mergeCi={mergeCi} merged={p.state === "merged"} mergeCommitKnown={typeof p.merge_commit_sha === "string"} pullUrl={p.url} />}
+      {heads && <Pushes heads={heads} mergeCi={mergeCi} merged={p.state === "merged"} mergeCommitKnown={typeof p.merge_commit_sha === "string"} mergeKnownAt={p.merge_known_at ?? null} pullUrl={p.url} />}
 
       {a.now.by.length > 0 && (
         <section className="card" aria-label="By model">
@@ -579,7 +579,7 @@ function SessionRow({ s, lines, arrival }: { s: PullSession; lines: number; arri
  * said of it (a red push), and once merged what it said of the commit it
  * was merged as (the base branch red after it).
  */
-function Pushes({ heads, mergeCi, merged, mergeCommitKnown, pullUrl }: { heads: PullHead[]; mergeCi: PullCi | null; merged: boolean; mergeCommitKnown: boolean; pullUrl: string | null }) {
+function Pushes({ heads, mergeCi, merged, mergeCommitKnown, mergeKnownAt, pullUrl }: { heads: PullHead[]; mergeCi: PullCi | null; merged: boolean; mergeCommitKnown: boolean; mergeKnownAt: string | null; pullUrl: string | null }) {
   const red = heads.filter((h) => h.ci.state === "failure").length;
   const known = heads.filter((h) => h.ci.state === "failure" || h.ci.state === "success").length;
   return (
@@ -590,14 +590,15 @@ function Pushes({ heads, mergeCi, merged, mergeCommitKnown, pullUrl }: { heads: 
         any failed, green when they all came out well, still running while any waits, none to go by when there were
         no checks (or all were cancelled), and not read where no run of the Action has read it. Skipped jobs never count,
         and the runs of the workflow files that hold Sessionly's jobs are left out (the Action's own file, or the files its
-        sessionly-workflows input names, which every Sessionly job in several files must list). Of the merge, only the
-        checks its push started on the branch count. CI failing is linked, not caused: tests are flaky and systems go down.
+        sessionly-workflows input adds to it). Of the merge, GitHub Actions runs count only when its push started them on
+        the branch; other apps' checks and statuses always. CI failing is linked, not caused: tests are flaky and systems
+        go down.
         {known > 0 && ` ${count(red)} of ${count(known)} ${known === 1 ? "push" : "pushes"} with checks ${red === 1 ? "was" : "were"} red.`}
       </p>
       {merged && (
         <dl className="facts">
           <dt>After merging</dt>
-          <dd>{mergeCiWords(mergeCi, mergeCommitKnown)}</dd>
+          <dd>{mergeCiWords(mergeCi, mergeCommitKnown, mergeKnownAt)}</dd>
         </dl>
       )}
       {heads.length === 0 ? (
