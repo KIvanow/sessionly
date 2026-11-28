@@ -70,21 +70,22 @@ export function workflowFile(env) {
 /**
  * What the inputs say of reading CI: what to leave out, what alone to
  * count, which check run and workflow run are this job's, which workflow
- * files are Sessionly's (`sessionly-workflows` where set, `none` for no
- * file, else this run's own, in which case a CI job sharing the file is
- * looked for on a pull request event, `guard`), and whether to name failed
- * checks.
+ * files are Sessionly's (this run's own, and those `sessionly-workflows`
+ * adds; `none` for no file at all), whether a CI job sharing this run's
+ * file is looked for (`guard`: on a pull request event, with the file among
+ * them), and whether to name failed checks.
  */
 export function ciOptions(env) {
   const on = (value) => /^(true|yes|on|1)$/i.test((value ?? "").trim());
   const named = (env.SESSIONLY_WORKFLOWS ?? "").trim();
   const file = workflowFile(env);
+  const files = new Set(/^none$/i.test(named) ? [] : [...(file ? [file] : []), ...listed(named)]);
   return {
     ignore: naming(env.SESSIONLY_CI_IGNORE),
     only: naming(env.SESSIONLY_CI_ONLY),
     own: { checkRunId: (env.SESSIONLY_CHECK_RUN_ID ?? "").trim(), runId: (env.GITHUB_RUN_ID ?? "").trim(), name: null },
-    files: new Set(named === "" ? (file ? [file] : []) : /^none$/i.test(named) ? [] : listed(named)),
-    guard: named === "" && file != null && ON_THE_HEAD.has((env.GITHUB_EVENT_NAME ?? "").trim()),
+    files,
+    guard: file != null && files.has(file) && ON_THE_HEAD.has((env.GITHUB_EVENT_NAME ?? "").trim()),
     names: on(env.SESSIONLY_CI_CHECK_NAMES),
   };
 }
@@ -190,11 +191,30 @@ export function reduceCi(checkRuns, statuses, { ignore = null, only = null, own 
   return out;
 }
 
+/** How long a read is waited on before it is asked again, once, when GitHub failed to answer it. */
+export const RETRY_AFTER = 2000;
+
+/**
+ * One GET, asked again once after `RETRY_AFTER` when GitHub failed to answer
+ * (a 5xx) or the connection did (no status): one passing fault is no failed
+ * read. A refusal (403, 404, 422, the rate limit) is what it is.
+ */
+async function get(api, path, wait) {
+  try {
+    return await api.request("GET", path);
+  } catch (err) {
+    const passing = err?.status == null ? !err?.rateLimited : err.status >= 500;
+    if (!passing) throw err;
+    await wait(RETRY_AFTER);
+    return api.request("GET", path);
+  }
+}
+
 /** Every page of a list GitHub serves under `key`; past `MOST_CHECKS` items the list is too long to read (`tooMany`). */
-async function pages(api, path, key) {
+async function pages(api, path, key, wait) {
   const items = [];
   for (let page = 1; ; page += 1) {
-    const found = await api.request("GET", `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+    const found = await get(api, `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`, wait);
     const batch = Array.isArray(found?.[key]) ? found[key] : [];
     items.push(...batch);
     if (items.length > MOST_CHECKS) throw Object.assign(new Error(`more than ${MOST_CHECKS} ${key.replace(/_/g, " ")} on the commit`), { tooMany: true });
@@ -215,22 +235,24 @@ const oneLine = (err) => String(err?.message ?? err).replace(/\r?\n/g, " ");
  *
  * Which check runs are Sessionly's is told by workflow file: a commit's
  * workflow runs (`actions: read`) say which check suite each file's runs
- * made, and those of Sessionly's files (`files`: `sessionly-workflows`, or
- * this run's own file) are left out, on every event alike. Without
- * `actions: read`, only this job's own check run is, and that is said once.
- * On a pull request event this run's check runs are on the head it reads
- * (`guard`): a job of this run there that is not this job, nor skipped, is
- * a CI job sharing this run's file, and that file is then not left out
- * whole, only the check runs named as this job, which is said once.
+ * made, and those of Sessionly's files (`files`: this run's own, and those
+ * `sessionly-workflows` adds) are left out, whatever event this run is on.
+ * Without `actions: read`, only this job's own check run is, and that is
+ * said once. On a pull request event this run's check runs are on the head
+ * it reads (`guard`): a job of this run there that is not this job, nor
+ * skipped, is a CI job sharing this run's file, and that file is then not
+ * left out whole, only the check runs named as this job, which is said once.
  *
  * `of(sha, { merge: true, base })` reads a merge commit: of GitHub Actions,
  * only the runs the push of it started on the branch count; without
  * `actions: read`, the merge's CI is not known.
  *
- * A read that failed for another reason than those (GitHub answered 500,
- * say) is `failed`, for a run told to fail on an error.
+ * A read that failed for another reason than those (GitHub answered 500
+ * twice, say) is `failed`, for a run told to fail on an error. `wait` is how
+ * a read is waited on before it is asked again.
  */
-export function ciReading(api, repo, log, options = {}) {
+export function ciReading(api, repo, log, options = {}, { wait } = {}) {
+  wait ??= (ms) => new Promise((done) => setTimeout(done, ms));
   const known = new Map();
   const cache = new Map();
   const state = { stop: null, refused: false, refusedRuns: false, said: new Set(), shared: new Set(), failed: [] };
@@ -249,10 +271,10 @@ export function ciReading(api, repo, log, options = {}) {
       cache.set(
         key,
         what === "runs"
-          ? await pages(api, `${base}/check-runs?filter=latest`, "check_runs")
+          ? await pages(api, `${base}/check-runs?filter=latest`, "check_runs", wait)
           : what === "statuses"
-            ? await pages(api, `${base}/status`, "statuses")
-            : await pages(api, `${base}/check-suites`, "check_suites"),
+            ? await pages(api, `${base}/status`, "statuses", wait)
+            : await pages(api, `${base}/check-suites`, "check_suites", wait),
       );
     }
     return cache.get(key);
@@ -264,7 +286,7 @@ export function ciReading(api, repo, log, options = {}) {
     if (state.refusedRuns) return null;
     let found = null;
     try {
-      const runs = await pages(api, `/repos/${repo}/actions/runs?head_sha=${sha}`, "workflow_runs");
+      const runs = await pages(api, `/repos/${repo}/actions/runs?head_sha=${sha}`, "workflow_runs", wait);
       found = new Map(runs.filter((run) => run?.check_suite_id != null).map((run) => [run.check_suite_id, run]));
     } catch (err) {
       if (!(err.status === 403 && !err.rateLimited)) throw err;
@@ -276,12 +298,13 @@ export function ciReading(api, repo, log, options = {}) {
   };
   const of = async (sha, { merge = false, base = null } = {}) => {
     if (!isSha(sha)) return null;
-    const key = `${merge ? "merge" : "head"}\n${sha}`;
+    // A merge is read for its branch: the same commit for another branch is another read (the lists are shared).
+    const key = merge ? `merge\n${base ?? ""}\n${sha}` : `head\n${sha}`;
     if (known.has(key)) return known.get(key);
     if (state.refused || state.stop) return null;
     if (api.remaining !== undefined && api.remaining < RATE_FLOOR) {
       state.stop = "GitHub allows this run few more requests";
-      say("stop", `${state.stop}, so the CI of the commits left was not read. It is read at the next run.`);
+      say("stop", `${state.stop}, so the CI of the commits left was not read. A later run reads them, while the server still asks for them.`);
       return null;
     }
     let found;
@@ -337,10 +360,10 @@ export function ciReading(api, repo, log, options = {}) {
         say(`missing ${sha}`, `GitHub does not know commit ${sha.slice(0, 12)}, or will not show it (${oneLine(err)}): its CI is not known.`);
       } else if (err.rateLimited || err.status === 429) {
         state.stop = `GitHub's rate limit stopped this run (${oneLine(err)})`;
-        say("stop", `${state.stop}, so the CI of the commits left was not read. It is read at the next run.`);
+        say("stop", `${state.stop}, so the CI of the commits left was not read. A later run reads them, while the server still asks for them.`);
       } else {
         state.failed.push(err);
-        say(`failed ${sha}`, `The CI of commit ${sha.slice(0, 12)} could not be read (${oneLine(err)}). It is tried again at the next run.`);
+        say(`failed ${sha}`, `The CI of commit ${sha.slice(0, 12)} could not be read (${oneLine(err)}). A later run reads it, while the server still asks for it.`);
       }
       return null;
     }
@@ -387,7 +410,7 @@ export async function sendCi(server, name, { heads = [], merges = [] }, log) {
  * into), their CI is read, and what it came to goes back. A server from
  * before this is said and skipped.
  */
-export async function runCi(env, { api, server, repo, host, log }) {
+export async function runCi(env, { api, server, repo, host, log, wait }) {
   const name = `${host}/${repo}`;
   let due;
   try {
@@ -405,7 +428,7 @@ export async function runCi(env, { api, server, repo, host, log }) {
     log("No commit was due for its CI to be read.");
     return { heads: [], merges: [] };
   }
-  const reading = ciReading(api, repo, log, ciOptions(env));
+  const reading = ciReading(api, repo, log, ciOptions(env), { wait });
   const read = async (list, merge) => {
     const out = [];
     for (const { number, sha, base_ref } of list) {
@@ -420,22 +443,27 @@ export async function runCi(env, { api, server, repo, host, log }) {
   for (const merge of merges) log(`#${merge.number}: CI at the commit it was merged as, ${merge.sha.slice(0, 12)}, is ${sayCi(merge)}.`);
   const stored = await sendCi(server, name, { heads, merges }, log);
   const red = [...heads, ...merges].filter((c) => c.state === "failure").length;
-  log(`Read CI for ${heads.length + merges.length} of ${asked.heads.length + asked.merges.length} commits of ${repo} that were due: ${red === 0 ? "none" : red} red.`);
+  const sent = heads.length + merges.length;
+  log(`Read CI for ${sent} of ${asked.heads.length + asked.merges.length} commits of ${repo} that were due: ${red === 0 ? "none" : red} red.`);
   // Reads that failed were said; told to fail on an error, the run does, with what was read sent.
   const failed = failureOf(reading.state.failed);
-  if (failed && /^(true|yes|on|1)$/i.test((env.SESSIONLY_FAIL_ON_ERROR ?? "").trim())) throw failed;
+  if (failed && failOnError(env)) throw Object.assign(new Error(`${sent} ${sent === 1 ? "commit's" : "commits'"} CI was read and sent, and ${failed.message}`), { status: failed.status });
   return { heads, merges, stored };
 }
+
+const failOnError = (env) => /^(true|yes|on|1)$/i.test((env.SESSIONLY_FAIL_ON_ERROR ?? "").trim());
 
 /**
  * After a pull request was reported: the CI of its head, of the heads the
  * server says are still pending, and once merged of the commit it was
  * merged as, read now and sent. Whatever is not known yet is read on
- * `workflow_run` or at the next scheduled run.
+ * `workflow_run` or at the next scheduled run, while the server asks for
+ * it. A run that reports several hands the same `reading` to each.
  */
-export async function reportCi(env, { api, server, repo, host, log }, report, answer) {
+export async function reportCi(env, { api, server, repo, host, log, wait }, report, answer, reading = ciReading(api, repo, log, ciOptions(env), { wait })) {
   const name = `${host}/${repo}`;
-  const reading = ciReading(api, repo, log, ciOptions(env));
+  // The reads that fail here: a reading handed over may have others from before.
+  const failedBefore = reading.state.failed.length;
   const pending = Array.isArray(answer?.ci_pending) ? answer.ci_pending.filter((p) => p && isSha(p.sha)) : [];
   const shas = [...new Set([report.head_sha, ...pending.map((p) => p.sha)].filter(isSha))];
   const heads = [];
@@ -450,7 +478,7 @@ export async function reportCi(env, { api, server, repo, host, log }, report, an
   }
   for (const head of heads) log(`CI at ${head.sha.slice(0, 12)} is ${sayCi(head)}.`);
   for (const merge of merges) log(`CI at the commit it was merged as, ${merge.sha.slice(0, 12)}, is ${sayCi(merge)}.`);
-  return { heads, merges, stored: await sendCi(server, name, { heads, merges }, log), failed: failureOf(reading.state.failed) };
+  return { heads, merges, stored: await sendCi(server, name, { heads, merges }, log), failed: failureOf(reading.state.failed.slice(failedBefore)) };
 }
 
 /** A repository's name as GitHub gives it, lower-cased, or null. */
@@ -467,7 +495,7 @@ const fullName = (repo) => (typeof repo?.full_name === "string" ? repo.full_name
  * pull requests into this repository count. The server keeps it where it
  * knows the commit.
  */
-export async function runWorkflowRun(env, payload, { api, server, repo, host, log }) {
+export async function runWorkflowRun(env, payload, { api, server, repo, host, log, wait }) {
   const name = `${host}/${repo}`;
   const run = payload?.workflow_run;
   if (payload?.action && payload.action !== "completed") {
@@ -501,7 +529,7 @@ export async function runWorkflowRun(env, payload, { api, server, repo, host, lo
     log(`Commit ${sha.slice(0, 12)} is in no pull request of ${repo}${merged.length > 0 ? ` but as a merge commit, and this run was not started by its push (${run.event ?? "no event"})` : ""}: nothing to tell the server.`);
     return { heads: [], merges: [] };
   }
-  const reading = ciReading(api, repo, log, ciOptions(env));
+  const reading = ciReading(api, repo, log, ciOptions(env), { wait });
   const heads = [];
   if (numbers.size > 0) {
     const ci = await reading.of(sha);
@@ -518,5 +546,9 @@ export async function runWorkflowRun(env, payload, { api, server, repo, host, lo
     }
     if (merges.length > 0) log(`CI at the commit merged as ${sha.slice(0, 12)} is ${sayCi(merges[0])}.`);
   }
-  return { heads, merges, stored: await sendCi(server, name, { heads, merges }, log) };
+  const stored = await sendCi(server, name, { heads, merges }, log);
+  // What was read is sent; told to fail on an error, the run then does for a read that failed.
+  const failed = failureOf(reading.state.failed);
+  if (failed && failOnError(env)) throw failed;
+  return { heads, merges, stored };
 }

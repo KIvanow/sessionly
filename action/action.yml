@@ -109,22 +109,25 @@ inputs:
       permission, and actions read to tell which workflow file each check is
       from and which runs a merge commit's push started. Without the first
       two the run warns and CI is not known; without actions read it warns,
-      leaves out only this job's own check run, and knows no merge commit's
-      CI. The runs of the workflow files that hold Sessionly's jobs are left
-      out: this run's own file, or the files sessionly-workflows names where
-      that is set. Skipped jobs never count. Sent for each commit: its SHA, a state (success, failure, pending or none),
+      leaves out only this job's own check run, does not count workflow runs
+      that never had jobs, and knows no merge commit's CI. The runs of the
+      workflow files that hold Sessionly's jobs are left out: this run's own
+      file, and those sessionly-workflows adds. Skipped jobs never count. Sent
+      for each commit: its SHA, a state (success, failure, pending or none),
       how many checks and statuses failed, how many there were, and how many
       were cancelled. No check's name, unless ci-check-names says so. Set to
       "false" to read none.
     default: "true"
   sessionly-workflows:
     description: >-
-      The workflow files that hold only Sessionly's jobs, separated by commas
-      or new lines (sessionly.yml, or .github/workflows/sessionly.yml): their
-      runs are left out of the CI it reads, in place of this run's own file.
-      Keep Sessionly's jobs in files of their own; where one has to sit in a
-      CI workflow, name the other files here (or "none"), and that file's CI
-      jobs count, with only this job's own check run left out of it.
+      The other workflow files that hold Sessionly's jobs, separated by
+      commas or new lines (sessionly-nightly.yml, or
+      .github/workflows/sessionly-nightly.yml): their runs are left out of
+      the CI it reads, with this run's own file's. Keep Sessionly's jobs in
+      files of their own, and have each add the others here. "none" leaves
+      no file out, only this job's own check run and skipped runs: for a
+      Sessionly job that has to sit in a CI workflow, which a pull request
+      event sees and reads that way without it.
     default: ""
   ci-ignore:
     description: >-

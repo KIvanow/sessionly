@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ciOptions, ciReading, MOST_CHECKS, naming, reduceCi, runCi, runWorkflowRun, sayCi, workflowFile, workflowPath } from "../src/ci.mjs";
+import { ciOptions, ciReading, MOST_CHECKS, naming, reduceCi, RETRY_AFTER, runCi, runWorkflowRun, sayCi, workflowFile, workflowPath } from "../src/ci.mjs";
 import { run } from "../src/main.mjs";
 
 const sha = (n) => n.toString(16).padStart(40, "0");
@@ -114,20 +114,21 @@ test("Sessionly's check runs are left out by workflow file, and this job's by id
   assert.ok(named.failed_checks.every((name) => name.length === 100));
   assert.deepEqual(reduceCi([check("tests", "success")], [], { names: true }).failed_checks, undefined);
   assert.deepEqual(reduceCi([], [status("ci/x", "failure")], { names: true }).failed_checks, ["ci/x"]);
-  // the files that are Sessionly's: this run's own, or exactly those named, however they are written
+  // the files that are Sessionly's: this run's own, and those named with it, however they are written; none for no file
   const env = { SESSIONLY_CI_IGNORE: "a*", SESSIONLY_CI_CHECK_NAMES: "true", SESSIONLY_CHECK_RUN_ID: " 5 ", GITHUB_RUN_ID: "9", GITHUB_REPOSITORY: "acme/web", GITHUB_WORKFLOW_REF: "acme/web/.github/workflows/sessionly.yml@refs/heads/main" };
   const options = ciOptions(env);
   assert.deepEqual([options.ignore("abc"), options.ignore("b"), options.only, options.own, [...options.files], options.guard, options.names], [
     true, false, null, { checkRunId: "5", runId: "9", name: null }, [".github/workflows/sessionly.yml"], false, true,
   ]);
-  // a CI job sharing this run's file is looked for on a pull request event, where this run's check runs are on the head
+  assert.deepEqual([...ciOptions({ ...env, SESSIONLY_WORKFLOWS: "nightly.yml, ./.github/workflows/Report.yaml\n/.github/workflows/sessionly.yml" }).files], [".github/workflows/sessionly.yml", ".github/workflows/nightly.yml", ".github/workflows/report.yaml"]);
+  assert.deepEqual([...ciOptions({ ...env, SESSIONLY_WORKFLOWS: " none " }).files], []);
+  assert.deepEqual([...ciOptions({ ...env, SESSIONLY_WORKFLOWS: " , " }).files], [".github/workflows/sessionly.yml"]);
+  // a CI job sharing this run's file is looked for on a pull request event, where this run's check runs are on the head, with the file among them
   assert.equal(ciOptions({ ...env, GITHUB_EVENT_NAME: "pull_request" }).guard, true);
   assert.equal(ciOptions({ ...env, GITHUB_EVENT_NAME: "pull_request_review" }).guard, true);
+  assert.equal(ciOptions({ ...env, GITHUB_EVENT_NAME: "pull_request", SESSIONLY_WORKFLOWS: "nightly.yml" }).guard, true);
   assert.equal(ciOptions({ ...env, GITHUB_EVENT_NAME: "pull_request", SESSIONLY_WORKFLOWS: "none" }).guard, false);
   assert.equal(ciOptions({ ...env, GITHUB_EVENT_NAME: "schedule" }).guard, false);
-  assert.deepEqual([...ciOptions({ ...env, SESSIONLY_WORKFLOWS: "nightly.yml, ./.github/workflows/Report.yaml\n/.github/workflows/sessionly.yml" }).files], [".github/workflows/nightly.yml", ".github/workflows/report.yaml", ".github/workflows/sessionly.yml"]);
-  assert.deepEqual([...ciOptions({ ...env, SESSIONLY_WORKFLOWS: " none " }).files], []);
-  assert.deepEqual([...ciOptions({ ...env, SESSIONLY_WORKFLOWS: " , " }).files], []);
   assert.deepEqual([workflowPath("ci.yml"), workflowPath("./.github/workflows/ci.yml"), workflowPath("/x/y.yml"), workflowPath(" "), workflowPath(null)], [".github/workflows/ci.yml", ".github/workflows/ci.yml", "x/y.yml", null, null]);
   assert.equal(workflowFile({ GITHUB_WORKFLOW_REF: "Acme/Web/.github/workflows/CI.yml@refs/pull/7/merge", GITHUB_REPOSITORY: "acme/web" }), ".github/workflows/ci.yml");
   assert.equal(workflowFile({ GITHUB_WORKFLOW_REF: "acme/web/.github/workflows/ci.yaml@refs/heads/release@2026" }), ".github/workflows/ci.yaml");
@@ -160,8 +161,9 @@ test("of a merge commit, GitHub Actions counts only for the runs its push starte
  * `pulls` is by name), and check runs by id; `fail` answers the status asked
  * with for a commit, `refuse` for a path.
  */
-function fakeChecks(commits, { fail = {}, refuse = [], remaining, checkRuns = {} } = {}) {
+function fakeChecks(commits, { fail = {}, refuse = [], remaining, checkRuns = {}, once = false } = {}) {
   const calls = [];
+  const failedOnce = new Set();
   const api = {
     calls,
     get remaining() {
@@ -183,7 +185,12 @@ function fakeChecks(commits, { fail = {}, refuse = [], remaining, checkRuns = {}
       const asked = /\/repos\/([^/]+\/[^/]+)\/commits\/([0-9a-f]+)\/(check-runs|status|check-suites|pulls)(?:\?.*[?&]page=(\d+))?/.exec(path);
       if (!asked) throw new Error(`unexpected ${path}`);
       const [, repo, at, what, page] = asked;
-      if (fail[at]) throw Object.assign(new Error(`GitHub answered ${fail[at]} to GET ${path}: no`), { status: fail[at], rateLimited: fail[at] === 429 });
+      // Failing once: the first time the commit is asked for, as a passing fault does. Its pull requests are always answered.
+      if (fail[at] && what !== "pulls" && !(once && failedOnce.has(at))) {
+        failedOnce.add(at);
+        if (fail[at] === "reset") throw Object.assign(new Error("fetch failed"), { cause: { code: "ECONNRESET" } });
+        throw Object.assign(new Error(`GitHub answered ${fail[at]} to GET ${path}: no`), { status: fail[at], rateLimited: fail[at] === 429 });
+      }
       const commit = commits[at] ?? {};
       if (what === "pulls") return Array.isArray(commit.pulls) ? commit.pulls : (commit.pulls?.[repo] ?? []);
       const list = what === "check-runs" ? (commit.runs ?? []) : what === "status" ? (commit.statuses ?? []) : (commit.suites ?? []);
@@ -282,23 +289,26 @@ test("Sessionly's workflow runs are left out by file on every commit, a merge co
   // the merge: tests and codecov count, not the nightly run, the tag's push, the fork's wait, nor Sessionly
   assert.deepEqual(await reading.of(sha(3), { merge: true, base: "main" }), { sha: sha(3), state: "failure", failed: 1, total: 2, cancelled: 0 });
   assert.equal(api.calls.filter((c) => c.includes(`actions/runs?head_sha=${sha(3)}`)).length, 1);
+  // for another branch, the same commit is another read: the tag's push counts there, the lists read once
+  assert.deepEqual(await reading.of(sha(3), { merge: true, base: "v1.2.0" }), { sha: sha(3), state: "failure", failed: 2, total: 2, cancelled: 0 });
+  assert.equal(api.calls.filter((c) => c.includes(`${sha(3)}/check-runs`)).length, 1);
   // the same commit as a head is all but Sessionly's
   assert.deepEqual(await reading.of(sha(3)), { sha: sha(3), state: "failure", failed: 3, total: 5, cancelled: 0 });
   // nothing else was asked: no check run by id, no jobs of this run
   assert.ok(!api.calls.some((c) => /\/check-runs\/\d+$|\/jobs/.test(c)));
   assert.deepEqual(logged, []);
-  // the files named stand in place of this run's own: a Sessionly job in the CI file leaves that file's jobs counting
+  // the files named go with this run's own: Sessionly's nightly file and the own file both out, the CI file counted
   const inCi = fakeChecks({
     [sha(4)]: {
-      runs: [check("report", "success", { id: 77, details_url: "https://github.com/acme/web/actions/runs/500/job/77", check_suite: { id: 50 } }), check("tests", "failure", { id: 78, details_url: "https://github.com/acme/web/actions/runs/500/job/78", check_suite: { id: 50 } }), ...earlierRun(33)],
-      workflows: [workflow(50, CI, { id: 500 }), workflow(33, ".github/workflows/nightly.yml", { id: 33 })],
+      runs: [check("report", "success", { id: 77, details_url: "https://github.com/acme/web/actions/runs/500/job/77", check_suite: { id: 50 } }), check("tests", "failure", { id: 78, details_url: "https://github.com/acme/web/actions/runs/500/job/78", check_suite: { id: 50 } }), ...earlierRun(33), check("tests", "failure", { check_suite: { id: 61 } })],
+      workflows: [workflow(50, SESSIONLY, { id: 500 }), workflow(33, ".github/workflows/nightly.yml", { id: 33 }), workflow(61, CI)],
     },
   });
-  const split = ciReading(inCi, "acme/web", quiet, ciOptions({ ...OPTIONS, GITHUB_WORKFLOW_REF: `acme/web/${CI}@refs/heads/main`, SESSIONLY_WORKFLOWS: "nightly.yml" }));
-  assert.deepEqual(await split.of(sha(4)), { sha: sha(4), state: "failure", failed: 1, total: 1, cancelled: 0 });
-  // named as none: only this job's own check run goes, and the CI file is read whole
-  const alone = ciReading(inCi, "acme/web", quiet, ciOptions({ ...OPTIONS, GITHUB_WORKFLOW_REF: `acme/web/${CI}@refs/heads/main`, SESSIONLY_WORKFLOWS: "none" }));
-  assert.deepEqual(await alone.of(sha(4)), { sha: sha(4), state: "failure", failed: 1, total: 2, cancelled: 0 });
+  const added = ciReading(inCi, "acme/web", quiet, ciOptions({ ...OPTIONS, SESSIONLY_WORKFLOWS: "nightly.yml" }));
+  assert.deepEqual(await added.of(sha(4)), { sha: sha(4), state: "failure", failed: 1, total: 1, cancelled: 0 });
+  // named as none: only this job's own check run goes, and every file is read whole
+  const alone = ciReading(inCi, "acme/web", quiet, ciOptions({ ...OPTIONS, SESSIONLY_WORKFLOWS: "none" }));
+  assert.deepEqual(await alone.of(sha(4)), { sha: sha(4), state: "failure", failed: 2, total: 3, cancelled: 0 });
   // without actions: read, only this job's check run and skipped runs are left out, said once; a merge commit's CI is not known
   const refused = fakeChecks({ [sha(1)]: commits[sha(1)], [sha(3)]: { runs: [check("tests", "success")] } }, { refuse: ["/actions/runs"] });
   const said = [];
@@ -337,34 +347,54 @@ test("on a pull request event, a CI job sharing this run's file leaves that file
   assert.deepEqual(quietly, []);
   // on a schedule this run's check runs are elsewhere: the fixed rule, the file whole
   assert.deepEqual(await ciReading(fakeChecks(commits), "acme/web", quiet, ciOptions({ ...env, GITHUB_EVENT_NAME: "schedule" })).of(sha(1)), { sha: sha(1), state: "none", failed: 0, total: 0, cancelled: 0 });
-  // and with sessionly-workflows set, what it says
+  // with none, every file is read whole but for this job's own check run; with another file added, this run's own is still watched
   assert.deepEqual(await ciReading(fakeChecks(commits), "acme/web", quiet, ciOptions({ ...env, SESSIONLY_WORKFLOWS: "none" })).of(sha(1)), { sha: sha(1), state: "failure", failed: 2, total: 3, cancelled: 0 });
+  assert.deepEqual(await ciReading(fakeChecks(commits), "acme/web", quiet, ciOptions({ ...env, SESSIONLY_WORKFLOWS: "nightly.yml" })).of(sha(1)), { sha: sha(1), state: "failure", failed: 2, total: 2, cancelled: 0 });
 });
 
 test("a commit with more checks than are read is not known, said once, and a read that failed for another reason is kept for a run told to fail", async () => {
-  const many = fakeChecks({ [sha(1)]: { runs: Array.from({ length: MOST_CHECKS + 1 }, (_, i) => check(`c${i}`, "success")) }, [sha(2)]: { workflows: Array.from({ length: MOST_CHECKS + 1 }, (_, i) => workflow(i + 1, CI)) } });
+  const many = fakeChecks({
+    [sha(1)]: { runs: Array.from({ length: MOST_CHECKS + 1 }, (_, i) => check(`c${i}`, "success")) },
+    [sha(2)]: { workflows: Array.from({ length: MOST_CHECKS + 1 }, (_, i) => workflow(i + 1, CI)) },
+    [sha(3)]: { runs: Array.from({ length: MOST_CHECKS }, (_, i) => check(`c${i}`, "success")) },
+  });
   const said = [];
   const reading = ciReading(many, "acme/web", (line) => said.push(line));
   assert.equal(await reading.of(sha(1)), null);
   assert.equal(await reading.of(sha(2)), null);
+  // exactly as many as are read is read
+  assert.deepEqual(await reading.of(sha(3)), { sha: sha(3), state: "success", failed: 0, total: MOST_CHECKS, cancelled: 0 });
   assert.equal(said.length, 2);
   assert.match(said[0], /more than 1000 check runs on the commit: more than are read/);
   assert.match(said[1], /workflow runs/);
   assert.deepEqual(reading.state.failed, []);
-  // GitHub answering 500 is said, and kept as a failure; the next commit is still read
+  // GitHub answering 500 twice is said, and kept as a failure; the next commit is still read
+  const waited = [];
   const broken = fakeChecks({ [sha(1)]: {}, [sha(2)]: {} }, { fail: { [sha(1)]: 500 } });
   const logged = [];
-  const failing = ciReading(broken, "acme/web", (line) => logged.push(line));
+  const failing = ciReading(broken, "acme/web", (line) => logged.push(line), {}, { wait: async (ms) => void waited.push(ms) });
   assert.equal(await failing.of(sha(1)), null);
   assert.equal((await failing.of(sha(2))).state, "none");
   assert.equal(failing.state.failed.length, 1);
   assert.match(logged[0], /could not be read \(GitHub answered 500/);
+  assert.deepEqual(waited, [RETRY_AFTER]);
+  // answering 500 once, or the connection dropping once, is asked again after a wait, and is no failure
+  const flaky = fakeChecks({ [sha(1)]: { runs: [check("tests", "success")] }, [sha(2)]: {} }, { fail: { [sha(1)]: 502 }, once: true });
+  const flakyWaits = [];
+  const recovered = ciReading(flaky, "acme/web", quiet, {}, { wait: async (ms) => void flakyWaits.push(ms) });
+  assert.deepEqual(await recovered.of(sha(1)), { sha: sha(1), state: "success", failed: 0, total: 1, cancelled: 0 });
+  assert.deepEqual([recovered.state.failed, flakyWaits], [[], [RETRY_AFTER]]);
+  const dropped = fakeChecks({ [sha(2)]: {} }, { fail: { [sha(2)]: "reset" }, once: true });
+  assert.equal((await ciReading(dropped, "acme/web", quiet, {}, { wait: async () => {} }).of(sha(2))).state, "none");
+  // a refusal is not asked again
+  const refusedOnce = fakeChecks({ [sha(2)]: {} }, { fail: { [sha(2)]: 404 }, once: true });
+  assert.equal(await ciReading(refusedOnce, "acme/web", quiet, {}, { wait: async () => assert.fail("not waited for") }).of(sha(2)), null);
   // on a schedule that is the run's failure only when asked
   const server = async (method, path) => (path.startsWith("/prs/ci/due") ? { heads: [{ number: 1, sha: sha(1) }, { number: 2, sha: sha(2) }], merges: [] } : path.startsWith("/prs/due") ? { due: [] } : { heads: 1, merges: 0 });
   const env = environment({ GITHUB_EVENT_NAME: "schedule", SESSIONLY_OUTCOMES: "false" });
   writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ schedule: "17 5 * * *" }));
-  assert.deepEqual((await run(env, { api: fakeChecks({ [sha(1)]: {}, [sha(2)]: {} }, { fail: { [sha(1)]: 500 } }), server, log: quiet })).ci.stored, { heads: 1, merges: 0 });
-  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: fakeChecks({ [sha(1)]: {}, [sha(2)]: {} }, { fail: { [sha(1)]: 500 } }), server, log: quiet }), /CI was not read: the CI of 1 commit could not be read: GitHub answered 500/);
+  assert.deepEqual((await run(env, { api: fakeChecks({ [sha(1)]: {}, [sha(2)]: {} }, { fail: { [sha(1)]: 500 } }), server, log: quiet, wait: async () => {} })).ci.stored, { heads: 1, merges: 0 });
+  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: fakeChecks({ [sha(1)]: {}, [sha(2)]: {} }, { fail: { [sha(1)]: 500 } }), server, log: quiet, wait: async () => {} }), /CI was not read: 1 commit's CI was read and sent, and the CI of 1 commit could not be read: GitHub answered 500/);
 });
 
 function environment(extra = {}) {
@@ -454,10 +484,10 @@ test("after a pull request is reported, the CI of its head and of the heads the 
   await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: fakePull(PULL, { [sha(1)]: {} }), deliver, server: down, log: quiet }), /answered 503/);
   // and so is a head whose CI GitHub would not answer for (500): a warning, and the run's failure only when asked to, after the report
   const broken = () => fakePull(PULL, { [sha(1)]: {} }, { fail: { [sha(1)]: 500 } });
-  const partly = await run(env, { api: broken(), deliver, server, log: quiet });
+  const partly = await run(env, { api: broken(), deliver, server, log: quiet, wait: async () => {} });
   assert.match(partly.ci.failed.message, /GitHub answered 500/);
   assert.deepEqual(partly.ci.heads.map((h) => h.sha), [sha(3)]);
-  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: broken(), deliver, server, log: quiet }), /the CI of 1 commit could not be read: GitHub answered 500/);
+  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: broken(), deliver, server, log: quiet, wait: async () => {} }), /the CI of 1 commit could not be read: GitHub answered 500/);
 });
 
 test("on a schedule, the heads still pending and the merge commits not known yet are read and sent, apart from counting and later commits", async () => {
@@ -582,4 +612,10 @@ test("a workflow_run that completed sends the CI of its commit for the pull requ
   assert.deepEqual(sent[0].heads.map((h) => h.number), [7]);
   assert.ok(said.some((line) => /pull-requests: read/.test(line)));
   assert.deepEqual(await runCi(environment(), { api, server: async () => ({ heads: [], merges: [] }), repo: "acme/web", host: "github.com", log: quiet }), { heads: [], merges: [] });
+  // a read GitHub failed is the run's failure only when asked to, and what was read is sent first
+  const halfBroken = fakeChecks({ [sha(1)]: { runs: [check("tests", "failure")], pulls: [into(7)] } }, { fail: { [sha(1)]: 500 } });
+  sent.length = 0;
+  event("completed", sha(1), [{ number: 7 }]);
+  assert.deepEqual((await run(env, { api: halfBroken, server, log: quiet, wait: async () => {} })).ci, { heads: [], merges: [], stored: null });
+  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: halfBroken, server, log: quiet, wait: async () => {} }), /the CI of 1 commit could not be read: GitHub answered 500/);
 });

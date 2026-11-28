@@ -433,6 +433,40 @@ test("a job that may not comment still reports, and says what to change", async 
   assert.ok(!warnings[0].includes("\n"));
 });
 
+test("a run that reports several reads each one's CI as one reported alone, apart from the report, and fails for it only when asked to", async () => {
+  // each pull request's head is its number as a commit; #41 is merged as commit 141; the CI of #42's head cannot be read
+  const api = fakeRepository([], {});
+  const pulls = { 40: { sha: "40".padStart(40, "0") }, 41: { sha: "41".padStart(40, "0"), merge: "141".padStart(40, "0") }, 42: { sha: "42".padStart(40, "0") } };
+  const inner = api.request;
+  api.request = async (method, path) => {
+    const pull = /\/pulls\/(\d+)$/.exec(path);
+    if (pull && pulls[pull[1]]) {
+      const p = pulls[pull[1]];
+      return { ...(await inner(method, path)), head: { ref: "x", sha: p.sha, repo: { full_name: "acme/web" } }, ...(p.merge ? { merged: true, merged_at: at(50), merge_commit_sha: p.merge } : {}), base: { ref: "main", sha: "base0", repo: { full_name: "acme/web" } } };
+    }
+    if (/\/actions\/runs\?head_sha=/.test(path)) return { total_count: 0, workflow_runs: [] };
+    const commit = /\/commits\/([0-9a-f]{40})\/(check-runs|status|check-suites)/.exec(path);
+    if (commit) {
+      if (commit[1] === pulls[42].sha) throw Object.assign(new Error(`GitHub answered 500 to GET ${path}: no`), { status: 500 });
+      if (commit[2] === "check-runs") return { total_count: 1, check_runs: [{ id: 1, name: "tests", status: "completed", conclusion: commit[1] === pulls[41].merge ? "failure" : "success", check_suite: { id: 9 }, app: { slug: "github-actions" } }] };
+      return commit[2] === "status" ? { state: "pending", statuses: [] } : { total_count: 0, check_suites: [] };
+    }
+    return inner(method, path);
+  };
+  const sentCi = [];
+  const server = async (method, path, body) => (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length });
+  const quiet = { deliver: async () => ANSWER, log() {}, wait: async () => {} };
+  // CI is read for a merge commit only among the runs its push started: none here, so the merge is none to go by
+  const out = await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server, ...quiet });
+  assert.equal(out.reported.length, 3);
+  assert.deepEqual(sentCi.map((body) => [body.heads.map((h) => [h.number, h.state]), body.merges.map((m) => [m.number, m.state])]), [[[[41, "success"]], [[41, "none"]]], [[[40, "success"]], []]]);
+  // told to fail on an error, the run fails for #42's CI at the end, with every pull request reported
+  await assert.rejects(
+    run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", SESSIONLY_FAIL_ON_ERROR: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server, ...quiet }),
+    /3 pull requests were reported, and what CI said of one could not be read or sent: the CI of 1 commit could not be read: GitHub answered 500/,
+  );
+});
+
 test("backfill first reports a pull request as it was when opened", async () => {
   const sha = (minute, id) => ({ sha: id, ...commit(minute) });
   const pull = { ...PULL, state: "closed", merged: true, merged_at: at(50), closed_at: at(50), base: { ...PULL.base, sha: "base0" } };
