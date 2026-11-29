@@ -341,7 +341,7 @@ export function dashboardPolicy(telemetry?: Telemetry | null): string {
  */
 const readsPulls = (method: string, path: string): boolean => method === "GET" && /\/prs(?:\/[a-z]+){0,2}$/.test(path);
 
-/** What a ci token may ask for: pull request reports, and what is due after merging. The whole path, so no other route ending so is one. */
+/** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
 const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy)$/ };
 const PING = "/api/v1/ping";
 
@@ -846,12 +846,12 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (!repo) throw new BadRequest("repo is required");
     return c.json(await outcomesDue(c.get("db"), repo.replace(/\/+$/, ""), time(c.req.query("since"), "since") ?? null));
   });
-  // Commits whose CI the Action is to read: heads still pending, and merge commits not known yet.
-  // What the organisation sets for every repository's Action, if anything: it reads this before the rest.
+  // What the organisation sets for every repository's Action, if anything: asked once a run, when it reads later commits or CI.
   api.get("/prs/policy", async (c) => {
     reportersOnly(c.get("principal"));
     return c.json({ policy: (await options.reportingPolicy?.(c.get("db"))) ?? null });
   });
+  // Commits whose CI the Action is to read: heads still pending, and merge commits not known yet.
   api.get("/prs/ci/due", async (c) => {
     reportersOnly(c.get("principal"));
     const repo = c.req.query("repo");

@@ -1,6 +1,6 @@
 import { ApiError, type Api, type Extension, type OrgDb } from "@sessionly/server";
 import type { Entitlements } from "./entitlements.ts";
-import { LicenseError, verifyLicense } from "./license/license.ts";
+import { FEATURES, LicenseError, verifyLicense } from "./license/license.ts";
 
 export interface EeDeps {
   entitlements: Entitlements;
@@ -39,7 +39,10 @@ export function eeApi(deps: EeDeps): Extension {
         `SELECT count(DISTINCT email) AS n FROM tokens WHERE org_id = $1 AND revoked_at IS NULL`,
         [db.orgId],
       );
-      return { ...(await ent.state(db)), org, people: Number(people?.n ?? 0) };
+      const state = await ent.state(db);
+      // Features a license names that this server's version does not have: they allow nothing here.
+      const unknown = (state.license?.features ?? []).filter((f) => !(FEATURES as readonly string[]).includes(f));
+      return { ...state, org, people: Number(people?.n ?? 0), features_unknown: unknown };
     };
 
     // License status: verified offline; no license means core features only.

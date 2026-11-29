@@ -72,6 +72,10 @@ test("a policy is checked: lists or null, words of letters and digits, check nam
   assert.equal(code({ ci_only: "lint" }), "bad_policy");
   assert.equal(code({ ci_only: [1] }), "bad_policy");
   assert.equal(code({ check_names: true }), "bad_policy");
+  // Half of a character cut in two is refused here, not by the database.
+  assert.equal(code({ ci_only: ["lint\ud800"] }), "bad_policy");
+  // Who set it and when, as GET answers them, are passed over.
+  assert.equal(code({ fix_words: ["fix"], updated_by: "boss@example.com", updated_at: "2026-06-01T00:00:00.000Z" }), "ok");
   assert.equal(code([]), "bad_policy");
   // A check name with a comma in it is one name (a matrix's), not two.
   assert.deepEqual(checkOutcomePolicy({ ci_only: ["test (ubuntu, 20)"] }).ci_only, ["test (ubuntu, 20)"]);
@@ -105,9 +109,23 @@ test("an admin sets the policy, every repository's Action reads it, and a ci tok
   assert.equal("updated_by" in read, false);
   assert.equal((await call(CI, "GET", "/outcomes/policy")).status, 403);
   assert.equal((await call(CI, "PUT", "/outcomes/policy", { fix_words: ["x"] })).status, 403);
+  // What GET answered can be sent back as it is.
+  const got = (await call(member, "GET", "/outcomes/policy")).body;
+  assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", { ...got, bug_labels: ["defect"] })).status, 200);
+  // At the limits of every field, a policy is not too large.
+  const longest = Array.from({ length: 50 }, (_, i) => `${"c".repeat(196)}${String(i).padStart(4, "0")}`);
+  assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", { ci_ignore: longest, ci_only: longest })).status, 200);
   // Setting it again replaces it whole: a field left out is each repository's own again.
   await call(ADMIN, "PUT", "/outcomes/policy", { bug_labels: ["defect"] });
   assert.deepEqual((await call(CI, "GET", "/prs/policy")).body.policy.fix_words, null);
+});
+
+test("a license may name a feature this server does not have: it installs, allows nothing, and is said to be newer", async () => {
+  await db.query(`DELETE FROM ee_licenses`);
+  const newer = await install({ id: "lic_newer", features: ["content_policy", "outcome_policy", "future_thing"] });
+  assert.equal(newer.status, 201);
+  assert.deepEqual(newer.body.features_unknown, ["future_thing"]);
+  assert.equal((await call(member, "GET", "/outcomes/policy")).status, 200);
 });
 
 test("after the license lapses the policy still reaches the Action, and can no longer be changed", async () => {

@@ -15,8 +15,8 @@ const WORD_CHARACTERS = 32;
 const MOST_PATTERNS = 50;
 const PATTERN_CHARACTERS = 200;
 const MOST_STARS = 4;
-/** The most a policy sent may be. */
-const MOST_BODY_BYTES = 16_384;
+/** The most a policy sent may be: what the limits above allow, with room. */
+const MOST_BODY_BYTES = 32_768;
 
 const FIELDS = ["fix_words", "bug_labels", "ci_ignore", "ci_only"] as const;
 type Field = (typeof FIELDS)[number];
@@ -28,7 +28,8 @@ const WORD = /^[\p{Alphabetic}\p{N}]+$/u;
 /**
  * A policy as sent, checked: each field a list or null (each repository's own), no other field.
  * An empty list is refused: it would turn a fix's words, or CI, off for every repository. Words
- * and labels are kept lowercased, as they are matched; a pattern's runs of `*` are one.
+ * and labels are kept lowercased, as they are matched; a pattern's runs of `*` are one. Who set
+ * it and when (`updated_by`, `updated_at`) are passed over, so what `GET` answered can be sent back.
  */
 export function checkOutcomePolicy(body: unknown): Lists {
   const bad = (message: string): never => {
@@ -36,7 +37,9 @@ export function checkOutcomePolicy(body: unknown): Lists {
   };
   if (!body || typeof body !== "object" || Array.isArray(body)) bad("send the policy as an object");
   const sent = body as Record<string, unknown>;
-  for (const key of Object.keys(sent)) if (!(FIELDS as readonly string[]).includes(key)) bad(`no such field: ${key}`);
+  for (const key of Object.keys(sent)) {
+    if (!(FIELDS as readonly string[]).includes(key) && key !== "updated_by" && key !== "updated_at") bad(`no such field: ${key}`);
+  }
   const list = (field: Field, most: number, check: (item: string) => string): string[] | null => {
     const value = sent[field];
     if (value === undefined || value === null) return null;
@@ -53,7 +56,8 @@ export function checkOutcomePolicy(body: unknown): Lists {
   };
   const pattern = (field: Field) => (item: string) => {
     const p = item.trim().replace(/\*{2,}/g, "*");
-    if (!p || p.length > PATTERN_CHARACTERS || /[\p{Cc}]/u.test(p)) bad(`each of ${field} is a check name of at most ${PATTERN_CHARACTERS} characters`);
+    // A control character, or half of a character cut in two (which the database refuses), is no name.
+    if (!p || p.length > PATTERN_CHARACTERS || /[\p{Cc}\p{Cs}]/u.test(p)) bad(`each of ${field} is a check name of at most ${PATTERN_CHARACTERS} characters`);
     if ((p.match(/\*/g)?.length ?? 0) > MOST_STARS) bad(`each of ${field} may have at most ${MOST_STARS} wildcards`);
     return p;
   };
