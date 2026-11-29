@@ -6,8 +6,9 @@ import { pathToFileURL } from "node:url";
 import { branchFor, filesAt, github, listPulls, readPull, upsertComment } from "./github.mjs";
 import { fileHashes, ignoring } from "./lines.mjs";
 import { gitIn } from "./history.mjs";
+import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs";
 import { runOutcomes } from "./outcomes.mjs";
-import { buildReport, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
+import { buildReport, isSha, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
 
 const on = (value) => /^(true|yes|on|1)$/i.test((value ?? "").trim());
 
@@ -61,7 +62,7 @@ export async function whenOpened(api, repo, { pull, commits }) {
   return Array.isArray(compared?.files) ? { commits: before, files: compared.files } : null;
 }
 
-/** Send a report; returns the server's attribution. */
+/** Send a report; returns what the server answers: its attribution, and the heads of it whose CI is still pending (`ci_pending`). */
 export async function send(url, token, report) {
   const response = await fetch(`${url.replace(/\/+$/, "")}/api/v1/prs`, {
     method: "PUT",
@@ -72,7 +73,7 @@ export async function send(url, token, report) {
   if (!response.ok) {
     throw Object.assign(new Error(`the Sessionly server answered ${response.status}: ${body.error ?? "no reason given"}`), { status: response.status });
   }
-  return body.attribution;
+  return body;
 }
 
 /** Ask the server something, or tell it; what it answers. A refusal is an error with its status. */
@@ -176,7 +177,7 @@ async function runAfterMerge(env, { api, server, repo, host, log, url }) {
  * One run. `env` is the process environment; `api`, `deliver` and `server`
  * can be replaced, which is how the tests run it without a network.
  */
-export async function run(env, { api, deliver = send, server, log = console.log, git } = {}) {
+export async function run(env, { api, deliver = send, server, log = console.log, git, wait } = {}) {
   const need = (name, what) => {
     if (!env[name]) throw new Error(`${what} is missing`);
     return env[name];
@@ -194,9 +195,9 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
-    // Both, each whatever the other does: a count that fails does not keep
-    // later commits from being read, nor the other way round. The first
-    // failure is the run's; a second is said.
+    // All three, each whatever the others do: a count that fails does not
+    // keep later commits from being read, nor CI, nor the other way round.
+    // The first failure is the run's; the others are said.
     let counts = { counted: [], later: 0 };
     let failure;
     try {
@@ -227,8 +228,32 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         failure ??= Object.assign(new Error(why), { status: err.status });
       }
     }
+    // And the CI of heads still pending and of merge commits not known yet: no checkout needed.
+    let ci;
+    if (on(env.SESSIONLY_CI ?? "true")) {
+      try {
+        ci = await runCi(env, { api, server, repo, host, log, wait });
+      } catch (err) {
+        const why = `CI was not read: ${err.message ?? err}`;
+        if (failure) log(`::warning title=Sessionly::${why.replace(/\r?\n/g, " ")}`);
+        failure ??= Object.assign(new Error(why), { status: err.status });
+      }
+    }
     if (failure) throw failure;
-    return { ...counts, outcomes };
+    return { ...counts, outcomes, ci };
+  }
+  // A workflow of the repository's own CI finished: what it made of the
+  // commit is sent for the pull requests the commit is in. Nothing is reported.
+  if (env.GITHUB_EVENT_NAME === "workflow_run" && !numbered) {
+    const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
+    if (!on(env.SESSIONLY_CI ?? "true")) {
+      log("CI is not read (ci: false), and a workflow_run event reports no pull request: nothing to do.");
+      return { ci: null };
+    }
+    api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
+    server ??= (method, path, body) => ask(url, token, method, path, body);
+    const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
+    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait }) };
   }
   const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const which = wanted(env.SESSIONLY_PR_NUMBER || payload.pull_request?.number || payload.number);
@@ -238,6 +263,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     );
   }
   api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined);
+  server ??= (method, path, body) => ask(url, token, method, path, body);
 
   const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
   const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
@@ -264,21 +290,39 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         // report it gets, and takes the rest from the latest, which is the one
         // that follows. It says nothing of reviews and comments, so that those
         // the server has stay; nor whose feedback its rounds followed, so that
-        // none are taken to be known if the report that follows fails.
-        const { feedback, feedback_total, review_round_authors, ...opened } = buildReport({ ...data, ...then, reviews: [], comments: [], conversation: [], event: "opened", host, ignored });
-        await sendTo(named({ ...opened, state: "open", merged_at: null, closed_at: null }));
+        // none are taken to be known if the report that follows fails. Its
+        // head is the one it had then (the last commit before it was opened),
+        // not the one it has now: the server keeps the lines new at each.
+        const { feedback, feedback_total, review_round_authors, head_sha, ...opened } = buildReport({ ...data, ...then, reviews: [], comments: [], conversation: [], event: "opened", host, ignored });
+        const thenHead = then.commits.at(-1)?.sha;
+        await sendTo(named({ ...opened, ...(isSha(thenHead) ? { head_sha: thenHead } : {}), state: "open", merged_at: null, closed_at: null }));
       }
     }
     const report = named(buildReport({ ...data, event, host, ignored }));
-    const attribution = await sendTo(report);
+    const answer = await sendTo(report);
+    const attribution = answer.attribution;
     log(`Reported ${report.repo}#${number}: ${attribution.now.agent_lines} of ${attribution.now.lines} added lines matched to a coding agent.`);
-    return { data, report, attribution };
+    return { data, report, attribution, answer };
   };
 
-  if (which.number === undefined) return runMany(env, which, { api, repo, reportOne, log, url });
+  if (which.number === undefined) return runMany(env, which, { api, server, repo, host, reportOne, log, url, wait });
 
   const number = which.number;
-  const { data, report, attribution } = await reportOne(number, eventName(env.GITHUB_EVENT_NAME, payload.action));
+  const { data, report, attribution, answer } = await reportOne(number, eventName(env.GITHUB_EVENT_NAME, payload.action));
+  // What CI says of its head, of heads still pending, and of its merge commit: read once the
+  // report is in, and never in the way of it. A problem is said, and fails the run only when asked to.
+  let ci = null;
+  let ciProblem;
+  if (on(env.SESSIONLY_CI ?? "true")) {
+    try {
+      ci = await reportCi(env, { api, server, repo, host, log, wait }, report, answer);
+      // Reads that failed were said as they did; they fail the run below only when asked to.
+      ciProblem = ci.failed ?? undefined;
+    } catch (err) {
+      ciProblem = err;
+      log(`::warning title=Sessionly::What CI said of this pull request could not be sent (${String(err.message ?? err).replace(/\r?\n/g, " ")}). It is read again at the next scheduled run.`);
+    }
+  }
   const text = render(report, attribution, url);
   if (env.GITHUB_OUTPUT) {
     appendFileSync(env.GITHUB_OUTPUT, `lines=${attribution.now.lines}\nagent-lines=${attribution.now.agent_lines}\n`);
@@ -300,7 +344,8 @@ export async function run(env, { api, deliver = send, server, log = console.log,
       );
     }
   }
-  return { report, attribution, text };
+  if (ciProblem && on(env.SESSIONLY_FAIL_ON_ERROR)) throw ciProblem;
+  return { report, attribution, text, ci };
 }
 
 /**
@@ -310,7 +355,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
  * or changed, whatever the `comment` input says. One that cannot be reported
  * is said and the rest go on; the run fails at the end if any did.
  */
-async function runMany(env, which, { api, repo, reportOne, log, url }) {
+async function runMany(env, which, { api, server, repo, host, reportOne, log, url, wait }) {
   let numbers;
   let more = 0;
   // Where the ones left for another run begin.
@@ -339,10 +384,23 @@ async function runMany(env, which, { api, repo, reportOne, log, url }) {
   // The first one not reported, when GitHub or the server would take no more.
   let stopped;
   let serverSaid;
+  // What CI said of each one's head and merge commit, read as for one reported alone, with one
+  // reading for all of them (a warning once). A problem with it is apart from the report, which
+  // stands: said, and the run's failure only when asked to, after the rest.
+  const ci = on(env.SESSIONLY_CI ?? "true") ? { reading: ciReading(api, repo, log, ciOptions(env), { wait }), problems: [] } : null;
   for (const number of numbers) {
     try {
-      const { report, attribution } = await reportOne(number, "manual");
+      const { report, attribution, answer } = await reportOne(number, "manual");
       reported.push({ report, attribution });
+      if (ci) {
+        try {
+          const read = await reportCi(env, { api, server, repo, host, log, wait }, report, answer, ci.reading);
+          if (read.failed) ci.problems.push(read.failed);
+        } catch (err) {
+          ci.problems.push(err);
+          log(`::warning title=Sessionly::What CI said of #${number} could not be sent (${String(err.message ?? err).replace(/\r?\n/g, " ")}).`);
+        }
+      }
     } catch (err) {
       const why = String(err.message ?? err).replace(/\r?\n/g, " ");
       // Issues and pull requests are numbered together.
@@ -401,6 +459,9 @@ async function runMany(env, which, { api, repo, reportOne, log, url }) {
   }
   if (failed.length > 0) {
     throw new Error(`${failed.length} of ${numbers.length} pull requests could not be reported: ${failed.map((n) => `#${n}`).join(", ")}`);
+  }
+  if (ci && ci.problems.length > 0 && on(env.SESSIONLY_FAIL_ON_ERROR)) {
+    throw new Error(`${reported.length} pull requests were reported, and what CI said of ${ci.problems.length === 1 ? "one" : `${ci.problems.length} of them`} could not be read or sent: ${String(ci.problems[0].message ?? ci.problems[0]).replace(/\r?\n/g, " ")}`);
   }
   return { reported, more };
 }
