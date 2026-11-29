@@ -197,6 +197,10 @@ function inRun(text) {
   if (!options || /\bDb\b/.test(options.replace(/\n\s*hosting\?\s*:\s*\(\s*db\s*:\s*Db\s*\)\s*=>\s*Hosting(?:\s*\|\s*undefined)?\s*;/, ""))) {
     found.push(`: RunOptions must not mention Db`);
   }
+  // A job (an edition's) is given an organisation's scope, its transactions bound here, never the database.
+  if (/\.run\(\s*[^)]*\bdb\b(?!\.asOrg\(\s*id\s*,\s*fn\s*\))/.test(text) || /[{,]\s*db\s*[,}]/.test(text) || /\bdb\s*:\s*db\b/.test(text)) {
+    found.push(`: a job is handed the owner's database`);
+  }
   return found;
 }
 
@@ -278,6 +282,11 @@ const MUST_FAIL = [
   ["inApp", APP.split("\n").slice(0, 2).join("\n")],
   ["inRun", `${RUN}\nawait options.prepare?.(db);`],
   ["inRun", RUN.replace("migrations?: Migrations[];", "prepare?: (db: Db) => Promise<void>;")],
+  ["inRun", `${RUN}\nawait job.run(db, signal);`],
+  ["inRun", `${RUN}\nawait job.run({ id, db }, signal);`],
+  ["inRun", `${RUN}\nconst scope = { id, db };\nawait job.run(scope, signal);`],
+  ["inRun", `${RUN}\nawait job.run({ id, owner: db }, signal);`],
+  ["inRun", `${RUN}\nconst scope = { id, db: db };`],
 ];
 const MAIN = `await runServer({\n  hosting: hosted\n    ? (db) =>\n        hosting(db, { accounts })\n    : undefined,\n});`;
 const HOSTING = `export function hosting(ownerDb: Db, settings: HostingSettings): Hosting {\n  app.route("/api/v1/auth", openRoutes(ownerDb, accounts));\n}`;
@@ -303,6 +312,7 @@ const MUST_PASS = [
   ["inRun", RUN],
   ["inRun", RUN.replace("migrations?: Migrations[];", "migrations?: Migrations[];\n  hosting?: (db: Db) => Hosting;") + "\nconst hosting = options.hosting?.(db);"],
   ["inRun", RUN.replace("migrations?: Migrations[];", "migrations?: Migrations[];\n  hosting?: (db: Db) => Hosting | undefined;")],
+  ["inRun", `${RUN}\nawait job.run({ id, inOrg: (fn) => db.asOrg(id, fn) }, stopping.signal);`],
   ["inMain", MAIN],
   ["inMain", `// db is the owner's database, handed on once.\n${MAIN.replace("(db) =>", "(db) => /* only to the hosting: db */")}`],
   ["inHosting", HOSTING],

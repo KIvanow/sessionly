@@ -28,7 +28,8 @@ const iso = (value: unknown): string | null => (value == null ? null : new Date(
 const time = (value: unknown): number => new Date(value as string).getTime();
 
 /** The sessions whose lines in a pull request are kept: those it has lines of (see `KEPT` in after-merge.ts). */
-const KEPT = `(jsonb_typeof(s.matched) = 'object' AND s.matched <> '{}'::jsonb)`;
+/** A session (of `pull_sessions s`) whose lines in a pull request are kept: an agent wrote them. */
+export const KEPT = `(jsonb_typeof(s.matched) = 'object' AND s.matched <> '{}'::jsonb)`;
 
 /** Whether CI came out one way or the other: what is in a denominator. */
 export const known = (state: CiState | null | undefined): boolean => state === "success" || state === "failure";
