@@ -89,7 +89,8 @@ const MIGRATIONS: string[] = [
   // Up to when the events of an organisation were looked for.
   `CREATE TABLE ee_outcome_alert_scans (
      org_id     text PRIMARY KEY REFERENCES orgs ON DELETE CASCADE,
-     scanned_at timestamptz NOT NULL
+     scanned_at timestamptz NOT NULL,
+     held_since timestamptz
    )`,
   toApp(`SELECT, INSERT, UPDATE, DELETE ON ee_outcome_alert_hooks, ee_outcome_alerts, ee_outcome_alert_scans`),
   ...rowLevelSecurity("ee_outcome_alert_hooks"),

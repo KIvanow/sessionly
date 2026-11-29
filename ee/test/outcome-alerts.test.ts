@@ -484,7 +484,10 @@ test("a pull request that cannot be read holds back neither what is due nor its 
   try {
     await alertRun(org, ent, { now: () => clock.now, send: past.send });
     // Held back for an hour at most: then the cursor moves on, past the one that never reads.
-    await db.query(`UPDATE ee_outcome_alert_scans SET scanned_at = now() - interval '61 minutes' WHERE org_id = 'default'`);
+    const [held] = await db.query<{ held: boolean }>(`SELECT held_since IS NOT NULL AS held FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+    assert.equal(held?.held, true);
+    // An hour after it first failed: the cursor moves on.
+    await db.query(`UPDATE ee_outcome_alert_scans SET held_since = now() - interval '61 minutes' WHERE org_id = 'default'`);
     await alertRun(org, ent, { now: () => clock.now, send: answering(() => 204).send });
   } finally {
     console.error = quiet;
@@ -493,8 +496,18 @@ test("a pull request that cannot be read holds back neither what is due nor its 
   const [unmade] = await db.query<{ status: string; attempts: number; last_error: string }>(`SELECT status, attempts, last_error FROM ee_outcome_alerts WHERE hook_id = $1 AND kind = 'revert'`, [id]);
   assert.deepEqual([unmade?.status, Number(unmade?.attempts)], ["pending", 1]);
   assert.match(unmade!.last_error, /^could not be made: /);
-  const [moved_on] = await db.query<{ late: boolean }>(`SELECT scanned_at > now() - interval '1 minute' AS late FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
-  assert.equal(moved_on?.late, true);
+  const [moved_on] = await db.query<{ late: boolean; held: unknown }>(`SELECT scanned_at > now() - interval '1 minute' AS late, held_since AS held FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+  assert.deepEqual([moved_on?.late, moved_on?.held], [true, null]);
+  // A first look that fails is held too, from where it began, not moved past what failed.
+  await db.query(`DELETE FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+  console.error = () => {};
+  try {
+    await alertRun(org, ent, { now: () => clock.now, send: answering(() => 204).send });
+  } finally {
+    console.error = quiet;
+  }
+  const [first] = await db.query<{ old: boolean; held: boolean }>(`SELECT scanned_at < now() - interval '29 days' AS old, held_since IS NOT NULL AS held FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+  assert.deepEqual([first?.old, first?.held], [true, true]);
   await db.query(`DELETE FROM ee_outcome_alerts WHERE hook_id = $1 AND kind = 'revert'`, [id]);
   await db.query(`DELETE FROM pull_outcome_commits WHERE org_id = 'default' AND repo = $1`, [repo]);
 
@@ -566,14 +579,14 @@ test("a delivery waiting for its pull request to be read again is dropped after 
   await forget(id);
 });
 
-test("once the license lapses past its grace, nothing is sent and what waits fails", async () => {
+test("once the license lapses past its grace, nothing is sent and what waits is put aside, to be raised again", async () => {
   await db.query(`UPDATE ee_outcome_alerts SET status = 'pending', next_at = now() - interval '1 minute', claimed_by = NULL, claimed_until = NULL WHERE repo = 'github.com/acme/retry'`);
   clock.now = new Date("2027-03-01T00:00:00Z");
   const out = sender();
   await alertRun(org, ent, { now: () => clock.now, send: out.send });
   assert.equal(out.sent.length, 0);
-  const [row] = await db.query<{ status: string; last_error: string }>(`SELECT status, last_error FROM ee_outcome_alerts WHERE repo = 'github.com/acme/retry'`);
-  assert.deepEqual([row!.status, row!.last_error], ["failed", "license"]);
+  // Removed, not failed: a failed row would keep the event from ever being raised again under a new license.
+  assert.deepEqual(await db.query(`SELECT 1 FROM ee_outcome_alerts WHERE repo = 'github.com/acme/retry'`), []);
   // The hooks stay readable, can be turned off and removed, and are otherwise not changed.
   assert.equal((await call(ADMIN, "GET", "/outcomes/alerts/hooks")).status, 200);
   const id = (await call(ADMIN, "GET", "/outcomes/alerts/hooks")).body.hooks[0].id;

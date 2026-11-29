@@ -128,8 +128,9 @@ export function outcomeAlertsApi(ent: Entitlements, settings: AlertSettings = {}
     if ("problem" in checked) throw new ApiError(400, "bad_hook", `url must be ${checked.problem}`);
     return checked.url;
   };
-  const found = async (db: OrgDb, id: string) => {
-    const [row] = await db.query<Record<string, unknown>>(`SELECT * FROM ee_outcome_alert_hooks WHERE org_id = $1 AND id = $2`, [db.orgId, id]);
+  // `lock`: held to the end of the request's transaction, so two changes at once are made one after the other.
+  const found = async (db: OrgDb, id: string, lock = false) => {
+    const [row] = await db.query<Record<string, unknown>>(`SELECT * FROM ee_outcome_alert_hooks WHERE org_id = $1 AND id = $2${lock ? " FOR UPDATE" : ""}`, [db.orgId, id]);
     if (!row) throw new ApiError(404, "no_hook", "No such hook.");
     return row;
   };
@@ -171,7 +172,7 @@ export function outcomeAlertsApi(ent: Entitlements, settings: AlertSettings = {}
       // Turning one off asks only for the feature, as reading does: after a lapse it can still be stopped.
       const offOnly = Object.keys(body).length === 1 && body.enabled === false;
       await ent.require(db, "outcome_alerts", offOnly ? "read" : "write");
-      const row = await found(db, c.req.param("id"));
+      const row = await found(db, c.req.param("id"), true);
       const hook = hookOf(row);
       const given = settingsOf(body, true);
       if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw new ApiError(400, "bad_hook", "enabled must be true or false");
@@ -318,7 +319,9 @@ export async function alertRun(org: OrgScope, ent: Entitlements, deps: AlertDeps
   if (hooks.length === 0) return;
   // Sent only while the license is active or in its grace; after, what waits fails, and the hooks stay readable.
   if (!(await org.inOrg((db) => ent.can(db, "outcome_alerts", "write")))) {
-    await org.inOrg((db) => failPending(db, "", [], "license", at));
+    // Not failed, which would keep each from being raised again: removed, and as the cursor does
+    // not move meanwhile, what is still within 30 days is told once a license is installed again.
+    await org.inOrg((db) => db.query(`DELETE FROM ee_outcome_alerts WHERE org_id = $1 AND status = 'pending'`, [db.orgId]));
     return;
   }
   // What a hook turned off (or its event) left waiting: failed, so it never stands in the way of what is due.
@@ -354,12 +357,16 @@ async function look(org: OrgScope, hooks: Hook[], started: Date, now: () => Date
     const times = hooks.flatMap((h) => events.filter((e) => h.events.includes(e)).map((e) => sinceOf(h, e)));
     return times.length === 0 ? null : new Date(Math.min(...times)).toISOString();
   };
-  const { last, dbNow } = await org.inOrg(async (db) => {
-    const [row] = await db.query<{ scanned_at: unknown; now: unknown }>(
-      `SELECT (SELECT scanned_at FROM ee_outcome_alert_scans WHERE org_id = $1) AS scanned_at, clock_timestamp() AS now`,
+  const { last, heldSince, dbNow } = await org.inOrg(async (db) => {
+    const [row] = await db.query<{ scanned_at: unknown; held_since: unknown; now: unknown }>(
+      `SELECT s.scanned_at, s.held_since, clock_timestamp() AS now FROM (SELECT 1) one LEFT JOIN ee_outcome_alert_scans s ON s.org_id = $1`,
       [db.orgId],
     );
-    return { last: row?.scanned_at == null ? null : time(row.scanned_at), dbNow: iso(row!.now)! };
+    return {
+      last: row?.scanned_at == null ? null : time(row.scanned_at),
+      heldSince: row?.held_since == null ? null : time(row.held_since),
+      dbNow: iso(row!.now)!,
+    };
   });
   const from = new Date(last == null ? time(dbNow) - WITHIN_MS : last - OVERLAP_MS).toISOString();
   const kept = `EXISTS (SELECT 1 FROM pull_sessions s WHERE s.org_id = p.org_id AND s.repo = p.repo AND s.number = p.number AND ${KEPT})`;
@@ -444,13 +451,25 @@ async function look(org: OrgScope, hooks: Hook[], started: Date, now: () => Date
       }
     });
   }
-  // A pull request that could not be read is read again from where the cursor was, for an hour:
-  // what fails for longer (one that never reads) is left, so it does not hold every look back.
-  if (failed > 0 && last != null && time(dbNow) - last < HOLD_FOR_FAILED_MS) return;
   if (signal?.aborted) return;
+  // A pull request that could not be read is read again from where the cursor was, for an hour
+  // from the first failure (the first look's too): what fails for longer (one that never reads)
+  // is left, so it does not hold every look back.
+  if (failed > 0 && (heldSince == null || time(dbNow) - heldSince < HOLD_FOR_FAILED_MS)) {
+    await org.inOrg((db) =>
+      db.query(
+        `INSERT INTO ee_outcome_alert_scans (org_id, scanned_at, held_since) VALUES ($1, $2::timestamptz, $3::timestamptz)
+         ON CONFLICT (org_id) DO UPDATE SET held_since = coalesce(ee_outcome_alert_scans.held_since, EXCLUDED.held_since)`,
+        // With no look before, kept where this one began, so the next begins there too.
+        [db.orgId, new Date(time(from) + OVERLAP_MS).toISOString(), dbNow],
+      ),
+    );
+    return;
+  }
   await org.inOrg((db) =>
     db.query(
-      `INSERT INTO ee_outcome_alert_scans (org_id, scanned_at) VALUES ($1, $2::timestamptz) ON CONFLICT (org_id) DO UPDATE SET scanned_at = EXCLUDED.scanned_at`,
+      `INSERT INTO ee_outcome_alert_scans (org_id, scanned_at, held_since) VALUES ($1, $2::timestamptz, NULL)
+       ON CONFLICT (org_id) DO UPDATE SET scanned_at = EXCLUDED.scanned_at, held_since = NULL`,
       [db.orgId, dbNow],
     ),
   );
