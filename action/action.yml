@@ -93,11 +93,15 @@ inputs:
       Words that make a later commit a fix, in its subject line or its pull
       request's title, separated by commas, in place of the default list
       (fix, fixes, fixed, bug, hotfix, regression, crash, typo and a few more).
+      An organisation's policy (ee, outcome_policy) that sets them is used in
+      place of this.
     default: ""
   bug-labels:
     description: >-
       Words that make a linked issue's label a bug label, separated by
       commas, in place of the default list (bug, regression, defect, incident).
+      An organisation's policy (ee, outcome_policy) that sets them is used in
+      place of this.
     default: ""
   ci:
     description: >-
@@ -134,12 +138,15 @@ inputs:
       Checks and statuses to leave out when reading CI, by name, separated
       by commas or new lines; * stands for any text. Sessionly's own
       workflow runs are left out by file (sessionly-workflows), not here.
+      An organisation's policy (ee, outcome_policy) that sets them is used in
+      place of this.
     default: ""
   ci-only:
     description: >-
       Count only the checks and statuses named here (as ci-ignore names
       them), for example the ones required to merge. Everything else is
-      left out.
+      left out. An organisation's policy (ee, outcome_policy) that sets them
+      is used in place of this.
     default: ""
   ci-check-names:
     description: >-

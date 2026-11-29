@@ -281,6 +281,8 @@ test("a scheduled run reads later commits after counting, and tells the server",
   const sent = [];
   const server = async (method, path, body) => {
     if (path.startsWith("/prs/due")) return { due: [] };
+    // The organisation sets no policy here.
+    if (path === "/prs/policy") return { policy: null };
     if (path.startsWith("/prs/outcomes/due")) {
       assert.match(path, /repo=github\.com%2Facme%2Fweb&since=2026-09-01T00%3A00%3A00\.000Z$/);
       return { branches: [BRANCH(h.merge)] };

@@ -8,6 +8,7 @@ import { fileHashes, ignoring } from "./lines.mjs";
 import { gitIn } from "./history.mjs";
 import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs";
 import { runOutcomes } from "./outcomes.mjs";
+import { policyOnce } from "./policy.mjs";
 import { buildReport, isSha, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
 
 const on = (value) => /^(true|yes|on|1)$/i.test((value ?? "").trim());
@@ -195,6 +196,8 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
+    // What the organisation sets for every repository, asked when later commits or CI are read.
+    const policy = policyOnce(server, env, log);
     // All three, each whatever the others do: a count that fails does not
     // keep later commits from being read, nor CI, nor the other way round.
     // The first failure is the run's; the others are said.
@@ -215,7 +218,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
           }
         };
         try {
-          outcomes = await runOutcomes(env, { api, server, repo, host, log, git });
+          outcomes = await runOutcomes(env, { api, server, repo, host, log, git, policy });
         } catch (err) {
           // Some branches were read before one could not be: what they changed is shown.
           summary(err.stored ?? []);
@@ -232,7 +235,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     let ci;
     if (on(env.SESSIONLY_CI ?? "true")) {
       try {
-        ci = await runCi(env, { api, server, repo, host, log, wait });
+        ci = await runCi(env, { api, server, repo, host, log, wait, policy });
       } catch (err) {
         const why = `CI was not read: ${err.message ?? err}`;
         if (failure) log(`::warning title=Sessionly::${why.replace(/\r?\n/g, " ")}`);
@@ -253,7 +256,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
-    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait }) };
+    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log) }) };
   }
   const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const which = wanted(env.SESSIONLY_PR_NUMBER || payload.pull_request?.number || payload.number);
@@ -264,6 +267,8 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   }
   api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined);
   server ??= (method, path, body) => ask(url, token, method, path, body);
+  // What the organisation sets for every repository: here only what CI counts, asked when CI is read.
+  const policy = policyOnce(server, env, log);
 
   const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
   const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
@@ -305,7 +310,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     return { data, report, attribution, answer };
   };
 
-  if (which.number === undefined) return runMany(env, which, { api, server, repo, host, reportOne, log, url, wait });
+  if (which.number === undefined) return runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy });
 
   const number = which.number;
   const { data, report, attribution, answer } = await reportOne(number, eventName(env.GITHUB_EVENT_NAME, payload.action));
@@ -315,7 +320,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   let ciProblem;
   if (on(env.SESSIONLY_CI ?? "true")) {
     try {
-      ci = await reportCi(env, { api, server, repo, host, log, wait }, report, answer);
+      ci = await reportCi(env, { api, server, repo, host, log, wait, policy }, report, answer);
       // Reads that failed were said as they did; they fail the run below only when asked to.
       ciProblem = ci.failed ?? undefined;
     } catch (err) {
@@ -355,7 +360,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
  * or changed, whatever the `comment` input says. One that cannot be reported
  * is said and the rest go on; the run fails at the end if any did.
  */
-async function runMany(env, which, { api, server, repo, host, reportOne, log, url, wait }) {
+async function runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy }) {
   let numbers;
   let more = 0;
   // Where the ones left for another run begin.
@@ -387,7 +392,7 @@ async function runMany(env, which, { api, server, repo, host, reportOne, log, ur
   // What CI said of each one's head and merge commit, read as for one reported alone, with one
   // reading for all of them (a warning once). A problem with it is apart from the report, which
   // stands: said, and the run's failure only when asked to, after the rest.
-  const ci = on(env.SESSIONLY_CI ?? "true") ? { reading: ciReading(api, repo, log, ciOptions(env), { wait }), problems: [] } : null;
+  const ci = on(env.SESSIONLY_CI ?? "true") ? { reading: ciReading(api, repo, log, ciOptions(env, await policy()), { wait }), problems: [] } : null;
   for (const number of numbers) {
     try {
       const { report, attribution, answer } = await reportOne(number, "manual");

@@ -28,12 +28,12 @@ const ON_THE_HEAD = new Set(["pull_request", "pull_request_target", "pull_reques
 const isSha = (text) => typeof text === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(text);
 
 /**
- * Names, or patterns of names with `*`, separated by commas or new lines,
+ * Names, or patterns of names with `*`, separated by commas or new lines (or
+ * a list of them, as a policy has them, a name with a comma in it one name),
  * as a test of a check's name or a status's context. Case does not matter.
  */
 export function naming(patterns) {
-  const tests = String(patterns ?? "")
-    .split(/[\n,]/)
+  const tests = (Array.isArray(patterns) ? patterns.map(String) : String(patterns ?? "").split(/[\n,]/))
     .map((p) => p.trim())
     .filter(Boolean)
     .map((pattern) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "i"));
@@ -73,16 +73,17 @@ export function workflowFile(env) {
  * files are Sessionly's (this run's own, and those `sessionly-workflows`
  * adds; `none` for no file at all), whether a CI job sharing this run's
  * file is looked for (`guard`: on a pull request event, with the file among
- * them), and whether to name failed checks.
+ * them), and whether to name failed checks. What to leave out and what alone
+ * to count are the organisation's policy's (`policy`), where it sets them.
  */
-export function ciOptions(env) {
+export function ciOptions(env, policy = null) {
   const on = (value) => /^(true|yes|on|1)$/i.test((value ?? "").trim());
   const named = (env.SESSIONLY_WORKFLOWS ?? "").trim();
   const file = workflowFile(env);
   const files = new Set(/^none$/i.test(named) ? [] : [...(file ? [file] : []), ...listed(named)]);
   return {
-    ignore: naming(env.SESSIONLY_CI_IGNORE),
-    only: naming(env.SESSIONLY_CI_ONLY),
+    ignore: naming(policy?.ci_ignore ?? env.SESSIONLY_CI_IGNORE),
+    only: naming(policy?.ci_only ?? env.SESSIONLY_CI_ONLY),
     own: { checkRunId: (env.SESSIONLY_CHECK_RUN_ID ?? "").trim(), runId: (env.GITHUB_RUN_ID ?? "").trim(), name: null },
     files,
     guard: file != null && files.has(file) && ON_THE_HEAD.has((env.GITHUB_EVENT_NAME ?? "").trim()),
@@ -410,7 +411,7 @@ export async function sendCi(server, name, { heads = [], merges = [] }, log) {
  * into), their CI is read, and what it came to goes back. A server from
  * before this is said and skipped.
  */
-export async function runCi(env, { api, server, repo, host, log, wait }) {
+export async function runCi(env, { api, server, repo, host, log, wait, policy = async () => null }) {
   const name = `${host}/${repo}`;
   let due;
   try {
@@ -428,7 +429,7 @@ export async function runCi(env, { api, server, repo, host, log, wait }) {
     log("No commit was due for its CI to be read.");
     return { heads: [], merges: [] };
   }
-  const reading = ciReading(api, repo, log, ciOptions(env), { wait });
+  const reading = ciReading(api, repo, log, ciOptions(env, await policy()), { wait });
   const read = async (list, merge) => {
     const out = [];
     for (const { number, sha, base_ref } of list) {
@@ -460,7 +461,8 @@ const failOnError = (env) => /^(true|yes|on|1)$/i.test((env.SESSIONLY_FAIL_ON_ER
  * `workflow_run` or at the next scheduled run, while the server asks for
  * it. A run that reports several hands the same `reading` to each.
  */
-export async function reportCi(env, { api, server, repo, host, log, wait }, report, answer, reading = ciReading(api, repo, log, ciOptions(env), { wait })) {
+export async function reportCi(env, { api, server, repo, host, log, wait, policy = async () => null }, report, answer, given = null) {
+  const reading = given ?? ciReading(api, repo, log, ciOptions(env, await policy()), { wait });
   const name = `${host}/${repo}`;
   // The reads that fail here: a reading handed over may have others from before.
   const failedBefore = reading.state.failed.length;
@@ -495,7 +497,7 @@ const fullName = (repo) => (typeof repo?.full_name === "string" ? repo.full_name
  * pull requests into this repository count. The server keeps it where it
  * knows the commit.
  */
-export async function runWorkflowRun(env, payload, { api, server, repo, host, log, wait }) {
+export async function runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy = async () => null }) {
   const name = `${host}/${repo}`;
   const run = payload?.workflow_run;
   if (payload?.action && payload.action !== "completed") {
@@ -529,7 +531,7 @@ export async function runWorkflowRun(env, payload, { api, server, repo, host, lo
     log(`Commit ${sha.slice(0, 12)} is in no pull request of ${repo}${merged.length > 0 ? ` but as a merge commit, and this run was not started by its push (${run.event ?? "no event"})` : ""}: nothing to tell the server.`);
     return { heads: [], merges: [] };
   }
-  const reading = ciReading(api, repo, log, ciOptions(env), { wait });
+  const reading = ciReading(api, repo, log, ciOptions(env, await policy()), { wait });
   const heads = [];
   if (numbers.size > 0) {
     const ci = await reading.of(sha);

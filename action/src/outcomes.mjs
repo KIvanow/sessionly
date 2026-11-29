@@ -37,15 +37,21 @@ const subjectOf = (message) => (message.split("\n")[0] ?? "").replace(/\r$/, "")
 /**
  * The words a commit is read for: the defaults, or a comma-separated list
  * instead of the fix words or the bug labels (the `fix-words` and
- * `bug-labels` inputs). Of a list, only what is one word counts; with none
- * that is, the defaults do.
+ * `bug-labels` inputs), or the organisation's policy's lists in place of
+ * either. Of a list, only what is one word counts; with none that is, the
+ * defaults do.
  */
-export function wordsOf(fixWords = "", bugLabels = "") {
+export function wordsOf(fixWords = "", bugLabels = "", policy = null) {
   const given = (text, defaults) => {
-    const list = String(text ?? "").split(/[\n,]/).map((w) => w.replace(ENDS, "")).filter(isWord).map((w) => w.toLowerCase());
+    const items = Array.isArray(text) ? text : String(text ?? "").split(/[\n,]/);
+    const list = items.map((w) => String(w).replace(ENDS, "")).filter(isWord).map((w) => w.toLowerCase());
     return new Set(list.length > 0 ? list : defaults);
   };
-  return { fixWords: given(fixWords, FIX_WORDS), fixTypes: new Set(FIX_TYPES), bugLabels: given(bugLabels, BUG_LABELS) };
+  return {
+    fixWords: given(policy?.fix_words ?? fixWords, FIX_WORDS),
+    fixTypes: new Set(FIX_TYPES),
+    bugLabels: given(policy?.bug_labels ?? bugLabels, BUG_LABELS),
+  };
 }
 
 /** A conventional commit subject (`fix(scope)!: rest`): its type and the rest; null if it is not one. */
@@ -747,7 +753,7 @@ export function waitOf(retryAfter, now = Date.now()) {
  * read is said, and told the server (`unread`), and the others are read;
  * the run fails at the end.
  */
-export async function runOutcomes(env, { api, server, repo, host, log, git, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runOutcomes(env, { api, server, repo, host, log, git, policy = async () => null, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
   const name = `${host}/${repo}`;
   const since = (env.SESSIONLY_OUTCOMES_SINCE ?? "").trim();
   if (since && Number.isNaN(Date.parse(since))) throw new Error(`the outcomes-since input is not a date: ${since}`);
@@ -793,7 +799,7 @@ export async function runOutcomes(env, { api, server, repo, host, log, git, wait
     log("No merged pull request was due for its later commits to be read.");
     return { stored: [], left: false };
   }
-  const of = wordsOf(env.SESSIONLY_FIX_WORDS, env.SESSIONLY_BUG_LABELS);
+  const of = wordsOf(env.SESSIONLY_FIX_WORDS, env.SESSIONLY_BUG_LABELS, await policy());
   const github = asking(api, repo, log);
   const stored = [];
   const failed = [];

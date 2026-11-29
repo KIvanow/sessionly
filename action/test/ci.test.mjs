@@ -6,6 +6,9 @@ import { test } from "node:test";
 import { ciOptions, ciReading, MOST_CHECKS, naming, reduceCi, RETRY_AFTER, runCi, runWorkflowRun, sayCi, workflowFile, workflowPath } from "../src/ci.mjs";
 import { run } from "../src/main.mjs";
 
+/** A fake server that sets no policy for the organisation: its `GET /prs/policy` is answered so, and is no call of its own. */
+const noPolicy = (server) => async (method, path, body) => (method === "GET" && path === "/prs/policy" ? { policy: null } : server(method, path, body));
+
 const sha = (n) => n.toString(16).padStart(40, "0");
 // A check run of another workflow run than this one's (`GITHUB_RUN_ID` 500 below), in suite 40, unless `more` says.
 const check = (name, conclusion, more = {}) => ({
@@ -446,7 +449,7 @@ test("after a pull request is reported, the CI of its head and of the heads the 
     [sha(3)]: { runs: [check("tests", "failure", { id: 2, check_suite: { id: 61 } }), ...earlierRun(300)], workflows: [workflow(61, CI), earlierWorkflow(300)] },
   });
   const sent = [];
-  const server = async (method, path, body) => (sent.push([method, path, body]), { heads: 2, merges: 0 });
+  const server = noPolicy(async (method, path, body) => (sent.push([method, path, body]), { heads: 2, merges: 0 }));
   const deliver = async (url, token, report) => ({ stored: true, attribution: { first: { lines: 0, agent_lines: 0 }, now: { lines: 0, agent_lines: 0, by: [] }, by: [] }, ci_pending: [{ number: 7, sha: sha(3) }, { number: 7, sha: sha(1) }] });
   const logged = [];
   const env = environment({ GITHUB_EVENT_NAME: "pull_request", SESSIONLY_COMMENT: "false" });
@@ -503,7 +506,7 @@ test("on a schedule, the heads still pending and the merge commits not known yet
     [sha(3)]: { workflows: [] },
   }, { fail: { [sha(4)]: 404 } });
   const sent = [];
-  const server = async (method, path, body) => {
+  const server = noPolicy(async (method, path, body) => {
     if (path.startsWith("/prs/due")) return { due: [] };
     if (path.startsWith("/prs/ci/due")) {
       assert.match(path, /repo=github\.com%2Facme%2Fweb$/);
@@ -511,7 +514,7 @@ test("on a schedule, the heads still pending and the merge commits not known yet
     }
     sent.push([method, path, body]);
     return { heads: 1, merges: 2 };
-  };
+  });
   const logged = [];
   const env = environment({ GITHUB_EVENT_NAME: "schedule", GITHUB_SHA: sha(9), SESSIONLY_OUTCOMES: "false", SESSIONLY_CI_CHECK_NAMES: "true" });
   writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ schedule: "17 5 * * *" }));
@@ -565,7 +568,7 @@ test("a workflow_run that completed sends the CI of its commit for the pull requ
   };
   const api = fakeChecks(commits);
   const sent = [];
-  const server = async (method, path, body) => (sent.push(body), { heads: body.heads.length, merges: body.merges.length });
+  const server = noPolicy(async (method, path, body) => (sent.push(body), { heads: body.heads.length, merges: body.merges.length }));
   const env = environment({ GITHUB_EVENT_NAME: "workflow_run" });
   const event = (action, head_sha, pull_requests = [], more = {}) =>
     writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ action, workflow_run: { head_sha, pull_requests, name: "CI", event: "pull_request", head_repository: { full_name: "acme/web" }, ...more } }));
