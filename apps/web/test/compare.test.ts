@@ -37,14 +37,25 @@ test("two groups compare only with enough of each, and always with the interval"
   assert.match(compareShares(side("Cursor", 3, 9), side("Codex", 4, 40)).label, /Cursor has 9, and 10 are needed/);
   assert.equal(compareShares(side("Cursor", 0, 20), side("Codex", 0, 30)).text, "neither had any (0 of 20, 0 of 30)");
   // A clear difference is said as a ratio of the first to the second, with its interval.
-  assert.equal(compareShares(side("Cursor", 40, 100), side("Codex", 10, 100)).text, "Cursor: 4.0× Codex's (2.2–7.5)");
-  assert.match(compareShares(side("Cursor", 40, 100), side("Codex", 10, 100)).label, /4\.0 times as often as Codex, 95% interval/);
+  assert.equal(compareShares(side("Cursor", 40, 100), side("Codex", 10, 100)).text, "Cursor: 4.00× Codex's (2.16–7.50)");
+  assert.match(compareShares(side("Cursor", 40, 100), side("Codex", 10, 100)).label, /4\.00 times as often as Codex, 95% interval/);
   // One that is not: no "×" of its own, the interval only.
-  assert.equal(compareShares(side("Cursor", 12, 100), side("Codex", 10, 100)).text, "no clear difference (0.6–2.6×)");
+  assert.equal(compareShares(side("Cursor", 12, 100), side("Codex", 10, 100)).text, "no clear difference (0.55–2.60×)");
+  // A bound just past 1 is shown so, and never rounded onto it: the words and the interval agree.
+  assert.equal(compareShares(side("Cursor", 20, 40), side("Codex", 11, 40)).text, "Cursor: 1.82× Codex's (1.03–3.28)");
+  assert.equal(compareShares(side("Cursor", 11, 11), side("Codex", 7, 11)).text, "Cursor: 1.57× Codex's (1.04–2.83)");
+  // Small ratios to two figures, not "0.0×".
+  assert.equal(compareShares(side("Cursor", 1, 100), side("Codex", 40, 100)).text, "Cursor: 0.025× Codex's (0.0044–0.14)");
   // None on one side: the difference in points.
   assert.equal(compareShares(side("Cursor", 0, 40), side("Codex", 6, 40)).text, "−15 points (−29 to −3)");
   assert.equal(compareShares(side("Cursor", 0, 12), side("Codex", 1, 12)).text, "no clear difference: −8 points (−35 to +17)");
+  // A small difference to a tenth of a point, never "−0", and a bound near 0 that is not 0 shown so.
+  assert.equal(compareShares(side("Cursor", 0, 300), side("Codex", 1, 300)).text, "no clear difference: −0.3 points (−2 to +1)");
+  assert.equal(compareShares(side("Cursor", 3, 10), side("Codex", 0, 13)).text, "+30 points (+0.2 to +60)");
   assert.equal(shareText(5, 41), "12% (5 of 41, 5–26%)");
+  // Below one percent to one figure, and counts with their separators.
+  assert.equal(shareText(1, 300), "0.3% (1 of 300, 0.06–2%)");
+  assert.equal(shareText(1284, 2000), "64% (1,284 of 2,000, 62–66%)");
   assert.equal(shareText(0, 0), "–");
 });
 
@@ -73,27 +84,44 @@ test("counts a server from before them does not send are not taken for none", ()
   assert.equal(now.total.pulls_fixed, 0);
 });
 
-test("a CSV of the summary is plain ASCII, quoted, and a model name is never a formula", () => {
-  const ages = { "1d": at({ pulls_reached: 2, pulls_total: 2 }), "7d": at({ pulls_reached: 1, pulls_total: 2, pulls_fixed: 1, agent_lines: 1284, agent_lines_fixed: 3 }), "30d": at() };
-  const csv = outcomesCsv([{ key: '=HYPERLINK("x")', ages, ci: undefined }], {
-    by: "model",
-    repo: null,
-    since: "2026-10-01T00:00:00.000Z",
-    until: null,
-    single: true,
-    mixed: 2,
-    cohorts: null,
-    generated_at: "2026-11-29T10:00:00.000Z",
-    server_version: "0.9.0",
-  });
-  const [head, , seven] = csv.split("\r\n");
-  assert.ok(head!.startsWith('"clock","by","group","age"'));
-  assert.match(seven!, /^"merge","model","'=HYPERLINK\(""x""\)","7d",/);
-  // Raw numbers, no thousands separators; a share and its interval as fractions.
-  assert.match(seven!, /,1284,/);
-  assert.match(seven!, /,1,1,0\.2065,1,/);
+test("a CSV of the summary is plain ASCII, quoted, says its total and what it left out, and a model name is never a formula", () => {
+  const ages = { "1d": at({ pulls_reached: 2, pulls_total: 2 }), "7d": at({ pulls_reached: 1, pulls_total: 2, pulls_fixed: 1, agent_lines: 1284, agent_lines_fixed: 3 }) };
+  const csv = outcomesCsv(
+    [
+      { key: '=HYPERLINK("x")', ages, ci: undefined },
+      { key: "llama-größer", ages: {}, ci: undefined },
+      { key: null, ages: { ...ages, "7d": { ...ages["7d"], pulls_mixed: 2 } }, ci: undefined },
+    ],
+    {
+      by: "model",
+      repo: null,
+      since: "2026-10-01T00:00:00.000Z",
+      until: null,
+      oneGroupOnly: true,
+      cohorts: null,
+      generated_at: "2026-11-29T10:00:00.000Z",
+      server_version: "0.9.0",
+    },
+  );
+  const lines = csv.split("\r\n");
+  const [head] = lines;
+  const column = (name: string) => head!.split(",").indexOf(`"${name}"`);
+  const field = (line: string, name: string) => line.split(",")[column(name)];
+  assert.ok(head!.startsWith('"clock","by","row","group","age"'));
+  // a group's 7 days, the formula made plain text
+  assert.match(lines[2]!, /^"merge","model","group","'=HYPERLINK\(""x""\)","7d",/);
+  // raw numbers, no thousands separators; a share and its interval as fractions, for all five
+  assert.equal(field(lines[2]!, "agent_lines"), "1284");
+  assert.deepEqual(["fixed_k", "fixed_n", "fixed_share"].map((c) => field(lines[2]!, c)), ["1", "1", "1"]);
+  assert.ok(column("base_red_high") > 0 && column("red_on_arrival_share") > 0);
+  // a group with nothing at an age: a row of blanks, not a failure; a name in ASCII
+  assert.match(lines[4]!, /"llama-gr\\u00f6\\u00dfer","1d"/);
+  assert.equal(field(lines[4]!, "pulls_reached"), "");
+  // the total is said to be one, and what was left out at each age comes with every row
+  assert.match(lines[8]!, /^"merge","model","total","","7d",/);
+  assert.equal(field(lines[2]!, "mixed_left_out"), "2");
   assert.ok(/^[\x00-\x7f]*$/.test(csv), "not ASCII");
-  assert.equal(csv.split("\r\n").length, 5);
+  assert.equal(lines.length, 11);
 });
 
 test("a merged pull request's badges say what happened in words, and none from a server before them", () => {

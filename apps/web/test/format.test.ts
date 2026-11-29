@@ -123,8 +123,10 @@ test("what later commits did: of the sessions counted at an age, and per session
   // below 10 sessions counted, a count and "too few"
   assert.equal(f.fixedAt(at), "2 (too few)");
   assert.equal(f.fixedAt({ ...at, sessions_reached: 10 }), "20%");
-  assert.equal(f.fixedPerThousand(at), "15.0 lines changed by fixes per 1,000 tracked");
-  assert.equal(f.fixedPerThousand({ lines_fixed: 0, lines_tracked: 0 }), "");
+  // per 1,000 too, only from 10 sessions
+  assert.equal(f.fixedPerThousand(at), "");
+  assert.equal(f.fixedPerThousand({ ...at, sessions_reached: 10 }), "15.0 lines changed by fixes per 1,000 tracked");
+  assert.equal(f.fixedPerThousand({ lines_fixed: 0, lines_tracked: 0, sessions_reached: 20 }), "");
   // which agents' sessions made the fixes, and the rest
   assert.equal(f.fixesBy(at), "");
   assert.equal(f.fixesBy({ ...at, by_agent: [{ source: "cursor", fix_commits: 2 }, { source: "codex", fix_commits: 0 }] }), "2 by Cursor, 1 by no agent known");

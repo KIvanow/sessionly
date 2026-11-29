@@ -143,9 +143,13 @@ export function revertedAt(o: OutcomesAt | null | undefined): string {
   return ofSessions(o?.sessions_reverted ?? 0, o);
 }
 
-/** Of the agent lines tracked at an age, those fix commits changed, per 1,000: "15.0 lines changed by fixes per 1,000"; empty with none tracked. */
-export function fixedPerThousand(o: Pick<OutcomesAt, "lines_fixed" | "lines_tracked"> | null | undefined): string {
-  if (!o || o.lines_tracked <= 0) return "";
+/**
+ * Of the agent lines tracked at an age, those fix commits changed, per
+ * 1,000: "15.0 lines changed by fixes per 1,000"; empty with none tracked,
+ * or with fewer than `MIN_SESSIONS` sessions counted, as the share beside it.
+ */
+export function fixedPerThousand(o: Pick<OutcomesAt, "lines_fixed" | "lines_tracked" | "sessions_reached"> | null | undefined): string {
+  if (!o || o.lines_tracked <= 0 || o.sessions_reached < MIN_SESSIONS) return "";
   return `${((o.lines_fixed / o.lines_tracked) * 1000).toFixed(1)} lines changed by fixes per 1,000 tracked`;
 }
 

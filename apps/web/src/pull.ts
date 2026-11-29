@@ -564,14 +564,14 @@ export function laterOf(outcomes: unknown): PullOutcomes | null {
   };
 }
 
-/** One age's counts of a summary as a server sent it, or null for none. */
 /** Counts a server from before them does not send: left out, not taken for 0, so what needs them is not shown. */
-const AT_LATER = ["pulls_fixed", "pulls_likely_fixed", "fix_commits_split", "rework_commits_split"] as const;
+const AT_LATER = ["pulls_fixed", "pulls_likely_fixed", "fix_commits_split", "rework_commits_split", "pulls_mixed"] as const;
 
 /** Of `names`, those a server sent as numbers: the others left out, not taken for 0. */
 const sentOnly = (value: Record<string, unknown>, names: readonly string[]) =>
   Object.fromEntries(names.filter((name) => typeof value[name] === "number" && Number.isFinite(value[name])).map((name) => [name, value[name]]));
 
+/** One age's counts of a summary as a server sent it, or null for none. */
 function atOf(value: unknown): PullOutcomesAt | null {
   if (!thing(value)) return null;
   return {
@@ -707,7 +707,7 @@ export function outcomeCiOf(value: unknown): PullOutcomesCi | null {
   if (!thing(value)) return null;
   return {
     ...Object.fromEntries(CI_COUNTS.map((name) => [name, sent(value[name])])),
-    ...sentOnly(value, ["pulls_arrival_known", "pulls_red_on_arrival"]),
+    ...sentOnly(value, ["pulls_arrival_known", "pulls_red_on_arrival", "pulls_mixed"]),
   } as unknown as PullOutcomesCi;
 }
 
