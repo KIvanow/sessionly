@@ -665,6 +665,139 @@ test("a commit that changed two pull requests' lines counts once in the total, a
   assert.deepEqual(pick(summary.groups[0].outcomes_7d), [2, 1, 1, 1, 4]);
 });
 
+test("groups compare apart: a cohort old enough, pull requests of one group only, and commits by their share", async (t) => {
+  await readingSince();
+  // A build that is no release (as the tests are, whatever this shell has): it says so.
+  const version = process.env.SESSIONLY_VERSION;
+  delete process.env.SESSIONLY_VERSION;
+  t.after(() => {
+    if (version !== undefined) process.env.SESSIONLY_VERSION = version;
+  });
+  const repo = "github.com/acme/compare";
+  assert.equal((await upload(repo, "cmp-cc", "claude-code", [file("a.ts", 1, 2, 3, 4), file("c.ts", 10, 11)])).status, 200);
+  assert.equal((await upload(repo, "cmp-cu", "cursor", [file("a.ts", 5, 6), file("b.ts", 7, 8, 9)])).status, 200);
+  // #1 both agents', #2 Cursor's only, #3 Claude Code's only and too young for 7 days.
+  await merged(repo, 1, 10, [file("a.ts", 1, 2, 3, 4, 5, 6)]);
+  await merged(repo, 2, 12, [file("b.ts", 7, 8, 9)]);
+  await merged(repo, 3, 2, [file("c.ts", 10, 11)]);
+  const fixes = [
+    // 3 of Claude Code's lines and 1 of Cursor's
+    commit(101, ago(8), [{ path: "a.ts", removed: [1, 2, 3, 5] }], { signals: ["fix_message"], after: [1, 2, 3] }),
+    commit(102, ago(9), [{ path: "b.ts", removed: [7, 8] }], { signals: ["fix_message"], after: [1, 2, 3] }),
+  ];
+  assert.equal((await scanOf(repo, [1, 2, 3], fixes)).status, 200);
+  const ask = async (more = "") => (await call(tokens.admin, "GET", `/prs/outcomes/summary?by=tool&repo=${encodeURIComponent("acme/compare")}${more}`)).body;
+  const pick = (at: any) => [at.pulls_reached, at.pulls_total, at.pulls_fixed, at.fix_commits, at.fix_commits_split];
+  const likely = (summary: any) => summary.total.outcomes_7d.pulls_likely_fixed;
+  const of = (summary: any, key: string) => summary.groups.find((g: any) => g.key === key)?.outcomes_7d;
+
+  // A commit counts whole in each group it touched, and by its share in the split, which adds up to the total.
+  const all = await ask();
+  assert.deepEqual(pick(of(all, "claude-code")), [1, 2, 1, 1, 0.75]);
+  assert.deepEqual(pick(of(all, "cursor")), [2, 2, 2, 2, 1.25]);
+  assert.deepEqual(pick(all.total.outcomes_7d), [2, 3, 2, 2, 2]);
+  // #1's fix took 4 of its 6 lines (likely); #2's 2 of 3.
+  assert.equal(likely(all), 2);
+  assert.deepEqual([all.total.outcomes_7d.pulls_mixed, all.cohorts], [undefined, null]);
+  // Not a release's build: it says so, not a version it is not.
+  assert.ok(all.generated_at);
+  assert.equal(all.server_version, "unreleased");
+
+  // Single-agent pull requests only: #1 is in no group and not in the total.
+  const single = await ask("&single=true");
+  assert.deepEqual(pick(of(single, "claude-code")), [0, 1, 0, 0, 0]);
+  assert.deepEqual(pick(of(single, "cursor")), [1, 1, 1, 1, 1]);
+  assert.deepEqual(pick(single.total.outcomes_7d), [1, 2, 1, 1, 1]);
+  assert.deepEqual([single.total.outcomes_7d.pulls_mixed, single.total.ci.pulls_mixed], [1, 1]);
+  // Mixed is told by all its sessions, not only those a filter keeps.
+  const one = await ask("&single=true&tool=claude-code");
+  assert.deepEqual([one.total.outcomes_7d.pulls_mixed, one.total.outcomes_7d.pulls_total], [1, 1]);
+
+  // A cohort merged before a time: #3 is not among those to reach.
+  const old = await ask(`&until=${encodeURIComponent(ago(5))}`);
+  assert.deepEqual(pick(of(old, "claude-code")), [1, 1, 1, 1, 0.75]);
+
+  // Each age of its own cohort: at 7 days, those merged 7 days before the period's start to 7 days ago.
+  const cohort = await ask(`&cohort=true&since=${encodeURIComponent(ago(20))}`);
+  assert.deepEqual([cohort.total.outcomes_7d.pulls_total, cohort.total.outcomes_7d.pulls_reached], [2, 2]);
+  assert.deepEqual([cohort.total.outcomes_1d.pulls_total, cohort.total.outcomes_30d.pulls_total], [3, 0]);
+  assert.ok(Date.parse(cohort.cohorts["7d"].from) < Date.parse(ago(26)) && Date.parse(cohort.cohorts["7d"].to) < Date.parse(ago(6.9)));
+  // Without it, the period's own: #1 and #2 were merged before it.
+  const period = await ask(`&since=${encodeURIComponent(ago(5))}`);
+  assert.equal(period.total.outcomes_7d.pulls_total, 1);
+
+  // The list shows each merged one's later commits as its own page has them.
+  const list = (await call(tokens.admin, "GET", `/prs?repo=${encodeURIComponent("acme/compare")}`)).body.pulls;
+  const row = (n: number) => list.find((p: any) => p.number === n);
+  assert.deepEqual(row(1).later, { age: "7d", reverted: false, fix_commits: 1, likely_fix_commits: 1 });
+  assert.equal(row(3).later, null);
+  assert.equal(row(1).merge_ci_state, null);
+
+  // Matched again by an exact repository: its pull requests only, not the organisation's.
+  const rematched = (await call(tokens.admin, "POST", "/prs/match", { repo_is: repo })).body;
+  assert.deepEqual([rematched.matched, rematched.remaining], [3, 0]);
+
+  // Reported merged with no time of merging: no later commits, and its merge commit's CI all the same.
+  await merged(repo, 4, 3, [file("c.ts", 10, 11)], { merged_at: null, merge_commit_sha: sha(404) });
+  const ci = { sha: sha(404), state: "failure", failed: 1, total: 2, cancelled: 0 };
+  assert.equal((await call(tokens.ci, "PUT", "/prs/ci", { repo, heads: [], merges: [{ number: 4, ...ci }] })).body.merges, 1);
+  const fourth = (await call(tokens.admin, "GET", `/prs?repo=${encodeURIComponent("acme/compare")}`)).body.pulls.find((p: any) => p.number === 4);
+  assert.deepEqual([fourth.later, fourth.merge_ci_state], [null, "failure"]);
+
+  // An exact repository is not a substring.
+  const exact = async (name: string) => (await call(tokens.admin, "GET", `/prs/outcomes/summary?by=tool&repo_is=${encodeURIComponent(name)}`)).body;
+  assert.equal((await exact("GitHub.com/acme/compare")).total.outcomes_7d.pulls_total, 3);
+  assert.equal((await exact("github.com/acme/compar")).total.outcomes_7d.pulls_total, 0);
+  assert.equal((await call(tokens.admin, "GET", "/prs/outcomes/summary?single=yes")).status, 400);
+  assert.equal((await call(tokens.admin, "GET", "/prs/outcomes/summary?until=soon")).status, 400);
+});
+
+test("with cohorts, a pull request of no age and not of the period is in no group, and one mixed is left out of the ages it is in", async () => {
+  await readingSince();
+  const repo = "github.com/acme/cohorts";
+  assert.equal((await upload(repo, "co-cc", "claude-code", [file("a.ts", 1, 2, 3), file("b.ts", 4, 5, 6)])).status, 200);
+  assert.equal((await upload(repo, "co-cx", "codex", [file("c.ts", 7, 8, 9)])).status, 200);
+  assert.equal((await upload(repo, "co-cu", "cursor", [file("b.ts", 10, 11)])).status, 200);
+  // With a 14-day period: #1 Codex's, merged 25 days ago, is in no age (1d from 15, 7d from 21, 30d from 44 to 30 days ago) nor the period.
+  await merged(repo, 1, 25, [file("c.ts", 7, 8, 9)]);
+  await merged(repo, 2, 10, [file("a.ts", 1, 2, 3)]);
+  // #3 mixed, merged 10 days ago: in the 1 and 7 day cohorts and in the period.
+  await merged(repo, 3, 10, [file("b.ts", 4, 5, 6, 10, 11)]);
+  assert.equal((await scanOf(repo, [1, 2, 3], [])).status, 200);
+  const ask = async (more = "") =>
+    (await call(tokens.admin, "GET", `/prs/outcomes/summary?by=tool&cohort=true&since=${encodeURIComponent(ago(14))}&repo=${encodeURIComponent("acme/cohorts")}${more}`)).body;
+  const summary = await ask();
+  assert.deepEqual(summary.groups.map((g: any) => g.key).sort(), ["claude-code", "cursor"]);
+  const single = await ask("&single=true");
+  const mixed = (age: string) => single.total[`outcomes_${age}`].pulls_mixed;
+  assert.deepEqual([mixed("1d"), mixed("7d"), mixed("30d"), single.total.ci.pulls_mixed], [1, 1, 0, 1]);
+  // Cursor's session deleted: its lines are forgotten, and #3 is still of two tools.
+  assert.equal((await call(tokens.ann, "DELETE", "/sessions/m1/cursor/co-cu")).status, 200);
+  const after = await ask("&single=true");
+  assert.equal(after.total.outcomes_7d.pulls_mixed, 1);
+  assert.equal(after.groups.find((g: any) => g.key === "claude-code").outcomes_7d.pulls_total, 1);
+  // By model, a deleted session's model is not known: it makes no pull request of two models.
+  const byModel = (await call(tokens.admin, "GET", `/prs/outcomes/summary?by=model&cohort=true&single=true&since=${encodeURIComponent(ago(14))}&repo=${encodeURIComponent("acme/cohorts")}`)).body;
+  assert.equal(byModel.total.outcomes_7d.pulls_mixed, 0);
+  assert.equal(byModel.groups.find((g: any) => g.key === "claude-code-model").outcomes_7d.pulls_total, 2);
+});
+
+test("a commit kept as a fix for one pull request and rework for another counts by its share in each kind", async () => {
+  await readingSince();
+  const repo = "github.com/acme/kinds";
+  assert.equal((await upload(repo, "kd-cc", "claude-code", [file("a.ts", 1, 2)])).status, 200);
+  assert.equal((await upload(repo, "kd-cu", "cursor", [file("b.ts", 3, 4)])).status, 200);
+  await merged(repo, 1, 10, [file("a.ts", 1, 2)]);
+  await merged(repo, 2, 10, [file("b.ts", 3, 4)]);
+  // The same commit, read twice: a fix for #1, and (its title changed between runs) rework for #2.
+  assert.equal((await scanOf(repo, [1], [commit(55, ago(8), [{ path: "a.ts", removed: [1, 2] }], { signals: ["fix_message"], after: [1, 2] })])).status, 200);
+  assert.equal((await scanOf(repo, [2], [commit(55, ago(8), [{ path: "b.ts", removed: [3, 4] }], { after: [1, 2] })])).status, 200);
+  const summary = (await call(tokens.admin, "GET", `/prs/outcomes/summary?by=tool&repo=${encodeURIComponent("acme/kinds")}`)).body;
+  const of = (key: string) => summary.groups.find((g: any) => g.key === key)?.outcomes_7d;
+  assert.deepEqual([of("claude-code").fix_commits_split, of("cursor").rework_commits_split], [1, 1]);
+  assert.deepEqual([summary.total.outcomes_7d.fix_commits_split, summary.total.outcomes_7d.rework_commits_split], [1, 1]);
+});
+
 test("pull requests that can never be read are not among those to reach", async () => {
   const repo = "github.com/acme/unread";
   await readingSince(20);

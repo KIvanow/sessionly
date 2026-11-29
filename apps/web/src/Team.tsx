@@ -1,4 +1,5 @@
 import type { CreatedToken, Role, TokenInfo, UserInfo } from "@sessionly/schema";
+import { saveFile } from "./download.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, api } from "./api.ts";
 import { CopyButton } from "./CopyButton.tsx";
@@ -448,14 +449,7 @@ function OrganisationData({
       const blob = await response.blob();
       const named =
         /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "sessionly.jsonl";
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = named;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      saveFile(blob, named);
     } catch (err) {
       setProblem((err as Error).message);
     } finally {
@@ -467,8 +461,9 @@ function OrganisationData({
     <section className="card">
       <h2>Organisation data</h2>
       <p className="muted">
-        One file with the organisation, its people, sessions, pull requests (the lines matched to them, and earlier
-        figures), stopped repositories and tokens. A token's secret is not in it.
+        One file with the organisation, its people, sessions, pull requests (the lines matched to them, earlier
+        figures, what was counted after merge, later commits, each branch's reading of them, and what CI said of each
+        head), stopped repositories and tokens. A token's secret is not in it.
       </p>
       <div className="ask-actions">
         <button type="button" onClick={download} disabled={busy}>

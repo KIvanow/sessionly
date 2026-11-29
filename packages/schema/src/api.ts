@@ -904,6 +904,14 @@ export interface PullRow {
    */
   matched_at: string | null;
   /**
+   * Of a merged one, what later commits did to its agent lines by 30 days
+   * after merging, or 7 if 30 are not read yet; null before 7 days are read.
+   * Left out by a server from before this.
+   */
+  later?: { age: "7d" | "30d"; reverted: boolean; fix_commits: number; likely_fix_commits: number } | null;
+  /** Of a merged one, what CI said of the commit it was merged as, as `PullCi.state`; null when not read. Left out by a server from before this. */
+  merge_ci_state?: CiState | null;
+  /**
    * Whether its lines can be matched again without a new report. Not so for
    * one last reported before what it is matched by was kept.
    */
@@ -1472,8 +1480,22 @@ export interface PullOutcomesAt {
   agent_lines_fixed: number;
   /** Sessions whose lines a fix changed. */
   sessions_fixed: number;
+  /** Pull requests a fix changed the group's lines of, and of which a likely fix (`likely`). Left out by a server from before this. */
+  pulls_fixed?: number;
+  pulls_likely_fixed?: number;
   rework_commits: number;
   agent_lines_reworked: number;
+  /**
+   * Fix and rework commits counted by the group's share of the lines each
+   * changed (a commit that changed 1 of the group's lines and 19 of
+   * another's counts 0.05 here): they add up across groups to the total,
+   * which `fix_commits` and `rework_commits` (a commit once in each group
+   * it touched) do not. For rates.
+   */
+  fix_commits_split?: number;
+  rework_commits_split?: number;
+  /** In the total, asked with `single`: pull requests of this age left out for having lines of more than one group. */
+  pulls_mixed?: number;
 }
 
 export type PullOutcomesBy = "tool" | "model" | "user" | "repo" | "day";
@@ -1493,6 +1515,16 @@ export interface PullOutcomesCi {
   /** Sessions whose lines arrived at a head with CI known, and of those the ones where it was red (red on arrival). */
   sessions_with_ci: number;
   red_on_arrival_sessions: number;
+  /**
+   * The same of pull requests: those with a session whose lines arrived
+   * where CI was known, and of those the ones where any such session's was
+   * red. Sessions of one pull request go together, so this is the share to
+   * compare. Left out by a server from before this.
+   */
+  pulls_arrival_known?: number;
+  pulls_red_on_arrival?: number;
+  /** In the total, asked with `single`: pull requests of the period left out for having lines of more than one group. */
+  pulls_mixed?: number;
   /** Pull requests whose merge commit's CI is known, and of those the ones where the base branch went red. */
   pulls_merge_known: number;
   pulls_merge_failed: number;
@@ -1514,6 +1546,11 @@ export interface PullOutcomesSummary {
   /** Most agent lines first; days oldest first. */
   groups: PullOutcomesGroup[];
   total: Omit<PullOutcomesGroup, "key">;
+  /** Asked with `cohort`: when the pull requests of each age were merged, from (none: from the first) to before. */
+  cohorts?: Record<OutcomeAge, { from: string | null; to: string }> | null;
+  /** When the figures were made, and by which server version: for a figure that is shown elsewhere. */
+  generated_at?: string;
+  server_version?: string;
 }
 
 export interface PullList {

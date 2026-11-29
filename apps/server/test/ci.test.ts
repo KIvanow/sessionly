@@ -386,12 +386,12 @@ test("the summary counts red pushes, sessions red on arrival and base branches r
   assert.equal(summary.status, 200);
   const byTool = Object.fromEntries(summary.body.groups.map((g: any) => [g.key, g.ci]));
   assert.deepEqual(byTool, {
-    "claude-code": { heads_with_ci: 2, heads_failed: 1, sessions_with_ci: 1, red_on_arrival_sessions: 1, pulls_merge_known: 1, pulls_merge_failed: 1, pulls_ci_unknown: 0 },
-    cursor: { heads_with_ci: 2, heads_failed: 1, sessions_with_ci: 1, red_on_arrival_sessions: 0, pulls_merge_known: 1, pulls_merge_failed: 1, pulls_ci_unknown: 0 },
-    codex: { heads_with_ci: 0, heads_failed: 0, sessions_with_ci: 0, red_on_arrival_sessions: 0, pulls_merge_known: 0, pulls_merge_failed: 0, pulls_ci_unknown: 1 },
+    "claude-code": { heads_with_ci: 2, heads_failed: 1, sessions_with_ci: 1, red_on_arrival_sessions: 1, pulls_arrival_known: 1, pulls_red_on_arrival: 1, pulls_merge_known: 1, pulls_merge_failed: 1, pulls_ci_unknown: 0 },
+    cursor: { heads_with_ci: 2, heads_failed: 1, sessions_with_ci: 1, red_on_arrival_sessions: 0, pulls_arrival_known: 1, pulls_red_on_arrival: 0, pulls_merge_known: 1, pulls_merge_failed: 1, pulls_ci_unknown: 0 },
+    codex: { heads_with_ci: 0, heads_failed: 0, sessions_with_ci: 0, red_on_arrival_sessions: 0, pulls_arrival_known: 0, pulls_red_on_arrival: 0, pulls_merge_known: 0, pulls_merge_failed: 0, pulls_ci_unknown: 1 },
   });
   // In all, #1's heads and merge count once.
-  assert.deepEqual(summary.body.total.ci, { heads_with_ci: 2, heads_failed: 1, sessions_with_ci: 2, red_on_arrival_sessions: 1, pulls_merge_known: 1, pulls_merge_failed: 1, pulls_ci_unknown: 1 });
+  assert.deepEqual(summary.body.total.ci, { heads_with_ci: 2, heads_failed: 1, sessions_with_ci: 2, red_on_arrival_sessions: 1, pulls_arrival_known: 1, pulls_red_on_arrival: 1, pulls_merge_known: 1, pulls_merge_failed: 1, pulls_ci_unknown: 1 });
   // The same filtered to one tool.
   const cursor = await call(tokens.admin, "GET", `/prs/outcomes/summary?by=repo&repo=${q}&tool=cursor`);
   assert.deepEqual(cursor.body.total.ci, byTool.cursor);

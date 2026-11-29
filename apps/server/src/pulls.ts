@@ -2278,6 +2278,8 @@ export interface PullFilters {
   state?: string;
   /** Merged, closed or (if still open) created at or after this. */
   since?: string;
+  /** Merged, closed or (if still open) created before this: with `since`, a cohort old enough for an age. */
+  until?: string;
   /**
    * Exactly a repository whose sessions are matched with the pull request's
    * lines, in any case: its own, the one its branch is in, or another name it
@@ -2299,6 +2301,7 @@ export function where(orgId: string, filters: PullFilters): { sql: string; param
   }
   if (filters.state) conditions.push(`state = ${bind(filters.state)}`);
   if (filters.since) conditions.push(`coalesce(merged_at, closed_at, created_at) >= ${bind(filters.since)}::timestamptz`);
+  if (filters.until) conditions.push(`coalesce(merged_at, closed_at, created_at) < ${bind(filters.until)}::timestamptz`);
   return { sql: `WHERE ${conditions.join(" AND ")}`, params };
 }
 

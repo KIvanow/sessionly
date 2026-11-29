@@ -52,7 +52,7 @@ import {
 } from "./pulls.ts";
 import { afterMergeOf, checkAfterMerge, pullsDue, storeAfterMerge } from "./after-merge.ts";
 import { checkCiReport, ciDue, ciOf, ciPending, storeCi } from "./ci.ts";
-import { checkOutcomes, outcomesDue, outcomesOf, storeOutcomes, summarizeOutcomes } from "./outcomes.ts";
+import { checkOutcomes, laterOfPulls, outcomesDue, outcomesOf, storeOutcomes, summarizeOutcomes } from "./outcomes.ts";
 import { uploadProblems, type Upload } from "./validate.ts";
 
 /** A record lists every tool call, so a long session is several megabytes. */
@@ -160,7 +160,7 @@ function time(value: string | undefined, name: string): string | undefined {
  * `number`), or those the list's filters choose. Anything that cannot be
  * read as that is refused: left out, it would choose more than was meant.
  */
-function matchAsked(sent: unknown): { repo?: string; state?: string; since?: string; started?: string; number?: number } {
+function matchAsked(sent: unknown): { repo?: string; repo_is?: string; state?: string; since?: string; started?: string; number?: number } {
   if (typeof sent !== "object" || sent === null || Array.isArray(sent)) throw new BadRequest("the body is not a JSON object");
   const body = sent as Record<string, unknown>;
   const said = (key: string) => {
@@ -169,7 +169,7 @@ function matchAsked(sent: unknown): { repo?: string; state?: string; since?: str
     if (typeof value !== "string") throw new BadRequest(`${key} must be text`);
     return value;
   };
-  const asked = { repo: said("repo"), state: said("state"), since: said("since"), started: said("started") };
+  const asked = { repo: said("repo"), repo_is: said("repo_is"), state: said("state"), since: said("since"), started: said("started") };
   if (!("number" in body)) return asked;
   const number = body.number;
   // No higher than the column holds.
@@ -489,7 +489,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const asked = matchAsked(await c.req.json().catch(() => null));
     if (asked.number !== undefined) return next();
     adminsOnly(c.get("principal"));
-    const filters = pullFilters({ repo: asked.repo ?? "", state: asked.state ?? "", since: asked.since ?? "" });
+    const filters = pullFilters({ repo: asked.repo ?? "", repo_is: asked.repo_is ?? "", state: asked.state ?? "", since: asked.since ?? "" });
     const each = <T>(fn: (db: OrgDb) => Promise<T>) => ownerDb.asOrg(c.get("principal").orgId, fn);
     return c.json(await rematchPulls(each, filters, time(asked.started, "started"), options.hashKey, failed));
   });
@@ -804,7 +804,8 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (state && !["open", "merged", "closed"].includes(state)) {
       throw new BadRequest("state must be open, merged or closed");
     }
-    return { repo: query.repo || undefined, state, since: time(query.since, "since") };
+    // `repo_is`: exactly a repository (its own name, the one its branch is in, or another it goes by), not a substring.
+    return { repo: query.repo || undefined, sessions_repo: query.repo_is || undefined, state, since: time(query.since, "since") };
   };
   // Answered with the heads of it whose CI is still pending: the same run reads them.
   api.put("/prs", async (c) => {
@@ -857,9 +858,20 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const query = c.req.query();
     const by = (query.by || "tool") as PullOutcomesBy;
     if (!["tool", "model", "user", "repo", "day"].includes(by)) throw new BadRequest("by must be tool, model, user, repo or day");
-    const filters = pullFilters({ repo: query.repo ?? "", state: "", since: query.since ?? "" });
+    const filters = pullFilters({ repo: query.repo ?? "", repo_is: query.repo_is ?? "", state: "", since: query.since ?? "" });
+    for (const flag of ["single", "cohort"]) {
+      if (query[flag] && !["true", "false"].includes(query[flag]!)) throw new BadRequest(`${flag} must be true or false`);
+    }
     return c.json(
-      await summarizeOutcomes(c.get("db"), by, { ...filters, tool: query.tool || undefined, model: query.model || undefined, user: query.user || undefined }),
+      await summarizeOutcomes(c.get("db"), by, {
+        ...filters,
+        until: time(query.until, "until"),
+        single: query.single === "true",
+        cohort: query.cohort === "true",
+        tool: query.tool || undefined,
+        model: query.model || undefined,
+        user: query.user || undefined,
+      }),
     );
   });
   api.get("/prs/summary", async (c) => {
@@ -911,7 +923,13 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
       limit: wholeNumber(query.limit, 50, 500, "limit"),
       offset: wholeNumber(query.offset, 0, Number.MAX_SAFE_INTEGER, "offset"),
     };
-    return c.json(await listPulls(c.get("db"), pullFilters(query), page));
+    const list = await listPulls(c.get("db"), pullFilters(query), page);
+    // What later commits and CI did to the merged ones, as each one's own page has it.
+    const later = await laterOfPulls(c.get("db"), list.pulls.filter((p) => p.state === "merged").map((p) => ({ repo: p.repo, number: p.number })));
+    return c.json({
+      ...list,
+      pulls: list.pulls.map((p) => (p.state === "merged" ? { ...p, later: later.get(`${p.repo}\n${p.number}`)?.later ?? null, merge_ci_state: later.get(`${p.repo}\n${p.number}`)?.merge_ci ?? null } : p)),
+    });
   });
 
   // Token management, for admins.

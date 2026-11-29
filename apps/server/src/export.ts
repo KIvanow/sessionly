@@ -6,19 +6,20 @@
 // What leaves is the catalogue below. A table that belongs to an organisation
 // is either in it or named in `OMITTED_FROM_EXPORT`. A test fails when a new
 // one is neither.
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { OrgDb } from "./db.ts";
 
 /** How many rows one transaction reads. Full session payloads are the large ones. */
 const PAGE = 50;
 
-/** The server's own version, from its package, for the first line of an export. */
-function serverVersion(): string {
-  const file = join(dirname(fileURLToPath(import.meta.url)), "../package.json");
-  const pkg = JSON.parse(readFileSync(file, "utf8")) as { version?: string };
-  return pkg.version ?? "";
+/**
+ * The server's own version, for the first line of an export and on figures
+ * that may be published: the release it was built from (`SESSIONLY_VERSION`,
+ * which the release's image is given from its tag), or "unreleased" for a
+ * build from anything else. Not the package's, which is not kept in step.
+ */
+export function serverVersion(): string {
+  const given = (process.env.SESSIONLY_VERSION ?? "").trim().replace(/^v/, "");
+  return given || "unreleased";
 }
 
 function dated(row: Record<string, unknown>): Record<string, unknown> {

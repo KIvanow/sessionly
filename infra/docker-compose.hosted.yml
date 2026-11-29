@@ -25,6 +25,9 @@ services:
     build:
       context: ..
       target: ee
+      # The release the checkout is, which update.sh finds from its tag: figures and exports say it.
+      args:
+        SESSIONLY_VERSION: ${SESSIONLY_BUILD_VERSION:-}
     environment:
       SESSIONLY_HOSTED: "true"
       # Caddy is the only way in, so the address it reports is the caller's.
