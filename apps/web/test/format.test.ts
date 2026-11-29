@@ -120,14 +120,19 @@ test("what was kept at a fixed age, and of how many sessions", () => {
 
 test("what later commits did: of the sessions counted at an age, and per session in a few words", () => {
   const at = { sessions_reached: 8, sessions_total: 20, lines_tracked: 400, sessions_with_fix: 2, fix_commits: 3, likely_fix_commits: 1, lines_fixed: 6, sessions_reverted: 1, revert_commits: 1, lines_reverted: 40, rework_commits: 4, lines_reworked: 9, by_agent: [] };
-  assert.equal(f.fixedAt(at), "25%");
+  // below 10 sessions counted, a count and "too few"
+  assert.equal(f.fixedAt(at), "2 (too few)");
+  assert.equal(f.fixedAt({ ...at, sessions_reached: 10 }), "20%");
+  assert.equal(f.fixedPerThousand(at), "15.0 lines changed by fixes per 1,000 tracked");
+  assert.equal(f.fixedPerThousand({ lines_fixed: 0, lines_tracked: 0 }), "");
   // which agents' sessions made the fixes, and the rest
   assert.equal(f.fixesBy(at), "");
   assert.equal(f.fixesBy({ ...at, by_agent: [{ source: "cursor", fix_commits: 2 }, { source: "codex", fix_commits: 0 }] }), "2 by Cursor, 1 by no agent known");
   assert.equal(f.fixesBy({ fix_commits: 1, by_agent: [{ source: "claude-code", fix_commits: 1 }] }), "1 by Claude Code");
   // an agent of any name is named as it is, whatever an object has of its own
   assert.equal(f.fixesBy({ fix_commits: 1, by_agent: [{ source: "constructor", fix_commits: 1 }] }), "1 by constructor");
-  assert.equal(f.revertedAt(at), "13%");
+  assert.equal(f.revertedAt(at), "1 (too few)");
+  assert.equal(f.revertedAt({ ...at, sessions_reached: 20 }), "5%");
   assert.equal(f.keptOf(at), "8 of 20 sessions");
   const none = { ...at, sessions_reached: 0 };
   assert.equal(f.fixedAt(none), "–");

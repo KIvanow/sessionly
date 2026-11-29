@@ -3,7 +3,7 @@ import { Fragment, useId, useState, type ReactNode } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
 import { CostChart } from "./CostChart.tsx";
-import { activeTime, compact, count, dateTime, duration, fixedAt, fixesBy, groupCost, keptAt, keptOf, linesKept, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
+import { activeTime, compact, count, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -428,6 +428,7 @@ function LaterCells({ group }: { group: Totals }) {
         className="num"
         title={
           `${count(group.outcomes_7d.fix_commits)} fix commits, ${count(group.outcomes_7d.likely_fix_commits)} of them likely fixes of the agent's lines` +
+          (fixedPerThousand(group.outcomes_7d) ? `; ${fixedPerThousand(group.outcomes_7d)}` : "") +
           (fixesBy(group.outcomes_7d) ? `; ${fixesBy(group.outcomes_7d)} (agents' sessions on the same machine)` : "")
         }
       >

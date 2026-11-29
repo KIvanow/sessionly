@@ -120,17 +120,33 @@ export function keptOf(k: Pick<KeptAt, "sessions_reached" | "sessions_total"> | 
   return `${count(k.sessions_reached)} of ${count(k.sessions_total)} ${k.sessions_total === 1 ? "session" : "sessions"}`;
 }
 
+/** Below this many sessions counted at an age, a share of them says little: shown as a count, "too few". */
+export const MIN_SESSIONS = 10;
+
+/** Of the sessions counted at an age, k of them as a share; below `MIN_SESSIONS`, the count and "too few"; a dash with none. */
+function ofSessions(k: number, o: OutcomesAt | null | undefined): string {
+  if (!o || o.sessions_reached <= 0) return "–";
+  if (o.sessions_reached < MIN_SESSIONS) return `${count(k)} (too few)`;
+  return percent(share(k, o.sessions_reached));
+}
+
 /**
  * Of the sessions counted at an age, the share a later fix commit changed
  * lines of by then ("changed by a fix"), or a dash when none was counted.
  */
 export function fixedAt(o: OutcomesAt | null | undefined): string {
-  return o && o.sessions_reached > 0 ? percent(share(o.sessions_with_fix, o.sessions_reached)) : "–";
+  return ofSessions(o?.sessions_with_fix ?? 0, o);
 }
 
 /** Of the sessions counted at an age, the share reverted by then and not relanded, or a dash. */
 export function revertedAt(o: OutcomesAt | null | undefined): string {
-  return o && o.sessions_reached > 0 ? percent(share(o.sessions_reverted, o.sessions_reached)) : "–";
+  return ofSessions(o?.sessions_reverted ?? 0, o);
+}
+
+/** Of the agent lines tracked at an age, those fix commits changed, per 1,000: "15.0 lines changed by fixes per 1,000"; empty with none tracked. */
+export function fixedPerThousand(o: Pick<OutcomesAt, "lines_fixed" | "lines_tracked"> | null | undefined): string {
+  if (!o || o.lines_tracked <= 0) return "";
+  return `${((o.lines_fixed / o.lines_tracked) * 1000).toFixed(1)} lines changed by fixes per 1,000 tracked`;
 }
 
 /**

@@ -1,12 +1,13 @@
-import type { LinesBy, PullList, PullMatches, PullOutcomesBy, PullOutcomesSummary, PullRow, PullSummary, ReviewerSummary } from "@sessionly/schema";
+import type { LinesBy, PullList, PullMatches, PullOutcomesAt, PullOutcomesBy, PullOutcomesCi, PullOutcomesSummary, PullRow, PullSummary, ReviewerSummary } from "@sessionly/schema";
 import { useEffect, useState } from "react";
 import { api, ApiError, query, samePullFilters } from "./api.ts";
 import { scopeParams, type Scope } from "./App.tsx";
-import { average, count, dateTime, modelName, percent, repoName, share, shareOf, toolName } from "./format.ts";
+import { average, count, dateTime, dayLabel, modelName, percent, repoName, share, shareOf, toolName } from "./format.ts";
+import { compareShares, COMPARED, outcomesCsv, shareText } from "./compare.ts";
 import { Loader } from "./Loader.tsx";
 import { Names, Tile } from "./Overview.tsx";
 import { ActionNotice } from "./ActionNotice.tsx";
-import { costIsFloor, costText, matchAll, MIN_PULLS, nameSome, ofKnown, outcomeCiRows, outcomeRows, perThousand, pullCost, pullHref, pullsCostNote, reachedOf, revertedShare, roundsTitle, survivingOnce, web } from "./pull.ts";
+import { costIsFloor, costText, matchAll, MIN_PULLS, nameSome, ofEnough, rowBadges, outcomeCiRows, outcomeRows, perThousand, pullCost, pullHref, pullsCostNote, reachedOf, revertedShare, roundsTitle, survivingOnce, web } from "./pull.ts";
 import { useApi } from "./useApi.ts";
 
 const PAGE = 50;
@@ -236,7 +237,11 @@ const AGES = { "1d": "1 day", "7d": "7 days", "30d": "30 days" } as const;
 function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: string; since?: string; onSignOut: () => void }) {
   const [by, setBy] = useState<PullOutcomesBy>("tool");
   const [age, setAge] = useState<keyof typeof AGES>("7d");
-  const path = `/prs/outcomes/summary${query({ by, repo, since })}`;
+  // Two groups side by side: of tools, models or repositories, never of people, and only of single-agent pull requests.
+  const [comparing, setComparing] = useState(false);
+  const canCompare = by === "tool" || by === "model" || by === "repo";
+  const single = comparing && canCompare;
+  const path = `/prs/outcomes/summary${query({ by, repo, since, cohort: "true", single: single ? "true" : undefined })}`;
   const found = useApi<PullOutcomesSummary>(token, path, onSignOut);
   if (found.errorStatus === 404 || (!found.data && !found.loading && !found.error)) return null;
   // Only what came for this grouping, repository and period: until it comes, the one before is not shown under it.
@@ -250,6 +255,42 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
   const ci = data ? outcomeCiRows(data) : null;
   const unknown = ci?.total.pulls_ci_unknown ?? 0;
   const name = (key: string) => (by === "tool" ? toolName(key) : by === "model" ? modelName(key) : by === "repo" ? repoName(key) : key);
+  // A server from before comparisons sends neither cohorts nor what single-agent pull requests left out.
+  const summary = data as (PullOutcomesSummary & Record<string, unknown>) | null;
+  const comparable = summary != null && typeof summary.pulls_mixed === "number";
+  const cohort = summary?.cohorts?.[age];
+  const download = () => {
+    if (!summary) return;
+    const ages = (["1d", "7d", "30d"] as const).map((a) => outcomeRows(summary, a)!);
+    const cis = outcomeCiRows(summary);
+    const keyed = [...ages[0].groups.map((g) => g.key), null];
+    const csv = outcomesCsv(
+      keyed.map((key) => ({
+        key: key ?? "All",
+        ages: Object.fromEntries((["1d", "7d", "30d"] as const).map((a, i) => [a, key === null ? ages[i].total : ages[i].groups.find((g) => g.key === key)!.at])) as never,
+        ci: key === null ? cis?.total : cis?.groups.get(key),
+      })),
+      {
+        by,
+        repo: repo ?? null,
+        since: since ?? null,
+        until: null,
+        single,
+        mixed: summary.pulls_mixed ?? null,
+        cohorts: summary.cohorts ?? null,
+        generated_at: summary.generated_at ?? null,
+        server_version: summary.server_version ?? null,
+      },
+    );
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sessionly-later-commits-${by}${single ? "-single" : ""}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
   return (
     <section className="card" aria-label="Later commits">
       <div className="card-head">
@@ -280,6 +321,24 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
           <button key={key} aria-pressed={age === key} onClick={() => setAge(key)}>{AGES[key]}</button>
         ))}
       </div>
+      {comparable && (
+        <div className="pick" role="group" aria-label="Compare">
+          {canCompare && (
+            <button aria-pressed={comparing} onClick={() => setComparing(!comparing)}>Compare two, single-agent pull requests only</button>
+          )}
+          {by !== "user" && <button onClick={download}>Download CSV</button>}
+        </div>
+      )}
+      {cohort && (
+        <p className="muted hint">
+          At {AGES[age]}: of pull requests merged {cohort.from ? `from ${dayLabel(cohort.from.slice(0, 10))} ` : ""}to before{" "}
+          {dayLabel(cohort.to.slice(0, 10))}, {AGES[age]} before the period, so each has had the time to reach it.
+          {single && summary?.pulls_mixed ? ` ${count(summary.pulls_mixed)} with lines of more than one ${OUTCOME_BY[by].toLowerCase()} are left out.` : ""}
+        </p>
+      )}
+      {single && rows && rows.groups.length >= 2 && (
+        <Compare groups={rows.groups} ci={ci?.groups} name={name} age={AGES[age]} />
+      )}
       {error && <p role="alert">{error}</p>}
       {!data && !error && <Loader label="Loading later commits" />}
       {data && total && total.pulls_total === 0 && (
@@ -300,7 +359,7 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
                 {ci && (
                   <>
                     <th scope="col" className="num" title="Heads whose checks failed, of those whose checks came out either way (any age)">Red pushes</th>
-                    <th scope="col" className="num" title="Sessions whose lines arrived with a red push, of those whose arrival's checks came out either way">Red on arrival</th>
+                    <th scope="col" className="num" title="Pull requests with a session whose lines arrived with a red push, of those whose arrival's checks came out either way (a server from before this counts sessions)">Red on arrival</th>
                     <th scope="col" className="num" title="Merge commits whose checks failed, of those whose checks came out either way">Base red after merge</th>
                   </>
                 )}
@@ -316,13 +375,15 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
                     <td className="num">{count(at.agent_lines)}</td>
                     <td className="num">{revertedShare(at)}</td>
                     <td className="num">{perThousand(at.fix_commits, at)}</td>
-                    <td className="num">{at.pulls_reached > 0 ? count(at.likely_fix_commits) : "–"}</td>
+                    <td className="num">{at.pulls_reached === 0 ? "–" : at.pulls_reached < MIN_PULLS ? `${count(at.likely_fix_commits)} (too few)` : count(at.likely_fix_commits)}</td>
                     <td className="num">{perThousand(at.rework_commits, at)}</td>
                     {ci && (
                       <>
-                        <td className="num">{c ? ofKnown(c.heads_failed, c.heads_with_ci) : "–"}</td>
-                        <td className="num">{c ? ofKnown(c.red_on_arrival_sessions, c.sessions_with_ci) : "–"}</td>
-                        <td className="num">{c ? ofKnown(c.pulls_merge_failed, c.pulls_merge_known) : "–"}</td>
+                        <td className="num">{c ? ofEnough(c.heads_failed, c.heads_with_ci) : "–"}</td>
+                        <td className="num">
+                          {!c ? "–" : c.pulls_arrival_known != null ? ofEnough(c.pulls_red_on_arrival ?? 0, c.pulls_arrival_known) : ofEnough(c.red_on_arrival_sessions, c.sessions_with_ci)}
+                        </td>
+                        <td className="num">{c ? ofEnough(c.pulls_merge_failed, c.pulls_merge_known) : "–"}</td>
                       </>
                     )}
                   </tr>
@@ -340,6 +401,88 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
         </p>
       )}
     </section>
+  );
+}
+
+/**
+ * Two groups of single-agent pull requests side by side, at one age: each
+ * share of pull requests with its 95% interval, and how the two compare.
+ * Lines changed by fixes per 1,000 are shown, never compared: one pull
+ * request's lines go together, so no interval on them holds.
+ */
+function Compare({
+  groups,
+  ci,
+  name,
+  age,
+}: {
+  groups: { key: string; at: PullOutcomesAt }[];
+  ci: Map<string, PullOutcomesCi> | undefined;
+  name: (key: string) => string;
+  age: string;
+}) {
+  const [first, setFirst] = useState(groups[0]!.key);
+  const [second, setSecond] = useState(groups[1]!.key);
+  const a = groups.find((g) => g.key === first) ?? groups[0]!;
+  const b = groups.find((g) => g.key === second && g.key !== a.key) ?? groups.find((g) => g.key !== a.key)!;
+  const pick = (label: string, value: string, set: (key: string) => void) => (
+    <label>
+      {label}{" "}
+      <select value={value} onChange={(e) => set(e.target.value)}>
+        {groups.map((g) => (
+          <option key={g.key} value={g.key}>{name(g.key)}</option>
+        ))}
+      </select>
+    </label>
+  );
+  const perK = (at: PullOutcomesAt) => (at.agent_lines > 0 && at.pulls_reached > 0 ? ((at.agent_lines_fixed / at.agent_lines) * 1000).toFixed(1) : "–");
+  return (
+    <div className="compare">
+      <div className="pick">
+        {pick("Compare", a.key, setFirst)}
+        {pick("with", b.key, setSecond)}
+      </div>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">At {age}, of pull requests</th>
+              <th scope="col" className="num">{name(a.key)}</th>
+              <th scope="col" className="num">{name(b.key)}</th>
+              <th scope="col">How they compare (95% interval)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {COMPARED.map((row) => {
+              const one = row.of(a.at, ci?.get(a.key));
+              const two = row.of(b.at, ci?.get(b.key));
+              if (!one || !two) return null;
+              const said = compareShares({ name: name(a.key), k: one[0], n: one[1] }, { name: name(b.key), k: two[0], n: two[1] });
+              return (
+                <tr key={row.name}>
+                  <th scope="row" className="name">{row.name}</th>
+                  <td className="num">{shareText(one[0], one[1])}</td>
+                  <td className="num">{shareText(two[0], two[1])}</td>
+                  <td aria-label={said.label} title={said.label}>{said.text}</td>
+                </tr>
+              );
+            })}
+            <tr>
+              <th scope="row" className="name">Agent lines changed by fixes, per 1,000</th>
+              <td className="num">{perK(a.at)}</td>
+              <td className="num">{perK(b.at)}</td>
+              <td className="muted">not compared: one pull request's lines go together</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="muted hint">
+        A description of these pull requests, not a ranking of the agents. Each row is a comparison of its own: of five, one
+        may look different by chance, so choose the one that matters before looking. Harder work may go to one agent more than
+        another, repositories word their commits differently, one person may write most of a group, and only lines of people
+        who turned on line hashes are matched. Below {MIN_PULLS} pull requests on either side, two groups are too few to compare.
+      </p>
+    </div>
   );
 }
 
@@ -526,6 +669,9 @@ function Row({ p }: { p: PullRow }) {
         <a href={pullHref(p)}>{name}</a>
         {p.title && <span className="muted"> {p.title}</span>}
         {p.state !== "merged" && <span className="muted"> ({p.state})</span>}
+        {rowBadges(p).map((b) => (
+          <span key={b.text} className="chip" title={b.title}>{b.text}</span>
+        ))}
         {web(p.url) && (
           <>
             {" "}

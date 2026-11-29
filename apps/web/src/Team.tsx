@@ -467,8 +467,9 @@ function OrganisationData({
     <section className="card">
       <h2>Organisation data</h2>
       <p className="muted">
-        One file with the organisation, its people, sessions, pull requests (the lines matched to them, and earlier
-        figures), stopped repositories and tokens. A token's secret is not in it.
+        One file with the organisation, its people, sessions, pull requests (the lines matched to them, earlier
+        figures, what was counted after merge, later commits and what CI said of each head), stopped repositories and
+        tokens. A token's secret is not in it.
       </p>
       <div className="ask-actions">
         <button type="button" onClick={download} disabled={busy}>

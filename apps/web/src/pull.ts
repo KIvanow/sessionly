@@ -565,9 +565,19 @@ export function laterOf(outcomes: unknown): PullOutcomes | null {
 }
 
 /** One age's counts of a summary as a server sent it, or null for none. */
+/** Counts a server from before them does not send: left out, not taken for 0, so what needs them is not shown. */
+const AT_LATER = ["pulls_fixed", "pulls_likely_fixed", "fix_commits_split", "rework_commits_split"] as const;
+
+/** Of `names`, those a server sent as numbers: the others left out, not taken for 0. */
+const sentOnly = (value: Record<string, unknown>, names: readonly string[]) =>
+  Object.fromEntries(names.filter((name) => typeof value[name] === "number" && Number.isFinite(value[name])).map((name) => [name, value[name]]));
+
 function atOf(value: unknown): PullOutcomesAt | null {
   if (!thing(value)) return null;
-  return Object.fromEntries(AT_COUNTS.map((name) => [name, sent(value[name])])) as unknown as PullOutcomesAt;
+  return {
+    ...Object.fromEntries(AT_COUNTS.map((name) => [name, sent(value[name])])),
+    ...sentOnly(value, AT_LATER),
+  } as unknown as PullOutcomesAt;
 }
 
 /**
@@ -695,7 +705,10 @@ const CI_COUNTS = ["heads_with_ci", "heads_failed", "sessions_with_ci", "red_on_
 /** A group's CI counts of a summary as a server sent them, or null for none (a server from before them). */
 export function outcomeCiOf(value: unknown): PullOutcomesCi | null {
   if (!thing(value)) return null;
-  return Object.fromEntries(CI_COUNTS.map((name) => [name, sent(value[name])])) as unknown as PullOutcomesCi;
+  return {
+    ...Object.fromEntries(CI_COUNTS.map((name) => [name, sent(value[name])])),
+    ...sentOnly(value, ["pulls_arrival_known", "pulls_red_on_arrival"]),
+  } as unknown as PullOutcomesCi;
 }
 
 /**
@@ -713,6 +726,33 @@ export function outcomeCiRows(summary: unknown): { groups: Map<string, PullOutco
     if (ci) groups.set((g as { key: string }).key, ci);
   }
   return { groups, total };
+}
+
+/**
+ * A merged pull request's badges in the list, in words, not colour alone:
+ * "reverted", "2 fixes" (changed by fix commits: linked, not caused) and
+ * "base red" (its merge commit's checks failed). None from a server from
+ * before them.
+ */
+export function rowBadges(p: Pick<PullRow, "later" | "merge_ci_state">): { text: string; title: string }[] {
+  const badges: { text: string; title: string }[] = [];
+  const later = p.later;
+  const by = later?.age === "30d" ? "30 days" : "7 days";
+  if (later?.reverted) badges.push({ text: "reverted", title: `Reverted within ${by} of merging, and not relanded` });
+  if (later && later.fix_commits > 0) {
+    badges.push({
+      text: later.fix_commits === 1 ? "1 fix" : `${count(later.fix_commits)} fixes`,
+      title: `Fix commits changed its agent lines within ${by} of merging (${count(later.likely_fix_commits)} likely): linked, not caused`,
+    });
+  }
+  if (p.merge_ci_state === "failure") badges.push({ text: "base red", title: "The checks of the commit it was merged as failed: linked, not caused" });
+  return badges;
+}
+
+/** As `ofKnown`, of a group's figures: below `MIN_PULLS` known, too few for a share to say much. */
+export function ofEnough(part: number, known: number): string {
+  if (known > 0 && known < MIN_PULLS) return `too few (${count(part)} of ${count(known)})`;
+  return ofKnown(part, known);
 }
 
 /** A share of those known, "33% (1 of 3)"; a dash where none is known. */
