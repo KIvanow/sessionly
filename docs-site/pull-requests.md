@@ -446,6 +446,20 @@ page has the three figures as columns ("3 of 12": the red ones of those whose ch
 either way, "too few" below 10), of the pull requests merged in the period, the same for every
 age, and says for how many pull requests CI is not known.
 
+## The organisation's policy
+
+On a server with the ee feature `outcome_policy`, an admin sets for every repository at once the
+words that make a fix (`fix_words`), the labels of a bug (`bug_labels`), and the checks CI leaves
+out (`ci_ignore`) or alone counts (`ci_only`): `PUT /api/v1/outcomes/policy` (see
+[Editions and license](editions.md)). The Action asks for it once a run, when it reads later
+commits or CI (`GET /api/v1/prs/policy`, which a ci token may), and uses each field the policy
+sets in place of this workflow's input, saying which in a notice; a field it leaves null is the
+input's. A check name in the policy is one name even with a comma in it, as a matrix's has. A
+server without the feature, or from before it, sets none, and the inputs are used. Whether to
+send the names of failed checks (`ci-check-names`) stays each repository's. A change applies to
+the commits read after it: what was counted stays. `sessionly`'s own later commits, read on each
+engineer's machine, go by that machine's words, not the policy.
+
 ## Inputs
 
 | Input | Default | |
@@ -463,12 +477,12 @@ age, and says for how many pull requests CI is not known.
 | `after-merge` | `false` | Count merged pull requests' agent lines again, 7 and 30 days after merging. A run started by a schedule, with no `pr-number`, does this without it. See [After merge](#after-merge). |
 | `outcomes` | `true` | On a scheduled run, or one with `after-merge` and no `pr-number` (started by hand, say), also read the later commits on the branches merged pull requests went into, for 30 days after each merge. Needs a checkout with the whole history; `false` to count only after merge. See [Later commits](#later-commits). |
 | `outcomes-since` | | With `outcomes`: also read those of pull requests merged on or after this date, though more than 30 days before the server began to. |
-| `fix-words` | | Words that make a later commit a fix, separated by commas, in place of the default list. |
-| `bug-labels` | | Words that make a linked issue's label a bug label, separated by commas, in place of the default list. |
+| `fix-words` | | Words that make a later commit a fix, separated by commas, in place of the default list. The organisation's [policy](#the-organisations-policy) replaces it where it sets them. |
+| `bug-labels` | | Words that make a linked issue's label a bug label, separated by commas, in place of the default list. The organisation's [policy](#the-organisations-policy) replaces it where it sets them. |
 | `ci` | `true` | Read what CI made of the pull request's commits, when it is reported, on `workflow_run`, and on the scheduled run. Needs `checks: read` and `statuses: read`, and `actions: read` to tell Sessionly's own runs apart and to read merge commits. See [CI](#ci). |
 | `sessionly-workflows` | | The other workflow files that hold Sessionly's jobs (`sessionly-nightly.yml`, or `.github/workflows/sessionly-nightly.yml`), separated by commas or new lines: their runs are left out of the CI it reads, with this run's own file's; `none` for no file at all. See [CI](#ci). |
-| `ci-ignore` | | Checks and statuses to leave out, by name, separated by commas or new lines; `*` stands for any text. Sessionly's own workflow runs are left out by file (`sessionly-workflows`), not here. |
-| `ci-only` | | Count only the checks and statuses named here (as `ci-ignore` names them). |
+| `ci-ignore` | | Checks and statuses to leave out, by name, separated by commas or new lines; `*` stands for any text. Sessionly's own workflow runs are left out by file (`sessionly-workflows`), not here. The organisation's [policy](#the-organisations-policy) replaces it where it sets them. |
+| `ci-only` | | Count only the checks and statuses named here (as `ci-ignore` names them). The organisation's [policy](#the-organisations-policy) replaces it where it sets them. |
 | `ci-check-names` | `false` | Also send the names of the checks that failed on a red commit (at most 20, each cut to 100 characters). |
 | `check-run-id` | the job's own | The id of this job's check run, left out of the CI it reads. The workflow run fills it in; leave it. |
 | `fail-on-error` | `false` | Fail the job if the report cannot be made or sent. |

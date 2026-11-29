@@ -58,16 +58,18 @@ The core never stops, whatever the state.
 - `seats` is the number of people the license covers. Status shows how many people have access
   now; nothing is blocked when that number is higher.
 - A change of license can take up to 30 seconds to be seen by every request.
+- A license may name features a server does not know yet: from the version that added
+  `outcome_policy` on, it installs and those allow nothing. A server older than that refuses it,
+  so upgrade every copy of the server before installing a license with newer features.
 - A hosted service (`SESSIONLY_HOSTED=true`) takes no licenses.
 - On a core server, `sessionly license status` says that the core needs none.
 
 ## Features
 
-So far there is one:
-
 | Feature | What |
 |---|---|
 | `content_policy` | The organisation sets what uploads from its engineers should contain: `GET /api/v1/policy` (anyone signed in) and `PUT /api/v1/policy {"content": "metadata" \| "previews"}` (admins). Unset, it is `metadata`. **The server stores and serves the policy; the `sessionly` binary does not read it yet**, so each engineer's own `sessionly settings --content` still decides what is sent. |
+| `outcome_policy` | The organisation sets, for every repository's Action, the words that make a later commit a fix, the labels of a bug, and the checks CI leaves out or alone counts: `GET /api/v1/outcomes/policy` (anyone signed in) and `PUT /api/v1/outcomes/policy {"fix_words": [...], "bug_labels": [...], "ci_ignore": [...], "ci_only": [...]}` (admins; each field a list or `null`, which leaves it to each repository's inputs; the whole policy is replaced). The Action reads it at `GET /api/v1/prs/policy` and uses what it sets in place of its inputs (see [the organisation's policy](pull-requests.md#the-organisations-policy)). **Each engineer's `sessionly` does not read it**: the later commits it reads on their machine go by its own words. The check names an admin sets are kept on the server, the one place check names are, apart from `ci-check-names`. |
 
 See [ee/README.md](https://github.com/KIvanow/sessionly/blob/main/ee/README.md) for how a license is issued and how the ee code plugs
 into the server.
