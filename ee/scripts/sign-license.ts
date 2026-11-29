@@ -2,8 +2,9 @@
 //   pnpm --filter @sessionly/ee sign-license --key ~/.config/sessionly/license-ed25519.pem \
 //     --org acme --edition business --months 12 --seats 25 \
 //     --feature content_policy --feature outcome_policy --feature outcome_alerts > acme.license
-// The features are named, never all by default: a server older than a feature refuses nothing
-// it does not know of (from the version that added outcome_policy on), but one older still does.
+// The features are named, never all by default, so a license grants what was agreed and no more.
+// From this version on, a server takes a license naming a feature it does not have, which then
+// allows nothing there; an older server refuses that license, so upgrade every copy first.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";

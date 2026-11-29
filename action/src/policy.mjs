@@ -4,7 +4,8 @@
 // null is the input's, but for the checks, which go together: one set, both are the policy's.
 // Asked once a run, when something reads words or CI.
 
-import { isWord } from "./outcomes.mjs";
+import { isWord, TRIES, waitOf } from "./outcomes.mjs";
+import { inEffect } from "./override.mjs";
 import { fromBefore, oneLine } from "./said.mjs";
 
 /** The inputs a policy's fields stand in for. */
@@ -16,9 +17,8 @@ const INPUTS = [
 ];
 /** What a part of a run reads of it: the words later commits are read for, or the checks CI counts. */
 const READS = { words: ["fix_words", "bug_labels"], checks: ["ci_ignore", "ci_only"] };
-
-/** Whether a policy sets what CI counts: either of the two, which then stand together for both inputs. */
-export const checksSet = (policy) => Boolean(policy?.ci_ignore || policy?.ci_only);
+/** A server in trouble (5xx, no answer) is asked again after this; one that asks to wait (429), after what it says. */
+const TROUBLE_WAIT_MS = 10_000;
 
 /**
  * Of a list a server sent, what can be used: words that are one word, check
@@ -34,20 +34,42 @@ const list = (value, field) => {
   return usable.length > 0 ? usable : null;
 };
 
+/** The longest the policy read waits before asking again: it stands before every run's CI. */
+const POLICY_WAIT_AT_MOST = 30_000;
+
+/** Whether an error is the network's (no answer at all), as `fetch` throws one, not a mistake of this code's. */
+const unanswered = (err) => err?.status == null && (err?.cause != null || /fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket/i.test(String(err?.message ?? "")));
+
 /**
  * The policy as the server answers `GET /prs/policy`, each field a list or
  * null; null for none. A server from before it answers 404 (403 to a ci
- * token): none. Any other failure is thrown: what the policy decides is not
- * read this run rather than read by other rules and kept so, and the next
- * run reads it.
+ * token): none, said nothing of. One that refuses it otherwise (another 4xx,
+ * as a proxy that lets only the addresses it knows through): none too, and
+ * said, so the inputs are used and nothing else stops. One in trouble (5xx,
+ * 429, no answer) is asked again, up to three times, waiting at most 30 s;
+ * then the failure is thrown: what the policy decides is not read this run
+ * rather than read by other rules and kept so, and the next run reads it.
  */
-export async function policyOf(server) {
+export async function policyOf(server, wait = (ms) => new Promise((done) => setTimeout(done, ms)), log = () => {}) {
   let answer;
-  try {
-    answer = await server("GET", "/prs/policy");
-  } catch (err) {
-    if (fromBefore(err)) return null;
-    throw Object.assign(new Error(`the organisation's policy could not be read (${oneLine(err)}), so nothing it decides was read; the next run reads it`), { status: err?.status });
+  for (let tries = 1; ; tries += 1) {
+    try {
+      answer = await server("GET", "/prs/policy");
+      break;
+    } catch (err) {
+      if (fromBefore(err)) return null;
+      const status = err?.status;
+      if (status >= 400 && status < 500 && status !== 429) {
+        log(`::warning title=Sessionly::The organisation's policy was refused (${oneLine(err)}): this run goes by its own inputs.`);
+        return null;
+      }
+      const trouble = status === 429 || status >= 500 || unanswered(err);
+      if (trouble && tries < TRIES) {
+        await wait(Math.min(status === 429 ? waitOf(err.retryAfter) : TROUBLE_WAIT_MS, POLICY_WAIT_AT_MOST));
+        continue;
+      }
+      throw Object.assign(new Error(`the organisation's policy could not be read (${oneLine(err)}), so nothing it decides was read; the next run reads it`), { status: err?.status, policyUnread: true });
+    }
   }
   const sent = answer?.policy;
   if (!sent || typeof sent !== "object") return null;
@@ -58,8 +80,8 @@ export async function policyOf(server) {
 /** The inputs of this workflow, of those `reads` names, that a policy stands in for. */
 export function standsFor(policy, env, reads) {
   if (!policy) return [];
-  const set = (field) => (READS.checks.includes(field) ? checksSet(policy) : policy[field] !== null);
-  return INPUTS.filter(([field, name]) => reads.includes(field) && set(field) && (env[name] ?? "").trim() !== "").map(([, , input]) => input);
+  const taken = inEffect(policy, {}).policy;
+  return INPUTS.filter(([field, name]) => reads.includes(field) && taken.has(field) && (env[name] ?? "").trim() !== "").map(([, , input]) => input);
 }
 
 /**
@@ -68,15 +90,17 @@ export function standsFor(policy, env, reads) {
  * of this workflow the policy stands in for is said in a notice, once, by the
  * part that reads it.
  */
-export function policyOnce(server, env, log) {
+export function policyOnce(server, env, log, wait) {
   let asked;
   const said = new Set();
   return async (reads = "checks") => {
-    const policy = await (asked ??= policyOf(server));
+    const policy = await (asked ??= policyOf(server, wait, log));
     const over = standsFor(policy, env, READS[reads] ?? []).filter((input) => !said.has(input));
     for (const input of over) said.add(input);
     if (over.length > 0) {
-      log(`::notice title=Sessionly::The organisation's policy sets ${over.join(", ")} for every repository: this workflow's ${over.length === 1 ? "input is" : "inputs are"} not used.`);
+      const inputs = `this workflow's ${over.join(", ")} ${over.length === 1 ? "is" : "are"} not used`;
+      // The checks go together: what the policy sets is which checks count, whichever of the two it gave.
+      log(`::notice title=Sessionly::The organisation's policy sets ${reads === "checks" ? "which checks CI counts" : over.join(", ")} for every repository: ${reads === "checks" ? inputs : `this workflow's ${over.length === 1 ? "input is" : "inputs are"} not used`}.`);
     }
     return policy;
   };

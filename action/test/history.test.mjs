@@ -345,6 +345,19 @@ test("a scheduled run reads later commits after counting, and tells the server",
   await run({ ...env, SESSIONLY_CI: "true", SESSIONLY_FIX_WORDS: "fix" }, { api: checks, server: both, git: gitIn(h.r.dir, spawnSync), log: (line) => said.push(line), wait: async () => {} });
   assert.deepEqual([asked, ciSent.length, sent.length], [1, 1, 1]);
   assert.equal(said.filter((line) => line.includes("organisation's policy sets")).length, 1);
+  // The policy not read: neither part reads, and it is said once, as the run's failure.
+  const sentBefore = [sent.length, ciSent.length];
+  const troubled = async (method, path, body) => {
+    if (method === "GET" && path === "/prs/policy") throw Object.assign(new Error("the Sessionly server answered 502: bad gateway"), { status: 502 });
+    return both(method, path, body);
+  };
+  said.length = 0;
+  await assert.rejects(
+    run({ ...env, SESSIONLY_CI: "true" }, { api: checks, server: troubled, git: gitIn(h.r.dir, spawnSync), log: (line) => said.push(line), wait: async () => {} }),
+    /^Error: later commits were not read: the organisation's policy could not be read/,
+  );
+  assert.deepEqual([sent.length, ciSent.length], sentBefore);
+  assert.deepEqual(said.filter((line) => line.includes("policy could not be read")), []);
 
   // switched off, nothing is read
   const quiet = await run({ ...env, SESSIONLY_OUTCOMES: "false" }, { api: github(), server, git: () => assert.fail("no git"), log() {} });

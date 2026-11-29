@@ -1,7 +1,6 @@
-import { ApiError, type Api, type Extension, type OrgDb } from "@sessionly/server";
+import { ApiError, iso, type Api, type Extension, type OrgDb } from "@sessionly/server";
 import type { Entitlements } from "./entitlements.ts";
 import { FEATURES, LicenseError, verifyLicense } from "./license/license.ts";
-import { iso } from "./outcomes/policy.ts";
 
 export interface EeDeps {
   entitlements: Entitlements;
@@ -19,7 +18,8 @@ export interface EeDeps {
 /** What an organisation can ask uploads to contain. */
 const CONTENT_LEVELS = ["metadata", "previews"] as const;
 
-function requireAdmin(api: Api, path: string, methods: string[]): void {
+/** Only an admin may use these methods of `path`: registered before the routes. */
+export function requireAdmin(api: Api, path: string, methods: string[]): void {
   api.on(methods, path, async (c, next) => {
     if (c.get("principal").role !== "admin") {
       throw new ApiError(403, "admins_only", "Only an admin can do this.");
@@ -43,7 +43,7 @@ export function eeApi(deps: EeDeps): Extension {
       const state = await ent.state(db);
       // Features a license names that this server's version does not have: they allow nothing here.
       const unknown = (state.license?.features ?? []).filter((f) => !(FEATURES as readonly string[]).includes(f));
-      return { ...state, org, people: Number(people?.n ?? 0), features_unknown: unknown };
+      return { ...state, org, people: Number(people?.n ?? 0), featuresUnknown: unknown };
     };
 
     // License status: verified offline; no license means core features only.
