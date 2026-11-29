@@ -1494,6 +1494,8 @@ export interface PullOutcomesAt {
    */
   fix_commits_split?: number;
   rework_commits_split?: number;
+  /** In the total, asked with `single`: pull requests of this age left out for having lines of more than one group. */
+  pulls_mixed?: number;
 }
 
 export type PullOutcomesBy = "tool" | "model" | "user" | "repo" | "day";
@@ -1521,6 +1523,8 @@ export interface PullOutcomesCi {
    */
   pulls_arrival_known?: number;
   pulls_red_on_arrival?: number;
+  /** In the total, asked with `single`: pull requests of the period left out for having lines of more than one group. */
+  pulls_mixed?: number;
   /** Pull requests whose merge commit's CI is known, and of those the ones where the base branch went red. */
   pulls_merge_known: number;
   pulls_merge_failed: number;
@@ -1542,8 +1546,6 @@ export interface PullOutcomesSummary {
   /** Most agent lines first; days oldest first. */
   groups: PullOutcomesGroup[];
   total: Omit<PullOutcomesGroup, "key">;
-  /** Asked with `single`: pull requests left out for having lines of more than one group. */
-  pulls_mixed?: number;
   /** Asked with `cohort`: when the pull requests of each age were merged, from (none: from the first) to before. */
   cohorts?: Record<OutcomeAge, { from: string | null; to: string }> | null;
   /** When the figures were made, and by which server version: for a figure that is shown elsewhere. */

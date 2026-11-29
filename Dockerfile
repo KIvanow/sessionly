@@ -17,6 +17,10 @@ COPY packages packages
 COPY apps apps
 RUN pnpm build
 
+# The release it is, from the release's tag (`--build-arg SESSIONLY_VERSION=v0.9.0`); "unreleased" without.
+ARG SESSIONLY_VERSION=""
+ENV SESSIONLY_VERSION=$SESSIONLY_VERSION
+
 # Without DATABASE_URL the embedded database goes to /data: mount a volume there to keep it.
 RUN mkdir /data && chown node:node /data
 ENV HOST=0.0.0.0 PORT=8080 DATABASE_URL=file:/data/pglite

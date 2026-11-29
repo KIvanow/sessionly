@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import { createApp, type Hosting } from "../src/app.ts";
 import { createToken, hash } from "../src/auth.ts";
 import { openDb, type Db } from "../src/db.ts";
-import { EXPORTED_TABLES, exportLines, OMITTED_FROM_EXPORT } from "../src/export.ts";
+import { EXPORTED_TABLES, exportLines, OMITTED_FROM_EXPORT, serverVersion } from "../src/export.ts";
 import { newOrg, testDbUrl, tokenFor } from "./helpers.ts";
 
 let db: Db;
@@ -211,7 +211,8 @@ test("an owner can export every row of the organisation, and an admin or a membe
   assert.equal(file.lines[0]?.type, "org");
   assert.equal(file.lines[0]?.id, "org-out");
   assert.equal(file.lines[0]?.name, "Out");
-  assert.equal(file.lines[0]?.version, "0.1.0");
+  // A build that is no release says so.
+  assert.equal(file.lines[0]?.version, "unreleased");
   assert.equal(typeof file.lines[0]?.created_at, "string");
   assert.equal(typeof file.lines[0]?.exported_at, "string");
 
@@ -465,3 +466,16 @@ test("erasing sessions keeps the allowance number a machine already saw", async 
   ]);
 });
 
+
+test("the server's version is the release it was built from, told by its image", () => {
+  const was = process.env.SESSIONLY_VERSION;
+  try {
+    process.env.SESSIONLY_VERSION = "v0.9.0";
+    assert.equal(serverVersion(), "0.9.0");
+    process.env.SESSIONLY_VERSION = "";
+    assert.equal(serverVersion(), "unreleased");
+  } finally {
+    if (was === undefined) delete process.env.SESSIONLY_VERSION;
+    else process.env.SESSIONLY_VERSION = was;
+  }
+});

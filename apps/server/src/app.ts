@@ -160,7 +160,7 @@ function time(value: string | undefined, name: string): string | undefined {
  * `number`), or those the list's filters choose. Anything that cannot be
  * read as that is refused: left out, it would choose more than was meant.
  */
-function matchAsked(sent: unknown): { repo?: string; state?: string; since?: string; started?: string; number?: number } {
+function matchAsked(sent: unknown): { repo?: string; repo_is?: string; state?: string; since?: string; started?: string; number?: number } {
   if (typeof sent !== "object" || sent === null || Array.isArray(sent)) throw new BadRequest("the body is not a JSON object");
   const body = sent as Record<string, unknown>;
   const said = (key: string) => {
@@ -169,7 +169,7 @@ function matchAsked(sent: unknown): { repo?: string; state?: string; since?: str
     if (typeof value !== "string") throw new BadRequest(`${key} must be text`);
     return value;
   };
-  const asked = { repo: said("repo"), state: said("state"), since: said("since"), started: said("started") };
+  const asked = { repo: said("repo"), repo_is: said("repo_is"), state: said("state"), since: said("since"), started: said("started") };
   if (!("number" in body)) return asked;
   const number = body.number;
   // No higher than the column holds.
@@ -489,7 +489,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const asked = matchAsked(await c.req.json().catch(() => null));
     if (asked.number !== undefined) return next();
     adminsOnly(c.get("principal"));
-    const filters = pullFilters({ repo: asked.repo ?? "", state: asked.state ?? "", since: asked.since ?? "" });
+    const filters = pullFilters({ repo: asked.repo ?? "", repo_is: asked.repo_is ?? "", state: asked.state ?? "", since: asked.since ?? "" });
     const each = <T>(fn: (db: OrgDb) => Promise<T>) => ownerDb.asOrg(c.get("principal").orgId, fn);
     return c.json(await rematchPulls(each, filters, time(asked.started, "started"), options.hashKey, failed));
   });

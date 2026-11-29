@@ -771,10 +771,18 @@ const READABLE = `(p.base_ref IS NOT NULL AND p.outcomes_gone_at IS NULL
  * own, are read only of those with commits kept: the others need only how
  * many. (Each session a row: one value of all of them is slow to build.)
  */
-async function readOutcomes(db: OrgDb, chosen: { sql: string; params: unknown[] }, now = Date.now()) {
+async function readOutcomes(
+  db: OrgDb,
+  chosen: { sql: string; params: unknown[] },
+  now = Date.now(),
+  /** `heads`: what CI said of its heads, and where its sessions' lines arrived (not needed for its later commits alone). `everyone`: every session with lines in it, kept or not. */
+  { heads: withHeads = true, everyone: withEveryone = false }: { heads?: boolean; everyone?: boolean } = {},
+) {
   const changed = `EXISTS (SELECT 1 FROM pull_outcome_commits c WHERE c.org_id = r.org_id AND c.repo = r.repo AND c.number = r.number)`;
   // A head whose CI came out one way or the other: only then is where a session's lines arrived worth reading.
-  const judged = `EXISTS (SELECT 1 FROM pull_heads k WHERE k.org_id = r.org_id AND k.repo = r.repo AND k.number = r.number AND k.ci_state IN ('success', 'failure'))`;
+  const judged = withHeads
+    ? `EXISTS (SELECT 1 FROM pull_heads k WHERE k.org_id = r.org_id AND k.repo = r.repo AND k.number = r.number AND k.ci_state IN ('success', 'failure'))`
+    : "false";
   const pulls = await db.query(
     `SELECT p.repo, p.number, p.merged_at, p.outcomes_scanned_until, p.merge_ci, coalesce(p.merge_known_at, p.merged_at) AS merge_known_at, ${READABLE} AS readable,
             CASE WHEN p.changed THEN p.last_files END AS last_files, CASE WHEN p.changed THEN p.common_lines END AS common_lines
@@ -796,13 +804,28 @@ async function readOutcomes(db: OrgDb, chosen: { sql: string; params: unknown[] 
      ORDER BY s.machine_id, s.source, s.session_id`,
     chosen.params,
   );
-  const heads = await db.query(
-    `SELECT h.repo, h.number, h.sha, h.ci_state, h.first_reported_at, h.ci_checked_at, CASE WHEN p.judged THEN h.hashes END AS hashes
-     FROM pull_heads h JOIN (SELECT r.repo, r.number, ${judged} AS judged FROM pull_requests r ${chosen.sql}) p USING (repo, number)
-     WHERE h.org_id = $1
-     ORDER BY h.first_reported_at, h.sha`,
-    chosen.params,
-  );
+  const heads = withHeads
+    ? await db.query(
+        `SELECT h.repo, h.number, h.sha, h.ci_state, h.first_reported_at, h.ci_checked_at, CASE WHEN p.judged THEN h.hashes END AS hashes
+         FROM pull_heads h JOIN (SELECT r.repo, r.number, ${judged} AS judged FROM pull_requests r ${chosen.sql}) p USING (repo, number)
+         WHERE h.org_id = $1
+         ORDER BY h.first_reported_at, h.sha`,
+        chosen.params,
+      )
+    : [];
+  // Every session that had lines in it, whether they are kept or not (its session deleted since): which groups it is of.
+  const everyone = withEveryone
+    ? await db.query(
+        `SELECT s.repo, s.number, s.source, coalesce(x.primary_model, '${UNKNOWN}') AS model, coalesce(x.owner_email, '${UNKNOWN}') AS owner
+         FROM pull_sessions s
+           JOIN (SELECT repo, number FROM pull_requests ${chosen.sql}) p USING (repo, number)
+           LEFT JOIN sessions x ON x.org_id = s.org_id AND x.machine_id = s.machine_id AND x.source = s.source AND x.session_id = s.session_id
+         WHERE s.org_id = $1 AND s.lines > 0`,
+        chosen.params,
+      )
+    : [];
+  const everyoneOf = new Map<string, { source: string; model: string; user: string }[]>();
+  for (const e of everyone) push(everyoneOf, `${e.repo}\n${e.number}`, { source: String(e.source), model: String(e.model), user: String(e.owner) });
   const commits = await db.query(
     `SELECT c.repo, c.number, c.sha, c.kind, c.signals, c.landed_at, c.url, c.by_pull, c.removed, c.removed_total, c.relanded_at
      FROM pull_outcome_commits c JOIN (SELECT repo, number FROM pull_requests ${chosen.sql}) p USING (repo, number)
@@ -846,6 +869,7 @@ async function readOutcomes(db: OrgDb, chosen: { sql: string; params: unknown[] 
       scanned_until: p.outcomes_scanned_until == null ? null : time(p.outcomes_scanned_until),
       readable: p.readable === true,
       holders: its,
+      everyone: everyoneOf.get(`${p.repo}\n${p.number}`) ?? [],
       commits: kept.map((row) => split(row, its, copies!)),
       // What CI said of its heads and its merge commit, and where each session's lines arrived.
       heads: pushed.map((h) => h.state),
@@ -902,7 +926,7 @@ export async function outcomesOf(db: OrgDb, repo: string, number: number, now = 
  * Of a page of pull requests, the merged ones' later commits as a list row
  * shows them: by 30 days if read up to it, else by 7, else none; and what
  * CI said of the commit each was merged as. Worked out as a pull request's
- * own page does, so the two agree.
+ * own page does, so the two agree, without what CI said of its heads.
  */
 export async function laterOfPulls(
   db: OrgDb,
@@ -911,22 +935,35 @@ export async function laterOfPulls(
 ): Promise<Map<string, { later: NonNullable<PullRow["later"]> | null; merge_ci: CiState | null }>> {
   const found = new Map<string, { later: NonNullable<PullRow["later"]> | null; merge_ci: CiState | null }>();
   if (pulls.length === 0) return found;
-  const read = await readOutcomes(db, {
+  const chosen = {
     sql: `WHERE org_id = $1 AND (repo, number) IN (SELECT x.repo, x.number FROM jsonb_to_recordset($2::jsonb) AS x(repo text, number integer))`,
     params: [db.orgId, JSON.stringify(pulls)],
-  }, now);
-  for (const pull of read) {
+  };
+  // What CI said of the merge commit, also of one reported merged with no time of merging.
+  const merges = await db.query(
+    `SELECT repo, number, merge_ci, coalesce(merge_known_at, merged_at) AS known_at FROM pull_requests ${chosen.sql} AND state = 'merged'`,
+    chosen.params,
+  );
+  for (const m of merges) {
+    found.set(`${m.repo}\n${m.number}`, { later: null, merge_ci: mergeCiOf(m.merge_ci, m.known_at == null ? null : time(m.known_at), now)?.state ?? null });
+  }
+  for (const pull of await readOutcomes(db, chosen, now, { heads: false })) {
     const [age, days] = reachedAt(pull, 30, now) ? (["30d", 30] as const) : (["7d", 7] as const);
     const window = reachedAt(pull, days, now) ? windowOf(pull, days, now) : null;
-    found.set(`${pull.repo}\n${pull.number}`, {
+    const key = `${pull.repo}\n${pull.number}`;
+    found.set(key, {
       later: window && { age, reverted: window.reverted, fix_commits: window.fix_commits, likely_fix_commits: window.likely_fix_commits },
-      merge_ci: pull.merge_ci,
+      merge_ci: found.get(key)?.merge_ci ?? null,
     });
   }
   return found;
 }
 
-const blankCi = (): PullOutcomesCi => ({
+/** A summary's own sums: every count there, which a server from before some of them leaves out. */
+type At = Required<PullOutcomesAt>;
+type Ci = Required<PullOutcomesCi>;
+
+const blankCi = (): Ci => ({
   heads_with_ci: 0,
   heads_failed: 0,
   sessions_with_ci: 0,
@@ -936,9 +973,10 @@ const blankCi = (): PullOutcomesCi => ({
   pulls_merge_known: 0,
   pulls_merge_failed: 0,
   pulls_ci_unknown: 0,
+  pulls_mixed: 0,
 });
 
-const blank = (): PullOutcomesAt => ({
+const blank = (): At => ({
   pulls_reached: 0,
   pulls_total: 0,
   agent_lines: 0,
@@ -955,6 +993,7 @@ const blank = (): PullOutcomesAt => ({
   agent_lines_reworked: 0,
   fix_commits_split: 0,
   rework_commits_split: 0,
+  pulls_mixed: 0,
 });
 
 /** The filters of `/prs/outcomes/summary`: those of the list, and which sessions' lines. */
@@ -978,15 +1017,15 @@ interface Seen {
   commits: Record<OutcomeKind, Set<string>>;
   likely: Set<string>;
   fixed: Set<string>;
-  /** Of each fix and rework commit, the group's lines it changed, in every pull request reached: its share of the commit. */
-  lines: Map<string, { kind: OutcomeKind; lines: number }>;
+  /** Of each fix and rework commit, by kind, the group's lines it changed in every pull request reached: its share of the commit. */
+  lines: Map<string, number>;
 }
 
 interface Sums {
-  ages: Record<OutcomeAge, PullOutcomesAt>;
+  ages: Record<OutcomeAge, At>;
   seen: Record<OutcomeAge, Seen>;
   lines: number;
-  ci: PullOutcomesCi;
+  ci: Ci;
   /** Sessions whose lines arrived where CI was known, and where it was red: once each, whatever the pull requests. */
   arrived: { known: Set<string>; red: Set<string> };
 }
@@ -1011,29 +1050,32 @@ const sums = (): Sums => ({
  * and `rework_commits_split` count a commit in each group by its share of
  * the lines it changed, so they add up across groups to the total. With
  * `single`, a pull request whose lines are of more than one group is left
- * out, of the groups and of the total, and counted in `pulls_mixed`; which
- * groups it has is told by all its sessions, not only those a tool, model or
- * person filter keeps (grouped by repository or day, a pull request is in
- * one group, and none is left out). With `cohort`, each age is of its own
- * pull requests (`cohorts`). The model is the
- * session's main one. What CI said (`ci`) is summed the same way, of every
- * pull request with agent lines, read or not: a head and a merge commit
- * once for each group with lines in the pull request, a session once.
+ * out, of the groups and of the total, and counted in the total's
+ * `pulls_mixed` (at each age it is in, and in `ci` when of the period);
+ * which groups it has is told by every session that had lines in it, kept
+ * or not, whatever a tool, model or person filter keeps (grouped by
+ * repository or day, a pull request is in one group, and none is left out).
+ * With `cohort`, each age is of its own pull requests (`cohorts`), and a
+ * pull request in none of them nor in the period is in no group. The model
+ * is the session's main one. What CI said (`ci`) is summed the same way, of
+ * every pull request with agent lines merged in the period, read or not: a
+ * head and a merge commit once for each group with lines in the pull
+ * request, a session once.
  */
 export async function summarizeOutcomes(db: OrgDb, by: PullOutcomesBy, filters: OutcomeFilters, now = Date.now()): Promise<PullOutcomesSummary> {
   const since = filters.since ? Date.parse(filters.since) : null;
   const until = filters.until ? Date.parse(filters.until) : now;
-  const longest = Math.max(...OUTCOME_AGES.map(([, days]) => days));
   const pulls = await readOutcomes(
     db,
     where(db.orgId, {
       repo: filters.repo,
       sessions_repo: filters.sessions_repo,
       state: "merged",
-      since: since != null && filters.cohort ? new Date(since - longest * DAY).toISOString() : filters.since,
+      since: since != null && filters.cohort ? new Date(since - LONGEST).toISOString() : filters.since,
       until: filters.until,
     }),
     now,
+    { everyone: filters.single === true },
   );
   // With `cohort`, the pull requests of an age: merged that long before the period.
   const cohorts = Object.fromEntries(
@@ -1042,20 +1084,19 @@ export async function summarizeOutcomes(db: OrgDb, by: PullOutcomesBy, filters: 
   const inAge = (pull: Read, age: OutcomeAge) =>
     !filters.cohort || ((cohorts[age].from == null || pull.merged_at >= cohorts[age].from!) && pull.merged_at < cohorts[age].to);
   const inPeriod = (pull: Read) => !filters.cohort || since == null || pull.merged_at >= since;
-  const keyOf = (pull: Read, h: Holder): string =>
+  const keyOf = (pull: Read, h: { source: string; model: string; user: string }): string =>
     by === "tool" ? h.source : by === "model" ? h.model : by === "user" ? h.user : by === "repo" ? pull.repo : new Date(pull.merged_at).toISOString().slice(0, 10);
   const wanted = (h: Holder) =>
     (!filters.tool || h.source === filters.tool) && (!filters.model || h.model === filters.model) && (!filters.user || h.user === filters.user);
   const groups = new Map<string, Sums>();
   const total = sums();
-  const add = (into: Sums, pull: Read, holders: Holder[]) => {
+  const add = (into: Sums, pull: Read, holders: Holder[], ages: readonly (readonly [OutcomeAge, number])[]) => {
     const keys = new Set(holders.map(holderKey));
     const lines = holders.reduce((n, h) => n + h.lines, 0);
     into.lines += lines;
-    for (const [age, days] of OUTCOME_AGES) {
+    for (const [age, days] of ages) {
       const at = into.ages[age];
       const counted = into.seen[age];
-      if (!inAge(pull, age)) continue;
       at.pulls_total += 1;
       if (!reachedAt(pull, days, now)) continue;
       at.pulls_reached += 1;
@@ -1067,7 +1108,7 @@ export async function summarizeOutcomes(db: OrgDb, by: PullOutcomesBy, filters: 
       for (const { c, lines: l } of mine) {
         const id = `${pull.repo}\n${c.sha}`;
         counted.commits[c.kind].add(id);
-        if (c.kind !== "revert") counted.lines.set(id, { kind: c.kind, lines: (counted.lines.get(id)?.lines ?? 0) + l });
+        if (c.kind !== "revert") counted.lines.set(`${c.kind}\n${id}`, (counted.lines.get(`${c.kind}\n${id}`) ?? 0) + l);
         if (c.kind === "revert") at.agent_lines_reverted += l;
         else if (c.kind === "fix") {
           at.agent_lines_fixed += l;
@@ -1076,8 +1117,8 @@ export async function summarizeOutcomes(db: OrgDb, by: PullOutcomesBy, filters: 
         } else at.agent_lines_reworked += l;
       }
       if (revertedBy(mine.map(({ c }) => c), pull.merged_at + days * DAY)) at.pulls_reverted += 1;
-      if (mine.some(({ c }) => c.kind === "fix")) at.pulls_fixed = (at.pulls_fixed ?? 0) + 1;
-      if (mine.some(({ c }) => c.likely)) at.pulls_likely_fixed = (at.pulls_likely_fixed ?? 0) + 1;
+      if (mine.some(({ c }) => c.kind === "fix")) at.pulls_fixed += 1;
+      if (mine.some(({ c }) => c.likely)) at.pulls_likely_fixed += 1;
     }
   };
   const addCi = (into: Sums, pull: Read, holders: Holder[]) => {
@@ -1097,48 +1138,57 @@ export async function summarizeOutcomes(db: OrgDb, by: PullOutcomesBy, filters: 
       arrival = arrival === true || red;
     }
     if (arrival != null) {
-      ci.pulls_arrival_known = (ci.pulls_arrival_known ?? 0) + 1;
-      if (arrival) ci.pulls_red_on_arrival = (ci.pulls_red_on_arrival ?? 0) + 1;
+      ci.pulls_arrival_known += 1;
+      if (arrival) ci.pulls_red_on_arrival += 1;
     }
     if (known(pull.merge_ci)) {
       ci.pulls_merge_known += 1;
       if (pull.merge_ci === "failure") ci.pulls_merge_failed += 1;
     } else ci.pulls_ci_unknown += 1;
   };
-  let mixed = 0;
   for (const pull of pulls) {
     const holders = pull.holders.filter(wanted);
     if (holders.length === 0) continue;
-    if (filters.single && new Set(pull.holders.map((h) => keyOf(pull, h))).size > 1) {
-      mixed += 1;
+    // Of the ages and the period, those it is in: one in none is in no group, as if it were not read.
+    const ages = pull.readable ? OUTCOME_AGES.filter(([age]) => inAge(pull, age)) : [];
+    const ci = inPeriod(pull);
+    if (ages.length === 0 && !ci) continue;
+    if (filters.single && new Set(pull.everyone.map((e) => keyOf(pull, e))).size > 1) {
+      for (const [age] of ages) total.ages[age].pulls_mixed += 1;
+      if (ci) total.ci.pulls_mixed += 1;
       continue;
     }
     const byKey = new Map<string, Holder[]>();
     for (const h of holders) push(byKey, keyOf(pull, h), h);
-    const ci = inPeriod(pull);
     for (const [key, some] of byKey) {
       const into = groups.get(key) ?? sums();
-      if (pull.readable) add(into, pull, some);
+      add(into, pull, some, ages);
       if (ci) addCi(into, pull, some);
       groups.set(key, into);
     }
-    if (pull.readable) add(total, pull, holders);
+    add(total, pull, holders, ages);
     if (ci) addCi(total, pull, holders);
   }
   // A commit's share of a group: the group's lines it changed, of all it changed in the total.
   const shareOf = (into: Sums, age: OutcomeAge, kind: OutcomeKind) => {
     let n = 0;
     for (const [id, mine] of into.seen[age].lines) {
-      const all = total.seen[age].lines.get(id)?.lines ?? 0;
-      if (mine.kind === kind && all > 0) n += mine.lines / all;
+      const all = total.seen[age].lines.get(id) ?? 0;
+      if (id.startsWith(`${kind}\n`) && all > 0) n += mine / all;
     }
     return n;
   };
+  // What was left out as mixed is said in the total, of which it is not part, when asked for; a group has none.
   const out = (into: Sums): Omit<PullOutcomesGroup, "key"> => {
+    const mixed = <T extends { pulls_mixed: number }>(counts: T): T | Omit<T, "pulls_mixed"> => {
+      if (into === total && filters.single) return counts;
+      const { pulls_mixed: _, ...rest } = counts;
+      return rest;
+    };
     const at = (age: OutcomeAge): PullOutcomesAt => {
       const counted = into.seen[age];
       return {
-        ...into.ages[age],
+        ...mixed(into.ages[age]),
         revert_commits: counted.commits.revert.size,
         fix_commits: counted.commits.fix.size,
         likely_fix_commits: counted.likely.size,
@@ -1152,15 +1202,13 @@ export async function summarizeOutcomes(db: OrgDb, by: PullOutcomesBy, filters: 
       outcomes_1d: at("1d"),
       outcomes_7d: at("7d"),
       outcomes_30d: at("30d"),
-      ci: { ...into.ci, sessions_with_ci: into.arrived.known.size, red_on_arrival_sessions: into.arrived.red.size },
+      ci: { ...mixed(into.ci), sessions_with_ci: into.arrived.known.size, red_on_arrival_sessions: into.arrived.red.size },
     };
   };
   const sorted = [...groups].sort(([a, x], [b, y]) => (by === "day" ? a.localeCompare(b) : y.lines - x.lines || a.localeCompare(b)));
-  const iso = (t: number | null) => (t == null ? null : new Date(t).toISOString());
   return {
     groups: sorted.map(([key, into]) => ({ key, ...out(into) })),
     total: out(total),
-    pulls_mixed: mixed,
     cohorts: filters.cohort
       ? (Object.fromEntries(OUTCOME_AGES.map(([age]) => [age, { from: iso(cohorts[age].from), to: iso(cohorts[age].to)! }])) as PullOutcomesSummary["cohorts"])
       : null,

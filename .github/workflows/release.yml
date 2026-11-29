@@ -121,6 +121,8 @@ jobs:
           context: .
           # with the Business and Enterprise features; without a license it behaves like the core
           target: ee
+          # the version figures and exports say they came from
+          build-args: SESSIONLY_VERSION=${{ github.ref_name }}
           push: ${{ github.ref_type == 'tag' }}
           # "latest" follows releases only, not a release candidate.
           tags: |
