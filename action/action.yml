@@ -138,15 +138,15 @@ inputs:
       Checks and statuses to leave out when reading CI, by name, separated
       by commas or new lines; * stands for any text. Sessionly's own
       workflow runs are left out by file (sessionly-workflows), not here.
-      An organisation's policy (ee, outcome_policy) that sets them is used in
-      place of this.
+      An organisation's policy (ee, outcome_policy) that sets this or
+      ci-only is used in place of both.
     default: ""
   ci-only:
     description: >-
       Count only the checks and statuses named here (as ci-ignore names
       them), for example the ones required to merge. Everything else is
-      left out. An organisation's policy (ee, outcome_policy) that sets them
-      is used in place of this.
+      left out. An organisation's policy (ee, outcome_policy) that sets this
+      or ci-ignore is used in place of both.
     default: ""
   ci-check-names:
     description: >-

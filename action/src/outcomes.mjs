@@ -11,6 +11,7 @@
 // the words and the cases both must read the same way.
 import { commitOf, isAncestor, isSha, MOST_SHOWN, parseList, placeOf, readHistory, regionOf, revList, shasOf } from "./history.mjs";
 import { SPACE } from "./lines.mjs";
+import { fromBefore, oneLine } from "./said.mjs";
 
 /** A pull request number as the server keeps one. */
 const isNumber = (n) => Number.isInteger(n) && n >= 1 && n <= 2 ** 31 - 1;
@@ -29,7 +30,7 @@ const ENDS = new RegExp(`^[${SPACE}]+|[${SPACE}]+$`, "gu");
 export const words = (text) => text.split(NOT_LETTER_OR_DIGIT).filter(Boolean).map((w) => w.toLowerCase());
 
 /** Whether `text` is one word as a subject is read: letters and digits only. */
-const isWord = (text) => text !== "" && !NOT_LETTER_OR_DIGIT.test(text);
+export const isWord = (text) => text !== "" && !NOT_LETTER_OR_DIGIT.test(text);
 
 /** A message's first line, as Rust's `lines()` gives it, without white space at its ends. */
 const subjectOf = (message) => (message.split("\n")[0] ?? "").replace(/\r$/, "").replace(ENDS, "");
@@ -278,8 +279,6 @@ function toSend(commit, tracked) {
 /** How many line hashes a commit as sent has. */
 const hashesIn = (c) => c.files.reduce((n, f) => n + f.removed.length + f.added.length, 0) + (c.moves ?? []).reduce((n, m) => n + m.hashes.length, 0);
 
-/** Text as one line, for a warning. */
-const oneLine = (err) => String(err?.message ?? err).replace(/\r?\n/g, " ");
 
 /**
  * Asking GitHub which pull requests a commit belongs to: once for each
@@ -787,7 +786,7 @@ export async function runOutcomes(env, { api, server, repo, host, log, git, poli
     due = await server("GET", `/prs/outcomes/due?repo=${encodeURIComponent(name)}${since ? `&since=${encodeURIComponent(new Date(since).toISOString())}` : ""}`);
   } catch (err) {
     // A server from before this has no such address, and tells a ci token so.
-    if (err.status === 404 || (err.status === 403 && /only reports pull requests/.test(err.message ?? ""))) {
+    if (fromBefore(err)) {
       log(`::warning title=Sessionly::The Sessionly server does not read later commits of merged pull requests (${err.message}): it is from before that. Nothing else is affected.`);
       return { skipped: true, stored: [] };
     }
@@ -799,7 +798,7 @@ export async function runOutcomes(env, { api, server, repo, host, log, git, poli
     log("No merged pull request was due for its later commits to be read.");
     return { stored: [], left: false };
   }
-  const of = wordsOf(env.SESSIONLY_FIX_WORDS, env.SESSIONLY_BUG_LABELS, await policy());
+  const of = wordsOf(env.SESSIONLY_FIX_WORDS, env.SESSIONLY_BUG_LABELS, await policy("words"));
   const github = asking(api, repo, log);
   const stored = [];
   const failed = [];

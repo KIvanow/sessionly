@@ -8,7 +8,8 @@ import { fileHashes, ignoring } from "./lines.mjs";
 import { gitIn } from "./history.mjs";
 import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs";
 import { runOutcomes } from "./outcomes.mjs";
-import { CHECKS, policyOnce, WORDS } from "./policy.mjs";
+import { policyOnce } from "./policy.mjs";
+import { fromBefore } from "./said.mjs";
 import { buildReport, isSha, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
 
 const on = (value) => /^(true|yes|on|1)$/i.test((value ?? "").trim());
@@ -117,7 +118,7 @@ async function runAfterMerge(env, { api, server, repo, host, log, url }) {
     due = (await server("GET", `/prs/due?repo=${encodeURIComponent(name)}`)).due;
   } catch (err) {
     // A server from before this has no such address, and tells a ci token so.
-    if (err.status === 404 || (err.status === 403 && /only reports pull requests/.test(err.message ?? ""))) {
+    if (fromBefore(err)) {
       throw new Error(`the Sessionly server does not count pull requests after merging (${err.message}): it is from before that, and needs updating`);
     }
     if (err.status === 403) throw new Error(`the Sessionly server would not say which merged pull requests are due (${err.message}): the token needs the ci or admin role`);
@@ -197,7 +198,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
     // What the organisation sets for every repository, asked when later commits or CI are read.
-    const policy = policyOnce(server, env, log, [...(on(env.SESSIONLY_OUTCOMES ?? "true") ? WORDS : []), ...(on(env.SESSIONLY_CI ?? "true") ? CHECKS : [])]);
+    const policy = policyOnce(server, env, log);
     // All three, each whatever the others do: a count that fails does not
     // keep later commits from being read, nor CI, nor the other way round.
     // The first failure is the run's; the others are said.
@@ -256,7 +257,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
-    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log, CHECKS) }) };
+    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log) }) };
   }
   const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const which = wanted(env.SESSIONLY_PR_NUMBER || payload.pull_request?.number || payload.number);
@@ -268,7 +269,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined);
   server ??= (method, path, body) => ask(url, token, method, path, body);
   // What the organisation sets for every repository: here only what CI counts, asked when CI is read.
-  const policy = policyOnce(server, env, log, CHECKS);
+  const policy = policyOnce(server, env, log);
 
   const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
   const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
@@ -400,7 +401,7 @@ async function runMany(env, which, { api, server, repo, host, reportOne, log, ur
       reported.push({ report, attribution });
       if (ci) {
         try {
-          ci.reading ??= ciReading(api, repo, log, ciOptions(env, await policy()), { wait });
+          ci.reading ??= ciReading(api, repo, log, ciOptions(env, await policy("checks")), { wait });
           const read = await reportCi(env, { api, server, repo, host, log, wait }, report, answer, ci.reading);
           if (read.failed) ci.problems.push(read.failed);
         } catch (err) {
