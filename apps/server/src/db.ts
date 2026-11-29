@@ -1052,6 +1052,8 @@ const MIGRATIONS: string[] = [
   // then, as a head's from when it was first reported, so one reported long
   // after merging (a backfill) is read too. Null before 0.5.0 reports it.
   `ALTER TABLE pull_requests ADD COLUMN merge_ci jsonb, ADD COLUMN merge_known_at timestamptz`,
+  // Later commits by when they were stored, as what came since is looked for (an edition's alerts).
+  `CREATE INDEX pull_outcome_commits_stored ON pull_outcome_commits (org_id, stored_at)`,
 ];
 
 /**
