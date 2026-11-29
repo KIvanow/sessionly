@@ -377,9 +377,9 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
                 <th scope="col" className="num" title="Pull requests that reached this age and were read up to it, of all of them">Reached</th>
                 <th scope="col" className="num">Agent lines</th>
                 <th scope="col" className="num" title="Reverted by then, and not relanded">Reverted</th>
-                <th scope="col" className="num" title="Fix commits that changed agent lines, per 1,000 agent lines">Changed by a fix /1k</th>
+                <th scope="col" className="num" title="Fix commits that changed agent lines, per 1,000 agent lines; in a group, a commit counted by the group's share of the lines it changed">Changed by a fix /1k</th>
                 <th scope="col" className="num" title="Of those, at least half of what they removed was the agents'">Likely fixes</th>
-                <th scope="col" className="num" title="Commits that changed agent lines and say neither, per 1,000 agent lines">Rework /1k</th>
+                <th scope="col" className="num" title="Commits that changed agent lines and say neither, per 1,000 agent lines; in a group, by the group's share of each">Rework /1k</th>
                 {ci && (
                   <>
                     <th scope="col" className="num" title="Heads whose checks failed, of those whose checks came out either way (of the period)">Red pushes</th>
@@ -398,9 +398,10 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
                     <td className="num">{reachedOf(at)}</td>
                     <td className="num">{count(at.agent_lines)}</td>
                     <td className="num">{revertedShare(at)}</td>
-                    <td className="num">{perThousand(at.fix_commits, at)}</td>
+                    {/* A group's by its share of each commit, so a commit of two groups is not whole in both; a server from before shares counts commits. */}
+                    <td className="num">{perThousand(key === null ? at.fix_commits : (at.fix_commits_split ?? at.fix_commits), at)}</td>
                     <td className="num">{at.pulls_reached === 0 ? "–" : at.pulls_reached < MIN_PULLS ? `${count(at.likely_fix_commits)} (too few)` : count(at.likely_fix_commits)}</td>
-                    <td className="num">{perThousand(at.rework_commits, at)}</td>
+                    <td className="num">{perThousand(key === null ? at.rework_commits : (at.rework_commits_split ?? at.rework_commits), at)}</td>
                     {ci && (
                       <>
                         <td className="num">{c ? ofEnough(c.heads_failed, c.heads_with_ci) : "–"}</td>

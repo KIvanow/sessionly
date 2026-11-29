@@ -257,7 +257,8 @@ On the pull request's page, **Later commits** lists each with when it landed, wh
 it is, its lines and the agents', and whose sessions they were; a tile says what happened by
 7 and 30 days. The **Pull requests** page has a **Later commits** table by tool, model, person,
 repository or day, at 1, 7 or 30 days: of the pull requests that reached that age and were
-read up to it ("4 of 9"), how many were reverted, and fixes and rework per 1,000 agent lines.
+read up to it ("4 of 9"), how many were reverted, and fixes and rework per 1,000 agent lines
+(in a group's row, a commit counted by the group's share of the lines it changed).
 A pull request counts under each group whose sessions had lines in it, and so does a commit;
 lines are split, so they add up. Below 10 pull requests a group says **too few** rather than a
 rate, and so does a CI share below 10 known. The model is the session's main one. Each age is of

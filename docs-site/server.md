@@ -62,7 +62,8 @@ Each release also has an image, `ghcr.io/kivanow/sessionly-server:v<version>`. I
 which release it is (`server_version` on figures and the export's first line). A build of a
 checkout says `unreleased`, unless it is given the tag it was built from:
 `SESSIONLY_BUILD_VERSION=v0.9.0 docker compose up -d --build` (the hosted setup's
-`update.sh --build` does it itself, from the checkout's tag).
+`update.sh --build` does it itself, from the checkout's tag, and says `unreleased` when anything in
+the checkout differs from it).
 
 ## Nobody signs in
 
