@@ -665,6 +665,74 @@ test("a commit that changed two pull requests' lines counts once in the total, a
   assert.deepEqual(pick(summary.groups[0].outcomes_7d), [2, 1, 1, 1, 4]);
 });
 
+test("groups compare apart: a cohort old enough, single-agent pull requests, and commits by their share", async () => {
+  await readingSince();
+  const repo = "github.com/acme/compare";
+  assert.equal((await upload(repo, "cmp-cc", "claude-code", [file("a.ts", 1, 2, 3, 4), file("c.ts", 10, 11)])).status, 200);
+  assert.equal((await upload(repo, "cmp-cu", "cursor", [file("a.ts", 5, 6), file("b.ts", 7, 8, 9)])).status, 200);
+  // #1 both agents', #2 Cursor's only, #3 Claude Code's only and too young for 7 days.
+  await merged(repo, 1, 10, [file("a.ts", 1, 2, 3, 4, 5, 6)]);
+  await merged(repo, 2, 12, [file("b.ts", 7, 8, 9)]);
+  await merged(repo, 3, 2, [file("c.ts", 10, 11)]);
+  const fixes = [
+    // 3 of Claude Code's lines and 1 of Cursor's
+    commit(101, ago(8), [{ path: "a.ts", removed: [1, 2, 3, 5] }], { signals: ["fix_message"], after: [1, 2, 3] }),
+    commit(102, ago(9), [{ path: "b.ts", removed: [7, 8] }], { signals: ["fix_message"], after: [1, 2, 3] }),
+  ];
+  assert.equal((await scanOf(repo, [1, 2, 3], fixes)).status, 200);
+  const ask = async (more = "") => (await call(tokens.admin, "GET", `/prs/outcomes/summary?by=tool&repo=${encodeURIComponent("acme/compare")}${more}`)).body;
+  const pick = (at: any) => [at.pulls_reached, at.pulls_total, at.pulls_fixed, at.fix_commits, at.fix_commits_split];
+  const likely = (summary: any) => summary.total.outcomes_7d.pulls_likely_fixed;
+  const of = (summary: any, key: string) => summary.groups.find((g: any) => g.key === key)?.outcomes_7d;
+
+  // A commit counts whole in each group it touched, and by its share in the split, which adds up to the total.
+  const all = await ask();
+  assert.deepEqual(pick(of(all, "claude-code")), [1, 2, 1, 1, 0.75]);
+  assert.deepEqual(pick(of(all, "cursor")), [2, 2, 2, 2, 1.25]);
+  assert.deepEqual(pick(all.total.outcomes_7d), [2, 3, 2, 2, 2]);
+  // #1's fix took 4 of its 6 lines (likely); #2's 2 of 3.
+  assert.equal(likely(all), 2);
+  assert.deepEqual([all.pulls_mixed, all.cohorts], [0, null]);
+  assert.ok(all.generated_at && typeof all.server_version === "string");
+
+  // Single-agent pull requests only: #1 is in no group and not in the total.
+  const single = await ask("&single=true");
+  assert.deepEqual(pick(of(single, "claude-code")), [0, 1, 0, 0, 0]);
+  assert.deepEqual(pick(of(single, "cursor")), [1, 1, 1, 1, 1]);
+  assert.deepEqual(pick(single.total.outcomes_7d), [1, 2, 1, 1, 1]);
+  assert.equal(single.pulls_mixed, 1);
+  // Mixed is told by all its sessions, not only those a filter keeps.
+  const one = await ask("&single=true&tool=claude-code");
+  assert.deepEqual([one.pulls_mixed, one.total.outcomes_7d.pulls_total], [1, 1]);
+
+  // A cohort merged before a time: #3 is not among those to reach.
+  const old = await ask(`&until=${encodeURIComponent(ago(5))}`);
+  assert.deepEqual(pick(of(old, "claude-code")), [1, 1, 1, 1, 0.75]);
+
+  // Each age of its own cohort: at 7 days, those merged 7 days before the period's start to 7 days ago.
+  const cohort = await ask(`&cohort=true&since=${encodeURIComponent(ago(20))}`);
+  assert.deepEqual([cohort.total.outcomes_7d.pulls_total, cohort.total.outcomes_7d.pulls_reached], [2, 2]);
+  assert.deepEqual([cohort.total.outcomes_1d.pulls_total, cohort.total.outcomes_30d.pulls_total], [3, 0]);
+  assert.ok(Date.parse(cohort.cohorts["7d"].from) < Date.parse(ago(26)) && Date.parse(cohort.cohorts["7d"].to) < Date.parse(ago(6.9)));
+  // Without it, the period's own: #1 and #2 were merged before it.
+  const period = await ask(`&since=${encodeURIComponent(ago(5))}`);
+  assert.equal(period.total.outcomes_7d.pulls_total, 1);
+
+  // The list shows each merged one's later commits as its own page has them.
+  const list = (await call(tokens.admin, "GET", `/prs?repo=${encodeURIComponent("acme/compare")}`)).body.pulls;
+  const row = (n: number) => list.find((p: any) => p.number === n);
+  assert.deepEqual(row(1).later, { age: "7d", reverted: false, fix_commits: 1, likely_fix_commits: 1 });
+  assert.equal(row(3).later, null);
+  assert.equal(row(1).merge_ci_state, null);
+
+  // An exact repository is not a substring.
+  const exact = async (name: string) => (await call(tokens.admin, "GET", `/prs/outcomes/summary?by=tool&repo_is=${encodeURIComponent(name)}`)).body;
+  assert.equal((await exact("GitHub.com/acme/compare")).total.outcomes_7d.pulls_total, 3);
+  assert.equal((await exact("github.com/acme/compar")).total.outcomes_7d.pulls_total, 0);
+  assert.equal((await call(tokens.admin, "GET", "/prs/outcomes/summary?single=yes")).status, 400);
+  assert.equal((await call(tokens.admin, "GET", "/prs/outcomes/summary?until=soon")).status, 400);
+});
+
 test("pull requests that can never be read are not among those to reach", async () => {
   const repo = "github.com/acme/unread";
   await readingSince(20);

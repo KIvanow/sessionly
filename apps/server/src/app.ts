@@ -52,7 +52,7 @@ import {
 } from "./pulls.ts";
 import { afterMergeOf, checkAfterMerge, pullsDue, storeAfterMerge } from "./after-merge.ts";
 import { checkCiReport, ciDue, ciOf, ciPending, storeCi } from "./ci.ts";
-import { checkOutcomes, outcomesDue, outcomesOf, storeOutcomes, summarizeOutcomes } from "./outcomes.ts";
+import { checkOutcomes, laterOfPulls, outcomesDue, outcomesOf, storeOutcomes, summarizeOutcomes } from "./outcomes.ts";
 import { uploadProblems, type Upload } from "./validate.ts";
 
 /** A record lists every tool call, so a long session is several megabytes. */
@@ -804,7 +804,8 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (state && !["open", "merged", "closed"].includes(state)) {
       throw new BadRequest("state must be open, merged or closed");
     }
-    return { repo: query.repo || undefined, state, since: time(query.since, "since") };
+    // `repo_is`: exactly a repository (its own name, the one its branch is in, or another it goes by), not a substring.
+    return { repo: query.repo || undefined, sessions_repo: query.repo_is || undefined, state, since: time(query.since, "since") };
   };
   // Answered with the heads of it whose CI is still pending: the same run reads them.
   api.put("/prs", async (c) => {
@@ -857,9 +858,20 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const query = c.req.query();
     const by = (query.by || "tool") as PullOutcomesBy;
     if (!["tool", "model", "user", "repo", "day"].includes(by)) throw new BadRequest("by must be tool, model, user, repo or day");
-    const filters = pullFilters({ repo: query.repo ?? "", state: "", since: query.since ?? "" });
+    const filters = pullFilters({ repo: query.repo ?? "", repo_is: query.repo_is ?? "", state: "", since: query.since ?? "" });
+    for (const flag of ["single", "cohort"]) {
+      if (query[flag] && !["true", "false"].includes(query[flag]!)) throw new BadRequest(`${flag} must be true or false`);
+    }
     return c.json(
-      await summarizeOutcomes(c.get("db"), by, { ...filters, tool: query.tool || undefined, model: query.model || undefined, user: query.user || undefined }),
+      await summarizeOutcomes(c.get("db"), by, {
+        ...filters,
+        until: time(query.until, "until"),
+        single: query.single === "true",
+        cohort: query.cohort === "true",
+        tool: query.tool || undefined,
+        model: query.model || undefined,
+        user: query.user || undefined,
+      }),
     );
   });
   api.get("/prs/summary", async (c) => {
@@ -911,7 +923,13 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
       limit: wholeNumber(query.limit, 50, 500, "limit"),
       offset: wholeNumber(query.offset, 0, Number.MAX_SAFE_INTEGER, "offset"),
     };
-    return c.json(await listPulls(c.get("db"), pullFilters(query), page));
+    const list = await listPulls(c.get("db"), pullFilters(query), page);
+    // What later commits and CI did to the merged ones, as each one's own page has it.
+    const later = await laterOfPulls(c.get("db"), list.pulls.filter((p) => p.state === "merged").map((p) => ({ repo: p.repo, number: p.number })));
+    return c.json({
+      ...list,
+      pulls: list.pulls.map((p) => (p.state === "merged" ? { ...p, later: later.get(`${p.repo}\n${p.number}`)?.later ?? null, merge_ci_state: later.get(`${p.repo}\n${p.number}`)?.merge_ci ?? null } : p)),
+    });
   });
 
   // Token management, for admins.

@@ -14,11 +14,16 @@ import type { OrgDb } from "./db.ts";
 /** How many rows one transaction reads. Full session payloads are the large ones. */
 const PAGE = 50;
 
-/** The server's own version, from its package, for the first line of an export. */
-function serverVersion(): string {
-  const file = join(dirname(fileURLToPath(import.meta.url)), "../package.json");
-  const pkg = JSON.parse(readFileSync(file, "utf8")) as { version?: string };
-  return pkg.version ?? "";
+let version: string | undefined;
+
+/** The server's own version, from its package: for the first line of an export, and on figures that may be published. */
+export function serverVersion(): string {
+  if (version === undefined) {
+    const file = join(dirname(fileURLToPath(import.meta.url)), "../package.json");
+    const pkg = JSON.parse(readFileSync(file, "utf8")) as { version?: string };
+    version = pkg.version ?? "";
+  }
+  return version;
 }
 
 function dated(row: Record<string, unknown>): Record<string, unknown> {
