@@ -455,12 +455,18 @@ words that make a fix (`fix_words`), the labels of a bug (`bug_labels`), and the
 out (`ci_ignore`) or alone counts (`ci_only`): `PUT /api/v1/outcomes/policy` (see
 [Editions and license](editions.md)). The Action asks for it once a run, when it reads later
 commits or CI (`GET /api/v1/prs/policy`, which a ci token may), and uses each field the policy
-sets in place of this workflow's input, saying which in a notice; a field it leaves null is the
-input's. A check name in the policy is one name even with a comma in it, as a matrix's has. A
-server without the feature, or from before it, sets none, and the inputs are used. Whether to
-send the names of failed checks (`ci-check-names`) stays each repository's. A change applies to
-the commits read after it: what was counted stays. `sessionly`'s own later commits, read on each
-engineer's machine, go by that machine's words, not the policy.
+sets in place of this workflow's input; a field it leaves null is the input's. The two of CI go
+together: a policy that sets `ci_ignore` or `ci_only` sets both, so no repository leaves out a
+check the organisation alone counts. A notice names each input this workflow set that the policy
+stands in for (one left to its default is not named). A check name in the policy is one name even
+with a comma in it, as a matrix's has. A server without the feature, or from before it, sets
+none, and the inputs are used; so does an Action from before 0.5.0, which does not ask. When the
+policy cannot be read (the server in trouble), nothing it decides is read that run, rather than
+read by other rules and kept so: the run says so, fails only with `fail-on-error`, and the next
+run reads it. Whether to send the names of failed checks (`ci-check-names`) stays each
+repository's. A change applies to the commits read after it: what was counted stays.
+`sessionly`'s own later commits, read on each engineer's machine, go by that machine's words,
+not the policy.
 
 ## Inputs
 
@@ -483,8 +489,8 @@ engineer's machine, go by that machine's words, not the policy.
 | `bug-labels` | | Words that make a linked issue's label a bug label, separated by commas, in place of the default list. The organisation's [policy](#the-organisations-policy) replaces it where it sets them. |
 | `ci` | `true` | Read what CI made of the pull request's commits, when it is reported, on `workflow_run`, and on the scheduled run. Needs `checks: read` and `statuses: read`, and `actions: read` to tell Sessionly's own runs apart and to read merge commits. See [CI](#ci). |
 | `sessionly-workflows` | | The other workflow files that hold Sessionly's jobs (`sessionly-nightly.yml`, or `.github/workflows/sessionly-nightly.yml`), separated by commas or new lines: their runs are left out of the CI it reads, with this run's own file's; `none` for no file at all. See [CI](#ci). |
-| `ci-ignore` | | Checks and statuses to leave out, by name, separated by commas or new lines; `*` stands for any text. Sessionly's own workflow runs are left out by file (`sessionly-workflows`), not here. The organisation's [policy](#the-organisations-policy) replaces it where it sets them. |
-| `ci-only` | | Count only the checks and statuses named here (as `ci-ignore` names them). The organisation's [policy](#the-organisations-policy) replaces it where it sets them. |
+| `ci-ignore` | | Checks and statuses to leave out, by name, separated by commas or new lines; `*` stands for any text. Sessionly's own workflow runs are left out by file (`sessionly-workflows`), not here. The organisation's [policy](#the-organisations-policy) replaces it where it sets either `ci_ignore` or `ci_only`. |
+| `ci-only` | | Count only the checks and statuses named here (as `ci-ignore` names them). The organisation's [policy](#the-organisations-policy) replaces it where it sets either `ci_ignore` or `ci_only`. |
 | `ci-check-names` | `false` | Also send the names of the checks that failed on a red commit (at most 20, each cut to 100 characters). |
 | `check-run-id` | the job's own | The id of this job's check run, left out of the CI it reads. The workflow run fills it in; leave it. |
 | `fail-on-error` | `false` | Fail the job if the report cannot be made or sent. |

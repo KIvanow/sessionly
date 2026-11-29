@@ -60,6 +60,9 @@ test("license fields are checked", () => {
   assert.equal(verify(license()), "ok");
   // A feature this server does not know of: the license is good, and it allows nothing of it.
   assert.equal(verify({ ...license(), features: ["mind_reading"] }), "ok");
+  // A later one's name with a digit too, though not one starting with it.
+  assert.equal(verify({ ...license(), features: ["sso_v2", "s3_export"] }), "ok");
+  assert.equal(verify({ ...license(), features: ["2fa"] }), "invalid");
   assert.equal(verify({ ...license(), features: ["Mind_Reading"] }), "invalid");
   assert.equal(verify({ ...license(), features: ["a".repeat(65)] }), "invalid");
   assert.equal(verify({ ...license(), features: Array.from({ length: 65 }, (_, i) => `f_${"a".repeat(i % 5)}`) }), "invalid");

@@ -63,6 +63,8 @@ export function checkOutcomePolicy(body: unknown): Lists {
     // A control character, or half of a character cut in two (which the database refuses), is no name.
     if (!p || p.length > PATTERN_CHARACTERS || /[\p{Cc}\p{Cs}]/u.test(p)) bad(`each of ${field} is a check name of at most ${PATTERN_CHARACTERS} characters`);
     if ((p.match(/\*/g)?.length ?? 0) > MOST_STARS) bad(`each of ${field} may have at most ${MOST_STARS} wildcards`);
+    // Any name at all: CI left out, or counted as it is, in every repository, as an empty list would.
+    if (/^\*+$/.test(p)) bad(`each of ${field} names some checks: "*" alone names every one`);
     return p;
   };
   return {
@@ -73,7 +75,8 @@ export function checkOutcomePolicy(body: unknown): Lists {
   };
 }
 
-const iso = (value: unknown) => (value instanceof Date ? value : new Date(String(value))).toISOString();
+/** A time the database gave, as the API says one. */
+export const iso = (value: unknown) => (value instanceof Date ? value : new Date(String(value))).toISOString();
 const lists = (value: unknown): string[] | null => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : null);
 
 /** The organisation's policy, as stored, or null with none. */
@@ -107,7 +110,11 @@ export function outcomePolicyHook(ent: Entitlements): (db: OrgDb) => Promise<Rep
   };
 }
 
-/** `GET /outcomes/policy` for anyone signed in, `PUT` for admins while the license is active or in its grace. */
+/**
+ * `GET /outcomes/policy` for anyone signed in, `PUT` for admins while the license is active or in
+ * its grace. `DELETE` too after that: the Action goes by a policy while the license has the
+ * feature, an expired one included, so an admin can always leave every field to the repositories.
+ */
 export function outcomePolicyApi(ent: Entitlements, now: () => Date = () => new Date()): Extension {
   return (api: Api) => {
     api.get("/outcomes/policy", async (c) => {
@@ -139,6 +146,13 @@ export function outcomePolicyApi(ent: Entitlements, now: () => Date = () => new 
         [db.orgId, ...FIELDS.map((f) => (policy[f] ? JSON.stringify(policy[f]) : null)), by, at],
       );
       return c.json({ ...policy, updated_by: by, updated_at: at });
+    });
+    api.delete("/outcomes/policy", async (c) => {
+      if (c.get("principal").role !== "admin") throw new ApiError(403, "admins_only", "Only an admin can do this.");
+      const db = c.get("db");
+      await ent.require(db, "outcome_policy", "read");
+      await db.query(`DELETE FROM ee_outcome_policy WHERE org_id = $1`, [db.orgId]);
+      return c.json({ fix_words: null, bug_labels: null, ci_ignore: null, ci_only: null, updated_by: null, updated_at: null });
     });
   };
 }
