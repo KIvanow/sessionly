@@ -55,7 +55,7 @@ shows a warning that the token is missing.
 On a server with the ee feature `outcome_policy`, an admin sets for every repository at once the
 words that make a fix (`fix_words`), the labels of a bug (`bug_labels`), and the checks CI leaves
 out (`ci_ignore`) or alone counts (`ci_only`): `PUT /api/v1/outcomes/policy` (see
-[Editions and license](editions.md)). The Action asks for it once a run, when it reads later
+[Editions and license](../docs-site/editions.md)). The Action asks for it once a run, when it reads later
 commits or CI (`GET /api/v1/prs/policy`, which a ci token may), and uses each field the policy
 sets in place of this workflow's input, saying which in a notice; a field it leaves null is the
 input's. A check name in the policy is one name even with a comma in it, as a matrix's has. A
@@ -348,7 +348,8 @@ labels are read in the runner and never sent.
 For CI: for each commit read, its SHA, a state, and how many checks and statuses failed, how
 many there were, and how many were cancelled; the names of the checks that failed only with
 `ci-check-names: true`, at most 20 of 100 characters. What ran, what it said, and the names
-otherwise stay on GitHub.
+otherwise stay on GitHub, but for those an admin sets in the organisation's
+[policy](#the-organisations-policy), which the server keeps and the Action reads.
 
 The report also says it came from this Action and which version (`reporter`, the version in
 `package.json`). Nothing else, and nothing to anyone else.

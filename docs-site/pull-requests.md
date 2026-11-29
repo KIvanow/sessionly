@@ -227,7 +227,8 @@ How it is read:
   commit …` as the first paragraph, names a commit it reverts: a squash message that lists a
   branch's `* Revert "wip"` does not.
 - **A fix** has a fix word in its subject (`fix`, `bug`, `crash`, `regression`, `typo` and a few
-  more; the `fix-words` input changes them), a `fix:` type, a `fix/` branch, a fix word in its
+  more; the `fix-words` input, or the organisation's [policy](#the-organisations-policy), changes
+  them), a `fix:` type, a `fix/` branch, a fix word in its
   pull request's title, or closes an issue labelled a bug (`bug-labels`). A **likely fix** is one
   where at least half of what it removed was the agents'.
 - The lines a commit removed are split over the sessions that had them, as they are matched
@@ -378,7 +379,8 @@ How CI is read:
   from a CI file is the CI-file case. Without `actions: read`, only this job's own check run and
   skipped runs are left out, workflow runs that never had jobs are not counted, and the run
   warns once. `ci-ignore` leaves out checks and statuses by name (`deploy-*`, `codecov`);
-  `ci-only` counts only the ones it names, such as those required to merge.
+  `ci-only` counts only the ones it names, such as those required to merge; the organisation's
+  [policy](#the-organisations-policy) sets either for every repository.
 - Of a **merge commit**, GitHub Actions check runs count only for the workflow runs its push
   started on the branch (`actions: read`; without it, the run warns once and the CI of merge
   commits is not known); other apps' check runs and the statuses on it always. A head is read
@@ -936,7 +938,8 @@ was merged as), its SHA, a state (`success`, `failure`, `pending` or `none`), ho
 and statuses failed, how many there were, and how many were cancelled; with a report, on
 `workflow_run`, or on the scheduled run. The names of the checks that failed only with
 `ci-check-names: true`, at most 20 of 100 characters. What ran, what it said, and the names
-otherwise are read in the runner and not sent. The server keeps, for each head, the hashes of
+otherwise are read in the runner and not sent; the check names an admin sets in the
+organisation's [policy](#the-organisations-policy) are kept on the server, which the Action reads. The server keeps, for each head, the hashes of
 the pull request's own lines that were new at it (hashes it holds already), so it can say
 with which push a session's lines arrived.
 
