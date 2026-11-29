@@ -194,7 +194,7 @@ Action is a row of its own, and the row before it keeps the version that produce
 | `GET /policy` | person | The organisation's content policy. Needs a license with that feature. |
 | `PUT /policy` | `admin` | Sets it: `{"content": "metadata"}` or `"previews"`. |
 | `GET /outcomes/policy` | person | What the organisation sets for every repository's Action: `{fix_words, bug_labels, ci_ignore, ci_only, updated_by, updated_at}`, each a list or null. Needs a license with `outcome_policy` (an expired one too). |
-| `PUT /outcomes/policy` | `admin` | Sets it, whole: each field a list or `null` (left to each repository's inputs); none empty; `updated_by` and `updated_at`, as `GET` answers them, are passed over. Words and labels at most 64, each one word of letters and digits of at most 32, kept lowercased; check names at most 50 of at most 200 characters, `*` for any text (at most 4); at most 32 KB. Needs the license active or in its grace. |
+| `PUT /outcomes/policy` | `admin` | Sets it, whole: each field a list or `null` (left to each repository's inputs); none empty; `updated_by` and `updated_at`, as `GET` answers them, are passed over. Words and labels at most 64, each one word of letters and digits of at most 32, kept lowercased; check names at most 50 of at most 200 characters, `*` for any text (at most 4); at most 256 KB. Needs the license active or in its grace. |
 
 See [Editions and license](editions.md).
 

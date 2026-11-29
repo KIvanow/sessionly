@@ -14,8 +14,6 @@ export const LICENSE_FEATURES = [
   "content_policy",
   // The organisation sets, for every repository's Action, the words and labels that make a fix and the checks CI counts.
   "outcome_policy",
-  // Webhooks when an agent-written pull request is reverted, its merge commit fails CI, or fixes change it.
-  "outcome_alerts",
 ] as const;
 export type LicenseFeature = (typeof LICENSE_FEATURES)[number];
 

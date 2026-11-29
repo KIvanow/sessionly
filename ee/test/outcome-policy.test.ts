@@ -115,6 +115,13 @@ test("an admin sets the policy, every repository's Action reads it, and a ci tok
   // At the limits of every field, a policy is not too large.
   const longest = Array.from({ length: 50 }, (_, i) => `${"c".repeat(196)}${String(i).padStart(4, "0")}`);
   assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", { ci_ignore: longest, ci_only: longest })).status, 200);
+  // Of characters outside ASCII too, each escaped as some clients send it, and laid out on lines.
+  const wide = Array.from({ length: 50 }, (_, i) => `${"界".repeat(196)}${String(i).padStart(4, "0")}`);
+  const words = Array.from({ length: 64 }, (_, i) => `${"ж".repeat(28)}${String(i).padStart(4, "0")}`);
+  const escaped = JSON.stringify({ fix_words: words, bug_labels: words, ci_ignore: wide, ci_only: wide }, null, 2).replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  assert.ok(Buffer.byteLength(escaped) > 140_000);
+  assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", escaped)).status, 200);
+  assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", `{"fix_words": ["fix"]${" ".repeat(300_000)}}`)).body.code, "bad_policy");
   // Setting it again replaces it whole: a field left out is each repository's own again.
   await call(ADMIN, "PUT", "/outcomes/policy", { bug_labels: ["defect"] });
   assert.deepEqual((await call(CI, "GET", "/prs/policy")).body.policy.fix_words, null);

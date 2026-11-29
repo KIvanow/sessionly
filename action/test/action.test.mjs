@@ -467,9 +467,13 @@ test("a run that reports several reads each one's CI as one reported alone, apar
   sentCi.length = 0;
   let asked = 0;
   const policy = { fix_words: null, bug_labels: null, ci_ignore: ["tests"], ci_only: null, updated_at: "2026-11-01T00:00:00.000Z" };
-  const set = async (method, path, body) => (method === "GET" && path === "/prs/policy" ? (asked++, { policy }) : (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length }));
-  await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server: set, ...quiet });
+  // Asked when CI is first read, after the first pull request is reported: a run that reports none asks nothing.
+  const order = [];
+  const set = async (method, path, body) => (method === "GET" && path === "/prs/policy" ? (asked++, order.push("policy"), { policy }) : (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length }));
+  const reported = async (...args) => (order.push("report"), quiet.deliver(...args));
+  await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server: set, ...quiet, deliver: reported });
   assert.equal(asked, 1);
+  assert.deepEqual(order.slice(0, 2), ["report", "policy"]);
   assert.deepEqual(sentCi.map((body) => body.heads.map((h) => h.state)), [["none"], ["none"]]);
   // told to fail on an error, the run fails for #42's CI at the end, with every pull request reported
   await assert.rejects(
