@@ -10,19 +10,38 @@ const INPUTS = [
   ["ci_ignore", "SESSIONLY_CI_IGNORE", "ci-ignore"],
   ["ci_only", "SESSIONLY_CI_ONLY", "ci-only"],
 ];
+/** The fields of the words later commits are read for, and of the checks CI counts: what a run reads of them. */
+export const WORDS = ["fix_words", "bug_labels"];
+export const CHECKS = ["ci_ignore", "ci_only"];
+
+/** One word, as the subjects are read for them: letters and digits only. */
+const WORD = /^[\p{Alphabetic}\p{N}]+$/u;
 
 const oneLine = (err) => String(err?.message ?? err).replace(/\r?\n/g, " ");
 
-/** A list of text a server sent, or null for one that is none, empty, or not all text. */
-const list = (value) => (Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "string" && v !== "") ? value : null);
+/**
+ * Of a list a server sent, what can be used: words that are one word, check
+ * names that are not blank. Null when that leaves nothing (or it is no list):
+ * the field is then the input's, as one the policy leaves null.
+ */
+const list = (value, field) => {
+  if (!Array.isArray(value)) return null;
+  const usable = value
+    .filter((v) => typeof v === "string")
+    .map((v) => v.trim())
+    .filter((v) => (WORDS.includes(field) ? WORD.test(v) : v !== ""));
+  return usable.length > 0 ? usable : null;
+};
 
 /**
  * The policy as the server answers `GET /prs/policy`, each field a list or
  * null; null for none. A server from before it answers 404 (403 to a ci
  * token, which reaches its pull request routes only): none, said nothing of.
- * Any other failure is said, and the run goes by its inputs.
+ * Any other failure is said, and the run goes by its inputs. A notice names
+ * each input of those this run reads (`reads`, fields) that the policy
+ * stands in for.
  */
-export async function policyOf(server, env, log) {
+export async function policyOf(server, env, log, reads = [...WORDS, ...CHECKS]) {
   let answer;
   try {
     answer = await server("GET", "/prs/policy");
@@ -33,10 +52,10 @@ export async function policyOf(server, env, log) {
   }
   const sent = answer?.policy;
   if (!sent || typeof sent !== "object") return null;
-  const policy = Object.fromEntries(INPUTS.map(([field]) => [field, list(sent[field])]));
+  const policy = Object.fromEntries(INPUTS.map(([field]) => [field, list(sent[field], field)]));
   if (INPUTS.every(([field]) => policy[field] === null)) return null;
   // What it stands in for, once: an input this workflow set and the organisation sets otherwise.
-  const over = INPUTS.filter(([field, name]) => policy[field] && (env[name] ?? "").trim() !== "").map(([, , input]) => input);
+  const over = INPUTS.filter(([field, name]) => reads.includes(field) && policy[field] && (env[name] ?? "").trim() !== "").map(([, , input]) => input);
   if (over.length > 0) {
     log(`::notice title=Sessionly::The organisation's policy sets ${over.join(", ")} for every repository: this workflow's ${over.length === 1 ? "input is" : "inputs are"} not used.`);
   }
@@ -44,7 +63,7 @@ export async function policyOf(server, env, log) {
 }
 
 /** `policyOf`, asked the first time it is wanted and not again: what each part of a run takes. */
-export function policyOnce(server, env, log) {
+export function policyOnce(server, env, log, reads) {
   let asked;
-  return () => (asked ??= policyOf(server, env, log));
+  return () => (asked ??= policyOf(server, env, log, reads));
 }

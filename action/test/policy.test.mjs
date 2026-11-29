@@ -53,3 +53,18 @@ test("a run asks for the policy once, whatever asks for it", async () => {
   assert.equal(one, two);
   assert.equal(asked, 1);
 });
+
+test("a policy list with nothing usable is the input's, and the notice names only inputs the run reads", async () => {
+  const env = { SESSIONLY_FIX_WORDS: "repair", SESSIONLY_CI_ONLY: "tests" };
+  const logged = [];
+  // Not one word, and a blank check name: as if the policy left them null.
+  const odd = await policyOf(async () => ({ policy: { fix_words: ["fix it", "bug-fix"], ci_only: ["   "], ci_ignore: [" lint "] } }), env, (l) => logged.push(l));
+  assert.deepEqual(odd, { fix_words: null, bug_labels: null, ci_ignore: ["lint"], ci_only: null });
+  assert.deepEqual([...wordsOf(env.SESSIONLY_FIX_WORDS, "", odd).fixWords], ["repair"]);
+  assert.equal(ciOptions(env, odd).only("tests"), true);
+  assert.deepEqual(logged, []);
+  // A run that reads only CI says nothing of the fix words it does not read.
+  const sets = async () => ({ policy: { fix_words: ["fix"], bug_labels: null, ci_ignore: null, ci_only: ["lint"] } });
+  await policyOf(sets, env, (l) => logged.push(l), ["ci_ignore", "ci_only"]);
+  assert.deepEqual(logged, ["::notice title=Sessionly::The organisation's policy sets ci-only for every repository: this workflow's input is not used."]);
+});

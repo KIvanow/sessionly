@@ -313,6 +313,17 @@ test("a scheduled run reads later commits after counting, and tells the server",
   assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), new RegExp(`\\| #1 \\| \`${h.fix.slice(0, 12)}\` \\| Fix`));
   assert.ok(logged.some((line) => line.startsWith("Read later commits for 1 merged pull requests")));
 
+  // The fix by its subject's words; with the organisation's policy, by its words instead of the input's.
+  const signalsOf = (body) => body.commits.find((c) => c.sha === h.fix).signals;
+  assert.ok(signalsOf(sent[0]).includes("fix_message"));
+  sent.length = 0;
+  let asked = 0;
+  const policy = { fix_words: ["patchwork"], bug_labels: null, ci_ignore: null, ci_only: null, updated_at: "2026-11-01T00:00:00.000Z" };
+  const set = async (method, path, body) => (method === "GET" && path === "/prs/policy" ? (asked++, { policy }) : server(method, path, body));
+  await run({ ...env, SESSIONLY_FIX_WORDS: "fix" }, { api: github(), server: set, git: gitIn(h.r.dir, spawnSync), log() {} });
+  assert.equal(asked, 1);
+  assert.ok(!signalsOf(sent[0]).includes("fix_message"));
+
   // switched off, nothing is read
   const quiet = await run({ ...env, SESSIONLY_OUTCOMES: "false" }, { api: github(), server, git: () => assert.fail("no git"), log() {} });
   assert.equal(quiet.outcomes, undefined);

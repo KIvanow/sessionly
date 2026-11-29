@@ -622,3 +622,54 @@ test("a workflow_run that completed sends the CI of its commit for the pull requ
   assert.deepEqual((await run(env, { api: halfBroken, server, log: quiet, wait: async () => {} })).ci, { heads: [], merges: [], stored: null });
   await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: halfBroken, server, log: quiet, wait: async () => {} }), /the CI of 1 commit could not be read: GitHub answered 500/);
 });
+
+test("the organisation's policy sets what CI counts on every path of a run, asked once and only when CI is read", async () => {
+  // A head where the tests failed and lint passed: the policy counts lint alone.
+  const runs = { runs: [check("tests", "failure", { check_suite: { id: 60 } }), check("lint", "success", { check_suite: { id: 61 } })], workflows: [workflow(60, CI), workflow(61, CI)] };
+  const policy = { fix_words: null, bug_labels: null, ci_ignore: null, ci_only: ["lint"], updated_at: "2026-11-01T00:00:00.000Z" };
+  const sentBy = (due = {}) => {
+    const sent = [];
+    let asked = 0;
+    const server = async (method, path, body) => {
+      if (method === "GET" && path === "/prs/policy") return (asked++, { policy });
+      if (path.startsWith("/prs/due")) return { due: [] };
+      if (path.startsWith("/prs/ci/due")) return { heads: [], merges: [], ...due };
+      sent.push(body);
+      return { heads: body.heads.length, merges: body.merges.length };
+    };
+    return { server, sent, asked: () => asked };
+  };
+  const logged = [];
+  const log = (line) => logged.push(line);
+
+  // A pull request reported: its head's CI by the policy, and the input it stands in for said.
+  const one = sentBy();
+  const env = environment({ GITHUB_EVENT_NAME: "pull_request", SESSIONLY_COMMENT: "false", SESSIONLY_CI_ONLY: "tests" });
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ action: "synchronize", pull_request: { number: 7 } }));
+  const deliver = async () => ({ stored: true, attribution: { first: { lines: 0, agent_lines: 0 }, now: { lines: 0, agent_lines: 0, by: [] }, by: [] }, ci_pending: [] });
+  await run(env, { api: fakePull(PULL, { [sha(1)]: runs }), deliver, server: one.server, log });
+  assert.deepEqual(one.sent[0].heads.map((h) => [h.state, h.total]), [["success", 1]]);
+  assert.equal(one.asked(), 1);
+  assert.ok(logged.includes("::notice title=Sessionly::The organisation's policy sets ci-only for every repository: this workflow's input is not used."));
+  // With CI off it is not asked for, and an input it does not read is not said to be replaced.
+  const off = sentBy();
+  logged.length = 0;
+  await run({ ...env, SESSIONLY_CI: "false", SESSIONLY_FIX_WORDS: "repair" }, { api: fakePull(PULL, {}), deliver, server: off.server, log });
+  assert.deepEqual([off.asked(), logged.filter((l) => l.includes("policy"))], [0, []]);
+
+  // On a schedule: the heads due.
+  const due = sentBy({ heads: [{ number: 7, sha: sha(1) }] });
+  await run(environment({ GITHUB_EVENT_NAME: "schedule", SESSIONLY_OUTCOMES: "false" }), { api: fakeChecks({ [sha(1)]: runs }), server: due.server, log: quiet });
+  assert.deepEqual([due.sent[0].heads.map((h) => h.state), due.asked()], [["success"], 1]);
+  // Nothing due: not asked for.
+  const idle = sentBy();
+  await run(environment({ GITHUB_EVENT_NAME: "schedule", SESSIONLY_OUTCOMES: "false" }), { api: fakeChecks({}), server: idle.server, log: quiet });
+  assert.equal(idle.asked(), 0);
+
+  // A workflow_run: the commit's CI for its pull request.
+  const flow = sentBy();
+  const wrEnv = environment({ GITHUB_EVENT_NAME: "workflow_run" });
+  writeFileSync(wrEnv.GITHUB_EVENT_PATH, JSON.stringify({ action: "completed", workflow_run: { head_sha: sha(1), pull_requests: [{ number: 7 }], name: "CI", event: "pull_request", head_repository: { full_name: "acme/web" } } }));
+  await run(wrEnv, { api: fakeChecks({ [sha(1)]: { ...runs, pulls: [] } }), server: flow.server, log: quiet });
+  assert.deepEqual([flow.sent[0].heads.map((h) => h.state), flow.asked()], [["success"], 1]);
+});

@@ -463,6 +463,14 @@ test("a run that reports several reads each one's CI as one reported alone, apar
   const out = await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server, ...quiet });
   assert.equal(out.reported.length, 3);
   assert.deepEqual(sentCi.map((body) => [body.heads.map((h) => [h.number, h.state]), body.merges.map((m) => [m.number, m.state])]), [[[[41, "success"]], [[41, "none"]]], [[[40, "success"]], []]]);
+  // With the organisation's policy leaving the tests out, asked once for all of them: nothing left to go by.
+  sentCi.length = 0;
+  let asked = 0;
+  const policy = { fix_words: null, bug_labels: null, ci_ignore: ["tests"], ci_only: null, updated_at: "2026-11-01T00:00:00.000Z" };
+  const set = async (method, path, body) => (method === "GET" && path === "/prs/policy" ? (asked++, { policy }) : (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length }));
+  await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server: set, ...quiet });
+  assert.equal(asked, 1);
+  assert.deepEqual(sentCi.map((body) => body.heads.map((h) => h.state)), [["none"], ["none"]]);
   // told to fail on an error, the run fails for #42's CI at the end, with every pull request reported
   await assert.rejects(
     run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", SESSIONLY_FAIL_ON_ERROR: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server, ...quiet }),
