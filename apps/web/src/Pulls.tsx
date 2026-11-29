@@ -105,10 +105,16 @@ export function Pulls({ token, scope, setScope, repos, readOnly = false, onSignO
       {!summary.data && !everything.data && !summary.error && <Loader label="Loading pull requests" />}
       {everything.data?.total === 0 && <Setup />}
       {total && total.pulls === 0 && everything.data && everything.data.total > 0 && (
-        <section className="card">
-          <h2>No pull requests match</h2>
-          <p className="muted">Try a longer period, or another kind of pull request.</p>
-        </section>
+        <>
+          <section className="card">
+            <h2>No pull requests match</h2>
+            <p className="muted">Try a longer period, or another kind of pull request.</p>
+          </section>
+          {/* Each age is of pull requests merged before the period, which may have some. */}
+          {state !== "open" && state !== "closed" && (
+            <Outcomes token={token} repo={params.repo} since={params.since} onSignOut={onSignOut} />
+          )}
+        </>
       )}
       {total && total.pulls > 0 && (
         <>
@@ -273,6 +279,8 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
         })
         .sort((x, y) => (by === "day" ? x.key.localeCompare(y.key) : y.at.agent_lines - x.at.agent_lines || x.key.localeCompare(y.key)))
     : [];
+  // Those that can be compared at this age: with pull requests in it, not only CI.
+  const atAge = shown.filter((g) => g.at.pulls_total > 0);
   const period = since ? `merged from ${dayLabel(since.slice(0, 10))} on` : "merged at any time";
   const download = () => {
     if (!data) return;
@@ -349,10 +357,10 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
         </p>
       )}
       {comparing && canCompare && data && rows && (
-        shown.length >= 2 ? (
-          <Compare key={by} groups={shown} ci={ci?.groups} name={name} age={AGES[age]} cohort={cohort} period={period} mixedCi={mixedCi} by={by} />
+        atAge.length >= 2 ? (
+          <Compare key={by} groups={atAge} ci={ci?.groups} name={name} age={AGES[age]} cohort={cohort} period={period} mixedCi={mixedCi} by={by} />
         ) : (
-          <p className="muted">Two groups with pull requests at this age are needed to compare; these have {shown.length === 1 ? "one" : "none"}.</p>
+          <p className="muted">Two groups with pull requests at this age are needed to compare; these have {atAge.length === 1 ? "one" : "none"}.</p>
         )
       )}
       {error && <p role="alert">{error}</p>}
@@ -474,7 +482,8 @@ function Compare({
           <td className="num">{shareText(one[0], one[1])}</td>
           <td className="num">{shareText(two[0], two[1])}</td>
           <td title={said.label}>
-            <span aria-label={said.label}>{said.text}</span>
+            <span aria-hidden="true">{said.text}</span>
+            <span className="sr-only">{said.label}</span>
           </td>
         </tr>
       );
@@ -509,7 +518,7 @@ function Compare({
           {ciRows.length > 0 && (
             <tbody>
               <tr>
-                <th scope="colgroup" colSpan={4} className="group">
+                <th scope="rowgroup" colSpan={4} className="group">
                   CI, whatever the age: of pull requests {period}, not only those above
                   {mixedCi > 0 ? ` (${count(mixedCi)} with lines of more than one ${by} left out)` : ""}
                 </th>
