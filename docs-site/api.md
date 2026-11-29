@@ -195,6 +195,13 @@ Action is a row of its own, and the row before it keeps the version that produce
 | `PUT /policy` | `admin` | Sets it: `{"content": "metadata"}` or `"previews"`. |
 | `GET /outcomes/policy` | person | What the organisation sets for every repository's Action: `{fix_words, bug_labels, ci_ignore, ci_only, updated_by, updated_at}`, each a list or null. Needs a license with `outcome_policy` (an expired one too). |
 | `PUT /outcomes/policy` | `admin` | Sets it, whole: each field a list or `null` (left to each repository's inputs); none empty; `updated_by` and `updated_at`, as `GET` answers them, are passed over. Words and labels at most 64, each one word of letters and digits of at most 32, kept lowercased; check names at most 50 of at most 200 characters, `*` for any text (at most 4); at most 32 KB. Needs the license active or in its grace. |
+| `GET /outcomes/alerts/hooks` | `admin` | The organisation's [alert](pull-requests.md#alerts) hooks: `{hooks: [{id, url, events, events_since, fix_count, likely_only, disabled_at, failing_since, created_by, created_at, updated_by, updated_at}]}`, the URL shown only as far as its host, the secret never. Needs a license with `outcome_alerts` (an expired one too). |
+| `POST /outcomes/alerts/hooks` | `admin` | Adds one: `{url, events, fix_count?, likely_only?}`, `url` an `https://` address on the internet of at most 2,048 characters, `events` of `revert`, `base_red`, `fixes`. Answers it with `secret`, which is never answered again. At most 10 (`409 too_many_hooks`). Changes like this one need the license active or in its grace. |
+| `PATCH /outcomes/alerts/hooks/<id>` | `admin` | Changes `url`, `events`, `fix_count`, `likely_only`, or `enabled` (`false` turns it off and fails what waits; `true` turns it on, told of events from then on). An event turned on is told of from then on. |
+| `DELETE /outcomes/alerts/hooks/<id>` | `admin` | Removes it and what it had waiting. |
+| `POST /outcomes/alerts/hooks/<id>/secret` | `admin` | A new secret, answered once. |
+| `POST /outcomes/alerts/hooks/<id>/test` | `admin` | Queues a `test` event, sent within a minute: `202 {delivery}`. At most 3 waiting. |
+| `GET /outcomes/alerts/deliveries?hook=` | `admin` | The last 50 deliveries: `{deliveries: [{delivery, hook, event, repo, number, sha, status, attempts, next_at, last_status, last_error, created_at, finished_at}]}`, `status` one of `pending`, `sent`, `failed`, `dropped`. |
 
 See [Editions and license](editions.md).
 

@@ -462,6 +462,53 @@ send the names of failed checks (`ci-check-names`) stays each repository's. A ch
 the commits read after it: what was counted stays. `sessionly`'s own later commits, read on each
 engineer's machine, go by that machine's words, not the policy.
 
+## Alerts
+
+On a server of your own with the ee feature `outcome_alerts`, an admin adds hooks: URLs that are
+told, as each happens, of an agent-written pull request (one with an agent session's lines kept)
+whose later commits come in.
+
+- **`revert`**: a commit that reverts its lines (counted, as on its page).
+- **`base_red`**: the checks of the commit it was merged as failed (what came before on the branch
+  is not known, so not "turned red").
+- **`fixes`**: `fix_count` fix commits (3 unless set; likely fixes only with `likely_only`) changed
+  its lines within 7 days of merging: told once a pull request, when the last of them lands.
+
+`POST /api/v1/outcomes/alerts/hooks {"url": "https://…", "events": ["revert", "base_red", "fixes"]}`
+answers the hook's secret, once; at most 10 an organisation. An event is told when its own time
+(when the commit landed; for `base_red`, when the merge was first reported) is after the event was
+turned on for the hook and within 30 days, so a hook is not told of what came before it, and a
+pull request read again tells nothing twice. A hook is looked at every minute.
+
+Each event is a `POST` of JSON: `event`, `delivery`, `org`, `repo`, `number`, `url` (the pull
+request's), `merged_at`, `agent_lines`, `tools`, and as the event has it `commit` (`sha`, `url`,
+`kind`, `signals`, `landed_at`, `agent_lines`), `ci` (`state`, `failed`, `total`) or `fixes`
+(`count`, `likely`, `days`). Ids and counts only: no title, person, path, message or check name.
+Changed by a fix is linked, not caused. Headers: `Sessionly-Event`, `Sessionly-Delivery` (the same
+at every attempt: a second delivery of an event has the one id, so check it), and
+`Sessionly-Signature: t=<seconds>,v1=<hex>`, the HMAC-SHA256 of `<t>.<body>` with the secret.
+Check it before taking the body, and the time too:
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+function signed(secret, header, body, now = Date.now() / 1000) {
+  const { t, v1 } = Object.fromEntries(header.split(",").map((p) => p.split("=")));
+  const want = createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
+  return Math.abs(now - Number(t)) < 300 && v1?.length === want.length && timingSafeEqual(Buffer.from(v1), Buffer.from(want));
+}
+```
+
+A delivery goes only to an `https://` address on the internet (a name that resolves to a private
+address is refused too; `SESSIONLY_ALERTS_ALLOW_PRIVATE` lets a server of your own send to its
+network), follows no redirect, and gives up after 10 seconds. One answered 2xx is done. One that
+fails with 408, 425, 429 (its `Retry-After` heeded), 5xx, a timeout or no connection is tried
+again after 1 minute, 5, 30, 2 hours, 6 and 12, then has failed; any other answer fails it at once.
+A hook failing for 3 days, or answered 410, is turned off (`PATCH` it with `"enabled": true` to turn
+it on: from then on). An event that is gone by the time it is sent (no agent lines kept, its CI
+green again, the revert no longer counted) is dropped. `POST …/hooks/<id>/test` queues a `test`
+event; `GET /api/v1/outcomes/alerts/deliveries` lists the last 50. Nothing is sent after the
+license has lapsed past its grace, and the hooks stay readable. A hosted service sends none.
+
 ## Inputs
 
 | Input | Default | |
