@@ -105,8 +105,8 @@
             <p class="lede">
               Sessionly records every Claude Code, Codex, Cursor, Grok and OpenCode session: what was asked,
               which tools ran, which files changed and what it cost. Then it counts how many of the
-              agent's lines are still in the file later, and still in the pull request after
-              review.
+              agent's lines are still in the file later and in the pull request after review, and
+              which later commits reverted or fixed them, and what CI said.
             </p>
             <div class="actions">
               <a class="btn primary lg" href="https://app.sessionly.dev/#/demo">Try the live demo</a>
@@ -395,6 +395,15 @@
                 For every file a session changed, Sessionly keeps hashes of the lines the agent
                 added and counts how many are still there later. Moved or re-indented code counts
                 as kept.
+              </p>
+            </div>
+            <div class="cell">
+              <h3>What came after</h3>
+              <p>
+                For 30 days, which later commits reverted the agent's lines, changed them as part
+                of a fix, or reworked them, read from the repository's history on your machine and
+                after merge on the branch. Linked to the lines they changed, not shown to be caused
+                by them.
               </p>
             </div>
             <div class="cell">
@@ -774,6 +783,21 @@ SESSIONLY_LINE_HASHES=on</pre>
                 as written and whose take several rounds.
               </li>
               <li>
+                <b>After merge:</b> its agent lines counted again on the branch 7 and 30 days
+                later, and the later commits that reverted them, changed them in a fix, or
+                reworked them, each on its page with a badge in the list.
+              </li>
+              <li>
+                <b>What CI said:</b> whether the head an agent's lines arrived with was red, and
+                whether the commit it was merged as failed its checks. Check names stay on GitHub
+                unless you send them.
+              </li>
+              <li>
+                <b>Two side by side:</b> two tools, models or repositories compared on reverts,
+                fixes and CI, each share with a 95% interval, and "too few to compare" below ten
+                pull requests. People are never compared.
+              </li>
+              <li>
                 <b>A floor, not a guess:</b> a line counts as an agent's only when a session by
                 someone who committed to the pull request added that line to that file. A cloud
                 session counts when it ran on the pull request's branch.
@@ -1096,8 +1120,9 @@ SESSIONLY_LINE_HASHES=on</pre>
               Cost is the agent's own recorded figure where there is one and an estimate from
               token counts elsewhere, as for Codex, which records none. OpenCode's figure is kept
               when it is not zero, and estimated from its tokens when it is. It is not an invoice. The rewrite rate measures whether
-              lines survived, not whether they were good or why they changed. The agent share of
-              a pull request is a floor. Names and emails come from git config, or for a cloud
+              lines survived, not whether they were good or why they changed. A later revert or fix
+              is linked to the agent's lines it changed, not shown to be caused by them. The agent
+              share of a pull request is a floor. Names and emails come from git config, or for a cloud
               session from the platform: a label, not a verified identity.
             </p>
           </div>
