@@ -262,44 +262,57 @@ A pull request counts under each group whose sessions had lines in it, and so do
 lines are split, so they add up. Below 10 pull requests a group says **too few** rather than a
 rate, and so does a CI share below 10 known. The model is the session's main one. Each age is of
 its own pull requests: at 30 days, those merged 30 days before the period chosen (to 30 days
-ago), so every one has had the time to reach it, and the table says which days they were merged.
+ago), so every one has had the time to reach it, and the table says about which days they were
+merged. CI is of the pull requests merged in the period itself, whatever the age: not the same
+ones. A group with nothing at the age and no CI is not shown.
 In the list, a merged pull request has badges: **reverted**, **2 fixes** (fix commits changed its
 agent lines by 30 days, or 7 if 30 are not read yet) and **base red** (its merge commit's checks
 failed).
 
 ### Comparing two groups
 
-**Compare two** sets two tools, models or repositories side by side, at the age chosen, of
-**single-agent pull requests only**: one with lines of more than one tool (or model, or
-repository) is left out of both, and the table says how many were. Otherwise one pull request
-would be in both groups and no comparison of them would hold. People are not compared.
+**Compare two** sets two tools, models or repositories side by side, at the age chosen. Of two
+tools, it leaves out every pull request with lines of more than one tool, and of two models,
+every one with lines of more than one model, so that no pull request is in both groups and a
+comparison of them holds; the note above the table says how many were left out at that age. A
+session deleted since still counts for that: its pull request stays of two. Of two
+repositories nothing is left out (a pull request is of one), so a pull request may have lines
+of more than one tool. People are not compared, nor days.
 
-For each share of pull requests (reverted, changed by a fix, changed by a likely fix, red on
-arrival, base red after merge) it shows each group's with its 95% interval (Wilson's), and how
-they compare, with a 95% interval too:
+For each share of pull requests (reverted, changed by a fix, changed by a likely fix) at the
+age, and apart, under a heading of its own, for red on arrival and base red after merge, which
+are of the pull requests merged in the period, it shows each group's share with its 95%
+interval (Wilson's), whatever how many, and how the two compare, with a 95% interval too:
 
 - **too few to compare** while either group has fewer than 10;
 - **neither had any**, with how many each had;
-- where one had none, the difference in percentage points;
-- otherwise the ratio of the first to the second, "Cursor: 1.8× Claude Code's (1.1–3.0)", or
-  **no clear difference** with the interval, when it takes in 1 (MOVER-R, from the two Wilson
+- where one had none, the difference in percentage points, said **no clear difference** when
+  the interval takes in 0 (Newcombe's, from the two Wilson intervals);
+- otherwise the ratio of the first to the second, "Cursor: 1.82× Claude Code's (1.03–3.28)",
+  or **no clear difference** with the interval, when it takes in 1 (MOVER-R, from the two Wilson
   intervals).
+
+Whether a difference is clear goes by the interval as shown, rounded: one shown as 1.00 or 0 is
+never called clear.
 
 Pull requests are counted, not lines or commits: one pull request's lines and commits go
 together, and an interval on them would be far too narrow. Lines changed by fixes per 1,000 are
-shown beside, and not compared. It is a description of these pull requests, not a ranking of
-the agents, and each row is a comparison of its own: of five, one may look different by chance,
+shown beside, and not compared. It is a description of these pull requests, not a ranking,
+and each row is a comparison of its own: of five, one may look different by chance,
 so choose the one that matters before looking. What else differs between the groups is not
 taken out: harder work may go to one agent more than another, repositories word their commits
 differently (which decides what is a fix), one person may write most of a group, and only lines
 of people who turned on line hashes are matched.
 
-**Download CSV** gives the table as shown, one row a group and age, in plain ASCII: the counts,
-each share with its interval, fix and rework commits counted by each group's share of the lines
-they changed (`fix_commits_split`, which add up across groups, where `fix_commits` counts a
-commit once in each group it touched), which days each age's pull requests were merged, whether
-they were single-agent only, when it was made and by which server version. The fix words are
-the Action's and are not in it. Grouped by person there is no CSV.
+**Download CSV** gives the figures behind the table, one row for each group (by its key, such
+as `claude-code`) and age, all three ages, and the total marked as such, in plain ASCII (any
+other character written as `\u` and its code): the counts, each of the five shares with its
+interval (also below 10, where the table says too few), fix and rework commits counted by each
+group's share of the lines they changed (`fix_commits_split`, which add up across groups, where
+`fix_commits` counts a commit once in each group it touched), the days each age's pull requests
+and those of CI were merged, whether pull requests of more than one group were left out and how
+many at each age, when it was made and by which server version (`unreleased` for a build that is
+no release). The fix words are the Action's and are not in it. Grouped by person there is no CSV.
 
 ## CI
 
@@ -312,7 +325,9 @@ Three figures, none of them an age:
 - **Red pushes**: of the heads a pull request was reported at (each push), those whose checks
   failed, out of those whose checks came out either way.
 - **Red on arrival**: a session's lines arrived with the first head that brought one of them.
-  The session is red on arrival when that head's checks failed. Of a line the pull request has
+  The session is red on arrival when that head's checks failed, and so is its pull request when
+  any of its sessions is; the Pull requests page counts pull requests, a pull request's page
+  sessions. Of a line the pull request has
   several copies of, a session's copies are taken for the last to arrive (the earlier ones may
   be another session's, or a person's, as copies are shared out when a commit removes them).
   Worked out as the page is read, from the sessions' lines as matched now, so matching again,
@@ -423,8 +438,9 @@ and with "n of m" in view.
 On the pull request's page, **Pushes and CI** lists each head with when it was first reported,
 what CI said of it and when that was read, and what it said of the merge; the sessions table
 says for each whether CI was red on arrival. The **Later commits** table of the Pull requests
-page has the three figures as columns ("1 of 9": the red ones of those whose checks came out
-either way), the same for every age, and says for how many pull requests CI is not known.
+page has the three figures as columns ("3 of 12": the red ones of those whose checks came out
+either way, "too few" below 10), of the pull requests merged in the period, the same for every
+age, and says for how many pull requests CI is not known.
 
 ## Inputs
 
@@ -488,7 +504,7 @@ Two things about it to know before you switch it on in a public repository:
 
 ## The Pull requests page
 
-The **Pull requests** page (admins) then shows, for the period, repository and state chosen:
+The **Pull requests** page (admins and viewers) then shows, for the period, repository and state chosen:
 
 - per pull request: lines added, how many an agent wrote and with which tool and model, how
   many of the agent's lines survived review, review rounds, and review comments by people and
