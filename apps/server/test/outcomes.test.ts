@@ -829,6 +829,10 @@ test("a ci token reaches only the pull request routes, whatever a path ends with
   assert.equal(kept!.n, 0);
   assert.equal((await call(tokens.ci, "GET", "/ping")).status, 200);
   assert.equal((await call(tokens.ci, "GET", "/prs/outcomes/due?repo=github.com/acme/x")).status, 200);
+  // What the organisation sets for every repository's Action: none on the core server, and only for those who report.
+  assert.deepEqual((await call(tokens.ci, "GET", "/prs/policy")).body, { policy: null });
+  assert.equal((await call(tokens.ann, "GET", "/prs/policy")).status, 403);
+  assert.equal((await call(tokens.ci, "GET", "/prs/policy/x")).status, 403);
 });
 
 test("a file named like an object's own property is walked like any other", async () => {

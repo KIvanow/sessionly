@@ -1658,3 +1658,17 @@ export interface PullSummary {
     per_surviving_line_estimated: boolean;
   };
 }
+
+/**
+ * What an organisation sets for every repository's Action (`GET /prs/policy`,
+ * an ee feature): the words of a fix subject, the labels of a bug, and the
+ * checks CI counts. A field left null is each repository's own (its
+ * workflow's inputs). A server without it answers `{policy: null}`.
+ */
+export interface ReportingPolicy {
+  fix_words: string[] | null;
+  bug_labels: string[] | null;
+  ci_ignore: string[] | null;
+  ci_only: string[] | null;
+  updated_at: string;
+}
