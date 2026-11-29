@@ -34,6 +34,8 @@ const MOST_TESTS = 3;
 const DAY = 24 * 3600_000;
 /** How long a delivery waits for its pull request to be read again (from the merge) before it is dropped. */
 const WAIT_FOR_READING_MS = 7 * DAY;
+/** How long the cursor waits for a pull request that could not be read. */
+const HOLD_FOR_FAILED_MS = 3600_000;
 
 const iso = (value: unknown): string | null => (value == null ? null : (value instanceof Date ? value : new Date(String(value))).toISOString());
 const time = (value: unknown): number => (value instanceof Date ? value : new Date(String(value))).getTime();
@@ -165,15 +167,18 @@ export function outcomeAlertsApi(ent: Entitlements, settings: AlertSettings = {}
     api.patch("/outcomes/alerts/hooks/:id", async (c) => {
       admin(c);
       const db = c.get("db");
-      await ent.require(db, "outcome_alerts", "write");
+      const body = await json(c);
+      // Turning one off asks only for the feature, as reading does: after a lapse it can still be stopped.
+      const offOnly = Object.keys(body).length === 1 && body.enabled === false;
+      await ent.require(db, "outcome_alerts", offOnly ? "read" : "write");
       const row = await found(db, c.req.param("id"));
       const hook = hookOf(row);
-      const body = await json(c);
       const given = settingsOf(body, true);
       if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw new ApiError(400, "bad_hook", "enabled must be true or false");
       const at = now().toISOString();
       const events = given.events ?? hook.events;
       const reenabled = body.enabled === true && hook.disabled_at !== null;
+      const next = body.url === undefined ? hook.url : url(body.url);
       // An event turned on, or a hook on again, is told of from now: not of what came meanwhile.
       const since = Object.fromEntries(events.map((e) => [e, !reenabled && hook.events.includes(e) && hook.events_since[e] ? hook.events_since[e] : at]));
       await db.query(
@@ -183,19 +188,19 @@ export function outcomeAlertsApi(ent: Entitlements, settings: AlertSettings = {}
            updated_by = $10, updated_at = $9::timestamptz
          WHERE org_id = $1 AND id = $2`,
         [
-          db.orgId, hook.id, body.url === undefined ? hook.url : url(body.url), JSON.stringify(events), JSON.stringify(since),
+          db.orgId, hook.id, next, JSON.stringify(events), JSON.stringify(since),
           given.fix_count ?? hook.fix_count, given.likely_only ?? hook.likely_only, body.enabled === undefined ? null : body.enabled, at, c.get("principal").email,
           // A new address: what failed at the old one says nothing of it.
-          body.url !== undefined && url(body.url) !== hook.url,
+          next !== hook.url,
         ],
       );
       if (body.enabled === false) await failPending(db, `AND hook_id = $2`, [hook.id], "disabled", at);
       return c.json(shown(await found(db, hook.id)));
     });
+    // Removed whatever the license: its address (a Slack hook's path is its secret) need not stay.
     api.delete("/outcomes/alerts/hooks/:id", async (c) => {
       admin(c);
       const db = c.get("db");
-      await ent.require(db, "outcome_alerts", "write");
       await found(db, c.req.param("id"));
       await db.query(`DELETE FROM ee_outcome_alert_hooks WHERE org_id = $1 AND id = $2`, [db.orgId, c.req.param("id")]);
       return c.json({ deleted: true });
@@ -322,7 +327,7 @@ export async function alertRun(org: OrgScope, ent: Entitlements, deps: AlertDeps
   // What is looked for and what is sent stand apart: a look that fails sends what is due all the same.
   if (live.length > 0 && !signal?.aborted) {
     try {
-      await look(org, live, started, now);
+      await look(org, live, started, now, signal);
     } catch (err) {
       if (!signal?.aborted) console.error(`outcome alerts for ${org.id}: looking for events failed:`, err);
     }
@@ -341,7 +346,7 @@ export async function alertRun(org: OrgScope, ent: Entitlements, deps: AlertDeps
  * the time its hooks take in, as what makes it count (a session matched, its CI read) may come
  * in either order. Each is raised once a hook (`ON CONFLICT`), while the hook is on.
  */
-async function look(org: OrgScope, hooks: Hook[], started: Date, now: () => Date) {
+async function look(org: OrgScope, hooks: Hook[], started: Date, now: () => Date, signal?: AbortSignal) {
   const nowMs = started.getTime();
   const floor = nowMs - WITHIN_MS;
   const sinceOf = (hook: Hook, event: AlertEvent) => Math.max(floor, hook.events_since[event] ? time(hook.events_since[event]) : nowMs);
@@ -391,6 +396,8 @@ async function look(org: OrgScope, hooks: Hook[], started: Date, now: () => Date
     // Each pull request alone: one that cannot be read is said, and holds back neither the others
     // nor the cursor's next look, which reads it again (the cursor stays where it was).
     for (const pull of changed) {
+      // Stopping: the rest are looked at by a later run (the cursor stays).
+      if (signal?.aborted) return;
       try {
         await org.inOrg(async (db) => {
           const outcomes = await outcomesOf(db, pull.repo, Number(pull.number), nowMs);
@@ -437,7 +444,10 @@ async function look(org: OrgScope, hooks: Hook[], started: Date, now: () => Date
       }
     });
   }
-  if (failed > 0) return;
+  // A pull request that could not be read is read again from where the cursor was, for an hour:
+  // what fails for longer (one that never reads) is left, so it does not hold every look back.
+  if (failed > 0 && last != null && time(dbNow) - last < HOLD_FOR_FAILED_MS) return;
+  if (signal?.aborted) return;
   await org.inOrg((db) =>
     db.query(
       `INSERT INTO ee_outcome_alert_scans (org_id, scanned_at) VALUES ($1, $2::timestamptz) ON CONFLICT (org_id) DO UPDATE SET scanned_at = EXCLUDED.scanned_at`,
@@ -549,18 +559,37 @@ async function send(org: OrgScope, deps: AlertDeps, signal?: AbortSignal) {
           ),
         );
       // The hook as it is now, not as claimed: turned off, removed or given a new secret since, by this batch or an admin.
-      const { hook, made } = await org.inOrg(async (db) => {
-        const [hook] = await db.query<{ url: string; secret: string }>(
-          `SELECT h.url, h.secret FROM ee_outcome_alerts a JOIN ee_outcome_alert_hooks h ON h.org_id = a.org_id AND h.id = a.hook_id
-           WHERE a.org_id = $1 AND a.hook_id = $2 AND a.kind = $3 AND a.repo = $4 AND a.number = $5 AND a.sha = $6 AND NOT ${STALE}
-             AND a.claimed_by = $7 AND a.claimed_until > $8::timestamptz`,
-          // By the clock the lease was given by.
-          [db.orgId, ...key, lease, now().toISOString()],
-        );
-        return { hook, made: hook ? await payloadOf(db, { ...due, number: Number(due.number) }, now().getTime()) : null };
-      });
+      // A delivery whose payload cannot be made (its pull request unreadable) is tried again on the
+      // schedule, then fails: it never holds back the rest.
+      let current: { hook: { url: string; secret: string; live: boolean; ours: boolean } | undefined; made: Awaited<ReturnType<typeof payloadOf>> | null };
+      try {
+        current = await org.inOrg(async (db) => {
+          const [hook] = await db.query<{ url: string; secret: string; live: boolean; ours: boolean }>(
+            `SELECT h.url, h.secret, NOT ${STALE} AS live, (a.claimed_by = $7 AND a.claimed_until > $8::timestamptz) AS ours
+             FROM ee_outcome_alerts a JOIN ee_outcome_alert_hooks h ON h.org_id = a.org_id AND h.id = a.hook_id
+             WHERE a.org_id = $1 AND a.hook_id = $2 AND a.kind = $3 AND a.repo = $4 AND a.number = $5 AND a.sha = $6`,
+            // By the clock the lease was given by.
+            [db.orgId, ...key, lease, now().toISOString()],
+          );
+          return { hook, made: hook?.live && hook.ours ? await payloadOf(db, { ...due, number: Number(due.number) }, now().getTime()) : null };
+        });
+      } catch (err) {
+        if (signal?.aborted) return;
+        console.error(`outcome alerts for ${org.id}: a ${due.kind} of ${due.repo}#${due.number} could not be made:`, err);
+        const attempts = Number(due.attempts) + 1;
+        const next = retryAt(attempts, now().getTime(), null);
+        const why = `could not be made: ${String((err as Error)?.message ?? err).slice(0, 200)}`;
+        await (next !== null
+          ? record(`attempts = $8, last_error = $9, next_at = $10::timestamptz`, [attempts, why, new Date(next).toISOString()])
+          : record(`status = 'failed', attempts = $8, last_error = $9, finished_at = $10::timestamptz`, [attempts, why, now().toISOString()])
+        ).catch((e) => console.error(`outcome alerts for ${org.id}: recording failed:`, e));
+        continue;
+      }
+      const { hook, made } = current;
       const doneAt = now().toISOString();
-      if (!hook || !made) {
+      // Removed (its deliveries with it), or no longer this run's: its lease ran out, and another run has it or will.
+      if (!hook || !hook.ours) continue;
+      if (!hook.live || !made) {
         await record(`status = 'failed', last_error = 'disabled', finished_at = $8::timestamptz`, [doneAt]);
         continue;
       }

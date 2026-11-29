@@ -8,7 +8,7 @@ import { eeApi } from "../src/api.ts";
 import { Entitlements } from "../src/entitlements.ts";
 import { signLicense } from "../src/license/license.ts";
 import { migrateEe } from "../src/migrate.ts";
-import { alertRun, outcomeAlertsApi } from "../src/outcomes/alerts.ts";
+import { alertRun, deliveryId, outcomeAlertsApi } from "../src/outcomes/alerts.ts";
 import { addressAllowed, deliver, hookUrl, maskedUrl, signature } from "../src/outcomes/net.ts";
 import { issuer, license } from "./harness.ts";
 
@@ -473,6 +473,29 @@ test("a pull request that cannot be read holds back neither what is due nor its 
   assert.ok(errors.some((e) => String(e).includes(`${repo}#1 could not be read`)));
   const [after] = await db.query<{ scanned_at: unknown }>(`SELECT scanned_at FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
   assert.equal(String(after?.scanned_at), String(before?.scanned_at));
+  // A delivery of it, which cannot be made: tried again later, and the one queued after it sent.
+  await db.query(
+    `INSERT INTO ee_outcome_alerts (org_id, hook_id, kind, repo, number, sha, next_at, created_at) VALUES ('default', $1, 'revert', $2, 1, $3, $4::timestamptz, $5::timestamptz)`,
+    [id, repo, sha(80), new Date(clock.now.getTime() - 120_000).toISOString(), clock.now.toISOString()],
+  );
+  await queued(id, 1);
+  const past = answering(() => 204);
+  console.error = () => {};
+  try {
+    await alertRun(org, ent, { now: () => clock.now, send: past.send });
+    // Held back for an hour at most: then the cursor moves on, past the one that never reads.
+    await db.query(`UPDATE ee_outcome_alert_scans SET scanned_at = now() - interval '61 minutes' WHERE org_id = 'default'`);
+    await alertRun(org, ent, { now: () => clock.now, send: answering(() => 204).send });
+  } finally {
+    console.error = quiet;
+  }
+  assert.equal(past.sent.filter((s) => s.body.event === "test" && s.url === "https://isolated.example.com/").length, 1);
+  const [unmade] = await db.query<{ status: string; attempts: number; last_error: string }>(`SELECT status, attempts, last_error FROM ee_outcome_alerts WHERE hook_id = $1 AND kind = 'revert'`, [id]);
+  assert.deepEqual([unmade?.status, Number(unmade?.attempts)], ["pending", 1]);
+  assert.match(unmade!.last_error, /^could not be made: /);
+  const [moved_on] = await db.query<{ late: boolean }>(`SELECT scanned_at > now() - interval '1 minute' AS late FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+  assert.equal(moved_on?.late, true);
+  await db.query(`DELETE FROM ee_outcome_alerts WHERE hook_id = $1 AND kind = 'revert'`, [id]);
   await db.query(`DELETE FROM pull_outcome_commits WHERE org_id = 'default' AND repo = $1`, [repo]);
 
   // The server stopping while it sends: no attempt counted, no failure, sent again later.
@@ -485,6 +508,38 @@ test("a pull request that cannot be read holds back neither what is due nor its 
   const [hook] = await db.query<{ failing_since: unknown }>(`SELECT failing_since FROM ee_outcome_alert_hooks WHERE id = $1`, [id]);
   assert.equal(hook?.failing_since, null);
 
+  // A lease that ran out while the batch was sending, and another server's copy took the row over:
+  // left to it, not sent twice nor failed.
+  await db.query(`DELETE FROM ee_outcome_alerts WHERE hook_id = $1`, [id]);
+  await queued(id, 2);
+  const start = clock.now;
+  const slowly = {
+    sent: 0,
+    send: async (_url: string, body: string) => {
+      slowly.sent += 1;
+      clock.now = new Date(clock.now.getTime() + 3 * 60_000);
+      // The other of the batch, not the one being sent.
+      const sending = JSON.parse(body).delivery;
+      for (const row of await db.query<{ sha: string }>(`SELECT sha FROM ee_outcome_alerts WHERE hook_id = $1 AND status = 'pending'`, [id])) {
+        if (deliveryId("default", id, "test", "", 0, row.sha) === sending) continue;
+        await db.query(`UPDATE ee_outcome_alerts SET claimed_by = 'another', claimed_until = $3::timestamptz WHERE hook_id = $1 AND sha = $2`, [
+          id, row.sha, new Date(clock.now.getTime() + 60_000).toISOString(),
+        ]);
+      }
+      return { status: 204, retryAfter: null };
+    },
+  };
+  await alertRun(org, ent, { now: () => clock.now, send: slowly.send });
+  assert.equal(slowly.sent, 1);
+  assert.deepEqual((await rows(id)).map((r) => r.status).sort(), ["pending", "sent"]);
+  // Ran out with nobody taking it over: claimed again by this run, and sent, not failed as if the hook were off.
+  await db.query(`DELETE FROM ee_outcome_alerts WHERE hook_id = $1`, [id]);
+  await queued(id, 2);
+  let lapsed = 0;
+  const lapsing = async () => ((lapsed += 1), (clock.now = new Date(clock.now.getTime() + 3 * 60_000)), { status: 204, retryAfter: null });
+  await alertRun(org, ent, { now: () => clock.now, send: lapsing });
+  assert.deepEqual([lapsed, (await rows(id)).map((r) => r.status)], [2, ["sent", "sent"]]);
+  clock.now = start;
   // A new address: the old one's failures do not count against it.
   await db.query(`UPDATE ee_outcome_alert_hooks SET failing_since = now() - interval '2 days', last_failed_at = now() WHERE id = $1`, [id]);
   const moved = await call(ADMIN, "PATCH", `/outcomes/alerts/hooks/${id}`, { url: "https://isolated2.example.com/" });
@@ -519,6 +574,10 @@ test("once the license lapses past its grace, nothing is sent and what waits fai
   assert.equal(out.sent.length, 0);
   const [row] = await db.query<{ status: string; last_error: string }>(`SELECT status, last_error FROM ee_outcome_alerts WHERE repo = 'github.com/acme/retry'`);
   assert.deepEqual([row!.status, row!.last_error], ["failed", "license"]);
-  // The hooks stay readable.
+  // The hooks stay readable, can be turned off and removed, and are otherwise not changed.
   assert.equal((await call(ADMIN, "GET", "/outcomes/alerts/hooks")).status, 200);
+  const id = (await call(ADMIN, "GET", "/outcomes/alerts/hooks")).body.hooks[0].id;
+  assert.equal((await call(ADMIN, "PATCH", `/outcomes/alerts/hooks/${id}`, { fix_count: 2 })).body.code, "license_expired");
+  assert.equal((await call(ADMIN, "PATCH", `/outcomes/alerts/hooks/${id}`, { enabled: false })).status, 200);
+  assert.equal((await call(ADMIN, "DELETE", `/outcomes/alerts/hooks/${id}`)).status, 200);
 });

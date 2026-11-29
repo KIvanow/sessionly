@@ -1054,6 +1054,8 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE pull_requests ADD COLUMN merge_ci jsonb, ADD COLUMN merge_known_at timestamptz`,
   // Later commits by when they were stored, as what came since is looked for (an edition's alerts).
   `CREATE INDEX pull_outcome_commits_stored ON pull_outcome_commits (org_id, stored_at)`,
+  // And pull requests by when they were matched again, for the same.
+  `CREATE INDEX pull_requests_matched ON pull_requests (org_id, matched_at)`,
 ];
 
 /**
