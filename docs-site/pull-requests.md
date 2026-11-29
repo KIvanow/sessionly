@@ -276,8 +276,8 @@ tools, it leaves out every pull request with lines of more than one tool, and of
 every one with lines of more than one model, so that no pull request is in both groups and a
 comparison of them holds; the note above the table says how many were left out at that age. By
 tool, a session deleted since still counts for that, so its pull request stays of two; by model,
-its model is no longer known, so its pull request is taken for one of more than one model and
-left out too. Of two
+its model went with it, so it is not counted: the pull request is of the models of the sessions
+still kept. Of two
 repositories nothing is left out (a pull request is of one), so a pull request may have lines
 of more than one tool. People are not compared, nor days.
 

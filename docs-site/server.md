@@ -58,7 +58,11 @@ settings (`SESSIONLY_DB_POOL`, `SESSIONLY_RATE_PER_MINUTE` and so on) have to be
 file's `environment:` list to reach the server.
 
 Each release also has an image, `ghcr.io/kivanow/sessionly-server:v<version>`. It is the
-[ee server](editions.md), which without a license behaves exactly like the core one.
+[ee server](editions.md), which without a license behaves exactly like the core one. It says
+which release it is (`server_version` on figures and the export's first line). A build of a
+checkout says `unreleased`, unless it is given the tag it was built from:
+`SESSIONLY_BUILD_VERSION=v0.9.0 docker compose up -d --build` (the hosted setup's
+`update.sh --build` does it itself, from the checkout's tag).
 
 ## Nobody signs in
 

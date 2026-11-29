@@ -92,6 +92,9 @@ done
 patience="${SESSIONLY_UPDATE_WAIT:-180}"
 
 if [ "${1:-}" = --build ]; then
+  # A checkout at a release's tag says it is that release; any other says it is unreleased.
+  SESSIONLY_BUILD_VERSION="$(git describe --tags --exact-match --match 'v*' 2>/dev/null || true)"
+  export SESSIONLY_BUILD_VERSION
   compose build server
 else
   compose pull server
