@@ -63,10 +63,12 @@ name a check the organisation alone counts (`sessionly-workflows`, the workflow 
 Sessionly's own that are left out, stays each repository's). A notice names each input this workflow set that the policy
 stands in for (one left to its default is not named). A check name in the policy is one name even
 with a comma in it, as a matrix's has. A server without the feature, or from before it, sets
-none, and the inputs are used; so does an Action from before 0.5.0, which does not ask. When the
-policy cannot be read (the server in trouble), nothing it decides is read that run, rather than
-read by other rules and kept so: it is asked three times, then the run says so (the job fails
-only with `fail-on-error`), and the next run reads it. Whether to send the names of failed checks (`ci-check-names`) stays each
+none, and the inputs are used; so does an Action released before 0.5.0, which does not ask, and
+one whose request for it is refused (another 4xx, as from a proxy that does not let the address
+through), which says so. When the policy cannot be read (the server in trouble: 5xx, 429, no
+answer), nothing it decides is read that run, rather than read by other rules and kept so: it is
+asked three times, waiting at most 30 seconds, then the run says so (the job fails only with
+`fail-on-error`), and the next run reads it. Whether to send the names of failed checks (`ci-check-names`) stays each
 repository's. Every repository's ci token can read the policy: keep out of it check names secret
 to one. A change applies to the commits read after it: what was counted stays.
 `sessionly`'s own later commits, read on each engineer's machine, go by that machine's words,

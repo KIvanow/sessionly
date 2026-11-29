@@ -34,15 +34,23 @@ const list = (value, field) => {
   return usable.length > 0 ? usable : null;
 };
 
+/** The longest the policy read waits before asking again: it stands before every run's CI. */
+const POLICY_WAIT_AT_MOST = 30_000;
+
+/** Whether an error is the network's (no answer at all), as `fetch` throws one, not a mistake of this code's. */
+const unanswered = (err) => err?.status == null && (err?.cause != null || /fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket/i.test(String(err?.message ?? "")));
+
 /**
  * The policy as the server answers `GET /prs/policy`, each field a list or
  * null; null for none. A server from before it answers 404 (403 to a ci
- * token): none. One in trouble (5xx, 429, no answer) is asked again, up to
- * three times; then the failure is thrown: what the policy decides is not
- * read this run rather than read by other rules and kept so, and the next
- * run reads it.
+ * token): none, said nothing of. One that refuses it otherwise (another 4xx,
+ * as a proxy that lets only the addresses it knows through): none too, and
+ * said, so the inputs are used and nothing else stops. One in trouble (5xx,
+ * 429, no answer) is asked again, up to three times, waiting at most 30 s;
+ * then the failure is thrown: what the policy decides is not read this run
+ * rather than read by other rules and kept so, and the next run reads it.
  */
-export async function policyOf(server, wait = (ms) => new Promise((done) => setTimeout(done, ms))) {
+export async function policyOf(server, wait = (ms) => new Promise((done) => setTimeout(done, ms)), log = () => {}) {
   let answer;
   for (let tries = 1; ; tries += 1) {
     try {
@@ -50,9 +58,14 @@ export async function policyOf(server, wait = (ms) => new Promise((done) => setT
       break;
     } catch (err) {
       if (fromBefore(err)) return null;
-      const trouble = err?.status === 429 || err?.status == null || err.status >= 500;
+      const status = err?.status;
+      if (status >= 400 && status < 500 && status !== 429) {
+        log(`::warning title=Sessionly::The organisation's policy was refused (${oneLine(err)}): this run goes by its own inputs.`);
+        return null;
+      }
+      const trouble = status === 429 || status >= 500 || unanswered(err);
       if (trouble && tries < TRIES) {
-        await wait(err?.status === 429 ? waitOf(err.retryAfter) : TROUBLE_WAIT_MS);
+        await wait(Math.min(status === 429 ? waitOf(err.retryAfter) : TROUBLE_WAIT_MS, POLICY_WAIT_AT_MOST));
         continue;
       }
       throw Object.assign(new Error(`the organisation's policy could not be read (${oneLine(err)}), so nothing it decides was read; the next run reads it`), { status: err?.status, policyUnread: true });
@@ -81,7 +94,7 @@ export function policyOnce(server, env, log, wait) {
   let asked;
   const said = new Set();
   return async (reads = "checks") => {
-    const policy = await (asked ??= policyOf(server, wait));
+    const policy = await (asked ??= policyOf(server, wait, log));
     const over = standsFor(policy, env, READS[reads] ?? []).filter((input) => !said.has(input));
     for (const input of over) said.add(input);
     if (over.length > 0) {

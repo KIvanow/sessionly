@@ -35,9 +35,29 @@ test("a server from before the policy, or with none, leaves the run to its input
   waits.length = 0;
   assert.deepEqual((await policyOf(limited, async (ms) => waits.push(ms))).fix_words, ["fix"]);
   assert.deepEqual(waits, [7_000]);
-  // Refused for good (another 4xx): not asked again.
+  // Asked to wait long: waited at most 30 s, as it stands before every run's CI.
+  once = 0;
+  waits.length = 0;
+  const slow = async () => {
+    if (once++ === 0) throw Object.assign(new Error("the Sessionly server answered 429: slow down"), { status: 429, retryAfter: "300" });
+    return { policy: null };
+  };
+  assert.equal(await policyOf(slow, async (ms) => waits.push(ms)), null);
+  assert.deepEqual(waits, [30_000]);
+  // Refused otherwise (a proxy that lets only the addresses it knows through): no policy, said, not asked again.
+  for (const status of [401, 403, 405]) {
+    asked = 0;
+    const said = [];
+    assert.equal(await policyOf(async () => (asked++, failing(status, `the Sessionly server answered ${status}: no`)()), async () => {}, (l) => said.push(l)), null);
+    assert.equal(asked, 1);
+    assert.match(said[0], /^::warning title=Sessionly::The organisation's policy was refused \(.*\): this run goes by its own inputs\.$/);
+  }
+  // No answer at all is the network's, asked again; an error of no request's is no trouble of the server's, thrown at once.
   asked = 0;
-  await assert.rejects(policyOf(async () => (asked++, failing(401, "the Sessionly server answered 401: no")()), async () => {}));
+  await assert.rejects(policyOf(async () => (asked++, Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: new Error("ECONNRESET") }))), async () => {}));
+  assert.equal(asked, 3);
+  asked = 0;
+  await assert.rejects(policyOf(async () => (asked++, Promise.reject(new TypeError("x is not a function"))), async () => {}), /policy could not be read/);
   assert.equal(asked, 1);
 });
 
