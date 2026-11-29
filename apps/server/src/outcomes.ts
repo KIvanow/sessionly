@@ -816,7 +816,8 @@ async function readOutcomes(
   // Every session that had lines in it, whether they are kept or not (its session deleted since): which groups it is of.
   const everyone = withEveryone
     ? await db.query(
-        `SELECT s.repo, s.number, s.source, coalesce(x.primary_model, '${UNKNOWN}') AS model, coalesce(x.owner_email, '${UNKNOWN}') AS owner
+        `SELECT s.repo, s.number, s.source, coalesce(x.primary_model, '${UNKNOWN}') AS model, coalesce(x.owner_email, '${UNKNOWN}') AS owner,
+                x.session_id IS NULL AS deleted
          FROM pull_sessions s
            JOIN (SELECT repo, number FROM pull_requests ${chosen.sql}) p USING (repo, number)
            LEFT JOIN sessions x ON x.org_id = s.org_id AND x.machine_id = s.machine_id AND x.source = s.source AND x.session_id = s.session_id
@@ -824,8 +825,10 @@ async function readOutcomes(
         chosen.params,
       )
     : [];
-  const everyoneOf = new Map<string, { source: string; model: string; user: string }[]>();
-  for (const e of everyone) push(everyoneOf, `${e.repo}\n${e.number}`, { source: String(e.source), model: String(e.model), user: String(e.owner) });
+  const everyoneOf = new Map<string, { source: string; model: string; user: string; deleted: boolean }[]>();
+  for (const e of everyone) {
+    push(everyoneOf, `${e.repo}\n${e.number}`, { source: String(e.source), model: String(e.model), user: String(e.owner), deleted: e.deleted === true });
+  }
   const commits = await db.query(
     `SELECT c.repo, c.number, c.sha, c.kind, c.signals, c.landed_at, c.url, c.by_pull, c.removed, c.removed_total, c.relanded_at
      FROM pull_outcome_commits c JOIN (SELECT repo, number FROM pull_requests ${chosen.sql}) p USING (repo, number)
@@ -1053,7 +1056,9 @@ const sums = (): Sums => ({
  * out, of the groups and of the total, and counted in the total's
  * `pulls_mixed` (at each age it is in, and in `ci` when of the period);
  * which groups it has is told by every session that had lines in it, kept
- * or not, whatever a tool, model or person filter keeps (grouped by
+ * or not, whatever a tool, model or person filter keeps: by tool, a session
+ * deleted since too (its tool is kept with its lines); by model or person
+ * not, whose model and person went with it and are not known (grouped by
  * repository or day, a pull request is in one group, and none is left out).
  * With `cohort`, each age is of its own pull requests (`cohorts`), and a
  * pull request in none of them nor in the period is in no group. The model
@@ -1153,7 +1158,8 @@ export async function summarizeOutcomes(db: OrgDb, by: PullOutcomesBy, filters: 
     const ages = pull.readable ? OUTCOME_AGES.filter(([age]) => inAge(pull, age)) : [];
     const ci = inPeriod(pull);
     if (ages.length === 0 && !ci) continue;
-    if (filters.single && new Set(pull.everyone.map((e) => keyOf(pull, e))).size > 1) {
+    const of = pull.everyone.filter((e) => by === "tool" || !e.deleted);
+    if (filters.single && new Set([...of, ...pull.holders].map((e) => keyOf(pull, e))).size > 1) {
       for (const [age] of ages) total.ages[age].pulls_mixed += 1;
       if (ci) total.ci.pulls_mixed += 1;
       continue;

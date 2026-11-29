@@ -152,7 +152,13 @@ async function exported(token: string, server: ReturnType<typeof createApp> = ap
   };
 }
 
-test("an owner can export every row of the organisation, and an admin or a member cannot", async () => {
+test("an owner can export every row of the organisation, and an admin or a member cannot", async (t) => {
+  // A build that is no release, whatever this shell has.
+  const version = process.env.SESSIONLY_VERSION;
+  delete process.env.SESSIONLY_VERSION;
+  t.after(() => {
+    if (version !== undefined) process.env.SESSIONLY_VERSION = version;
+  });
   await newOrg(db, "org-out", "Out");
   await newOrg(db, "org-other", "Other");
   await db.query(

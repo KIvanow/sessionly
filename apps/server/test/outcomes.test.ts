@@ -665,8 +665,14 @@ test("a commit that changed two pull requests' lines counts once in the total, a
   assert.deepEqual(pick(summary.groups[0].outcomes_7d), [2, 1, 1, 1, 4]);
 });
 
-test("groups compare apart: a cohort old enough, single-agent pull requests, and commits by their share", async () => {
+test("groups compare apart: a cohort old enough, pull requests of one group only, and commits by their share", async (t) => {
   await readingSince();
+  // A build that is no release (as the tests are, whatever this shell has): it says so.
+  const version = process.env.SESSIONLY_VERSION;
+  delete process.env.SESSIONLY_VERSION;
+  t.after(() => {
+    if (version !== undefined) process.env.SESSIONLY_VERSION = version;
+  });
   const repo = "github.com/acme/compare";
   assert.equal((await upload(repo, "cmp-cc", "claude-code", [file("a.ts", 1, 2, 3, 4), file("c.ts", 10, 11)])).status, 200);
   assert.equal((await upload(repo, "cmp-cu", "cursor", [file("a.ts", 5, 6), file("b.ts", 7, 8, 9)])).status, 200);
@@ -770,6 +776,10 @@ test("with cohorts, a pull request of no age and not of the period is in no grou
   const after = await ask("&single=true");
   assert.equal(after.total.outcomes_7d.pulls_mixed, 1);
   assert.equal(after.groups.find((g: any) => g.key === "claude-code").outcomes_7d.pulls_total, 1);
+  // By model, a deleted session's model is not known: it makes no pull request of two models.
+  const byModel = (await call(tokens.admin, "GET", `/prs/outcomes/summary?by=model&cohort=true&single=true&since=${encodeURIComponent(ago(14))}&repo=${encodeURIComponent("acme/cohorts")}`)).body;
+  assert.equal(byModel.total.outcomes_7d.pulls_mixed, 0);
+  assert.equal(byModel.groups.find((g: any) => g.key === "claude-code-model").outcomes_7d.pulls_total, 2);
 });
 
 test("a commit kept as a fix for one pull request and rework for another counts by its share in each kind", async () => {
