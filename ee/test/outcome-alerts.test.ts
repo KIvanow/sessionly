@@ -93,13 +93,17 @@ test("an alert goes to an address on the internet only, whether the URL names it
   assert.equal(addressAllowed("169.254.169.254", true), false);
   assert.equal(addressAllowed("::ffff:169.254.169.254", true), false);
   // Nor any cloud's, nor 169.254.169.254 carried in IPv6 (NAT64, 6to4, compatible, translated), nor "this host".
-  for (const ip of ["fd00:ec2::254", "fd20:ce::254", "100.100.100.200", "64:ff9b::a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "2002:a9fe:a9fe::", "::a9fe:a9fe", "::ffff:0:a9fe:a9fe", "::"]) {
+  for (const ip of [
+    "fd00:ec2::254", "fd20:ce::254", "100.100.100.200", "64:ff9b::a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "2002:a9fe:a9fe::", "::a9fe:a9fe", "::ffff:0:a9fe:a9fe", "::",
+    // Azure's WireServer, as written and carried; and "this host" carried by any but ::1.
+    "168.63.129.16", "::ffff:a83f:8110", "64:ff9b::a83f:8110", "2002:a83f:8110::", "::2", "64:ff9b::1", "2002:0:1::",
+  ]) {
     assert.equal(addressAllowed(ip, true), false, ip);
   }
   assert.equal(addressAllowed("::1", true), true);
   assert.equal(addressAllowed("64:ff9b::a00:1", true), true);
   // URLs: the forms Node reads as an address are checked as one.
-  for (const url of ["https://2130706433/", "https://0x7f.1/", "https://0177.0.0.1/", "https://0/", "https://[::1]/hook", "http://example.com/", "https://u:p@example.com/", "https://example.com/#x", "nope", "https://localhost/", "https://intranet/", "https://ci.internal/", "https://printer.local./"]) {
+  for (const url of ["https://2130706433/", "https://0x7f.1/", "https://0177.0.0.1/", "https://0/", "https://[::1]/hook", "http://example.com/", "https://u:p@example.com/", "https://example.com/#x", "nope", "https://localhost/", "https://intranet/", "https://ci.internal/", "https://printer.local./", "https://168.63.129.16/", "https://2822734096/", "https://0xA83F8110/"]) {
     assert.ok("problem" in hookUrl(url), url);
   }
   assert.deepEqual(hookUrl("https://hooks.example.com/a?b=1"), { url: "https://hooks.example.com/a?b=1" });
@@ -443,6 +447,67 @@ test("a failed merge is told once its session is matched, whichever came first",
     ["https://hooks.example.com/sessionly/token123", "base_red"],
     ["https://late.example.com/", "base_red"],
   ]);
+  await forget(id);
+});
+
+test("a pull request that cannot be read holds back neither what is due nor its next look, and stopping counts nothing", async () => {
+  const id = await hookFor("isolated");
+  const repo = "github.com/acme/broken";
+  assert.equal((await upload(repo, "s7", "claude-code", [file("e.ts", 41, 42, 43)])).status, 200);
+  await merged(repo, 1, 1, [file("e.ts", 41, 42, 43)]);
+  await scan(repo, [1], [commit(80, new Date(clock.now.getTime() - 60_000).toISOString(), [{ path: "e.ts", removed: [41, 42, 43] }], ["revert_subject"])]);
+  // Its later commit's lines as no reading of them could make: outcomesOf fails on it.
+  await db.query(`UPDATE pull_outcome_commits SET removed = '"not lines"'::jsonb WHERE org_id = 'default' AND repo = $1`, [repo]);
+  const [before] = await db.query<{ scanned_at: unknown }>(`SELECT scanned_at FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+  await queued(id, 1);
+  const out = answering(() => 204);
+  const errors: unknown[] = [];
+  const quiet = console.error;
+  console.error = (...a: unknown[]) => void errors.push(a);
+  try {
+    await alertRun(org, ent, { now: () => clock.now, send: out.send });
+  } finally {
+    console.error = quiet;
+  }
+  assert.equal(out.sent.filter((s) => s.url === "https://isolated.example.com/").length, 1);
+  assert.ok(errors.some((e) => String(e).includes(`${repo}#1 could not be read`)));
+  const [after] = await db.query<{ scanned_at: unknown }>(`SELECT scanned_at FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+  assert.equal(String(after?.scanned_at), String(before?.scanned_at));
+  await db.query(`DELETE FROM pull_outcome_commits WHERE org_id = 'default' AND repo = $1`, [repo]);
+
+  // The server stopping while it sends: no attempt counted, no failure, sent again later.
+  await queued(id, 1);
+  const stop = new AbortController();
+  const stopping = { send: async () => (stop.abort(), { error: "timeout" as const }) };
+  await alertRun(org, ent, { now: () => clock.now, send: stopping.send }, stop.signal);
+  const [row] = (await rows(id)).filter((r) => r.status === "pending");
+  assert.deepEqual([row?.status, Number(row?.attempts)], ["pending", 0]);
+  const [hook] = await db.query<{ failing_since: unknown }>(`SELECT failing_since FROM ee_outcome_alert_hooks WHERE id = $1`, [id]);
+  assert.equal(hook?.failing_since, null);
+
+  // A new address: the old one's failures do not count against it.
+  await db.query(`UPDATE ee_outcome_alert_hooks SET failing_since = now() - interval '2 days', last_failed_at = now() WHERE id = $1`, [id]);
+  const moved = await call(ADMIN, "PATCH", `/outcomes/alerts/hooks/${id}`, { url: "https://isolated2.example.com/" });
+  assert.equal(moved.body.failing_since, null);
+  await forget(id);
+});
+
+test("a delivery waiting for its pull request to be read again is dropped after 7 days", async () => {
+  const id = await hookFor("waiting");
+  const repo = "github.com/acme/web";
+  await db.query(`UPDATE pull_requests SET outcomes_scanned_until = NULL WHERE org_id = 'default' AND repo = $1 AND number = 1`, [repo]);
+  const at = (ms: number) => new Date(clock.now.getTime() - ms).toISOString();
+  // On since before both were raised.
+  await db.query(`UPDATE ee_outcome_alert_hooks SET events_since = jsonb_build_object('revert', $2::text) WHERE id = $1`, [id, at(9 * 86_400_000)]);
+  await db.query(
+    `INSERT INTO ee_outcome_alerts (org_id, hook_id, kind, repo, number, sha, next_at, created_at) VALUES
+       ('default', $1, 'revert', $2, 1, $3, $4::timestamptz, $5::timestamptz), ('default', $1, 'revert', $2, 1, $6, $4::timestamptz, $4::timestamptz)`,
+    [id, repo, sha(990), at(60_000), at(8 * 86_400_000), sha(991)],
+  );
+  await alertRun(org, ent, { now: () => clock.now, send: answering(() => 204).send });
+  const kept = await db.query<{ sha: string; status: string; last_error: string | null }>(`SELECT sha, status, last_error FROM ee_outcome_alerts WHERE hook_id = $1 ORDER BY sha`, [id]);
+  assert.deepEqual(kept.map((r) => [r.sha, r.status, r.last_error]), [[sha(990), "dropped", "its pull request was not read again"], [sha(991), "pending", null]]);
+  await db.query(`UPDATE pull_requests SET outcomes_scanned_until = now() WHERE org_id = 'default' AND repo = $1 AND number = 1`, [repo]);
   await forget(id);
 });
 

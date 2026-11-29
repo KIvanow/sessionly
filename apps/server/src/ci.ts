@@ -27,7 +27,6 @@ const json = <T>(value: unknown): T => (typeof value === "string" ? JSON.parse(v
 const iso = (value: unknown): string | null => (value == null ? null : new Date(value as string).toISOString());
 const time = (value: unknown): number => new Date(value as string).getTime();
 
-/** The sessions whose lines in a pull request are kept: those it has lines of (see `KEPT` in after-merge.ts). */
 /** A session (of `pull_sessions s`) whose lines in a pull request are kept: an agent wrote them. */
 export const KEPT = `(jsonb_typeof(s.matched) = 'object' AND s.matched <> '{}'::jsonb)`;
 

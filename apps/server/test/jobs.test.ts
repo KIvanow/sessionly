@@ -10,12 +10,13 @@ const until = async (done: () => boolean) => {
 
 test("a job runs for each organisation not deleted, in its transactions only, and stopping waits for it", async () => {
   const db: Db = await testDb();
+  const running: { stop(): Promise<void> }[] = [];
+  let slow: () => void = () => {};
   try {
     await db.query(`INSERT INTO orgs (id, name) VALUES ('acme', 'Acme'), ('gone', 'Gone'), ('zeta', 'Zeta')`);
     await db.query(`UPDATE orgs SET deleted_at = now() WHERE id = 'gone'`);
     await db.query(`INSERT INTO tokens (org_id, id, token_hash, email, role) VALUES ('acme', 't-a', 'h-a', 'a@acme.example', 'admin'), ('zeta', 't-z', 'h-z', 'z@zeta.example', 'admin')`);
     const seen: { org: string; tokens: string[] }[] = [];
-    let slow: () => void = () => {};
     const job: Job = {
       name: "test job",
       everyMs: 5,
@@ -27,6 +28,7 @@ test("a job runs for each organisation not deleted, in its transactions only, an
       },
     };
     const jobs = runJobs(db, [job]);
+    running.push(jobs);
     await until(() => seen.length >= 3);
     await jobs.stop();
     const once = seen.filter((s) => s.org !== "default").slice(0, 2);
@@ -51,6 +53,7 @@ test("a job runs for each organisation not deleted, in its transactions only, an
       },
     };
     const second = runJobs(db, [waiting]);
+    running.push(second);
     await until(() => started > 0);
     await second.stop();
     assert.equal(ended, started);
@@ -59,6 +62,9 @@ test("a job runs for each organisation not deleted, in its transactions only, an
     assert.equal(started, after);
     slow();
   } finally {
+    // Stopped before the database closes, whatever failed: no timer runs on against it.
+    slow();
+    for (const jobs of running) await jobs.stop();
     await db.close();
   }
 });

@@ -36,11 +36,12 @@ const NOT_GLOBAL_V6: [string, number][] = [
   ["2002::", 16],
   ["3fff::", 20],
 ];
-/** Never, even where private addresses are allowed: a cloud's metadata (AWS, GCP, Alibaba, link-local), and "this host". */
+/** Never, even where private addresses are allowed: a cloud's metadata (AWS, GCP, Alibaba, Azure's WireServer, link-local), and "this host". */
 const NEVER_V4: [string, number][] = [
   ["169.254.0.0", 16],
   ["0.0.0.0", 8],
   ["100.100.100.200", 32],
+  ["168.63.129.16", 32],
 ];
 const NEVER_V6: [string, number][] = [
   ["fe80::", 10],
@@ -105,8 +106,8 @@ export function addressAllowed(address: string, allowPrivate = false): boolean {
   if (NEVER.check(a, family)) return false;
   // Metadata's address inside an IPv6 one, which a network that translates would reach.
   const inside = family === "ipv6" ? carried(a) : null;
-  // (`::1` and its like carry none: what they carry would be "this host", 0.0.0.0/8.)
-  if (inside && !inside.startsWith("0.") && NEVER.check(inside, "ipv4")) return false;
+  // (`::1`, the loopback, carries none; any other carrying 0.0.0.0/8 is "this host", refused.)
+  if (inside && a !== "::1" && NEVER.check(inside, "ipv4")) return false;
   if (allowPrivate) return true;
   if (family === "ipv4") return !PRIVATE.check(a, "ipv4");
   return GLOBAL.check(a, "ipv6") && !NOT_GLOBAL.check(a, "ipv6");
