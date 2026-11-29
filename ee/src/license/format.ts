@@ -26,7 +26,7 @@ export const licensePayload = z.strictObject({
   edition: z.enum(["business", "enterprise"]),
   // Any feature name, not only those this server knows: a license issued after a newer one was
   // added still installs here, and a feature this server has not heard of allows nothing.
-  features: z.array(z.string().regex(/^[a-z_]{1,64}$/)).max(64),
+  features: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).max(64),
   /** People this install may be used for. */
   seats: z.number().int().positive(),
   issuedAt: z.iso.datetime(),

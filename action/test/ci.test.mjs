@@ -677,4 +677,29 @@ test("the organisation's policy sets what CI counts on every path of a run, aske
   logged.length = 0;
   await run(wrEnv, { api: fakeChecks({ [sha(1)]: { ...runs, pulls: [] } }), server: flow.server, log });
   assert.deepEqual([flow.sent[0].heads.map((h) => h.state), flow.asked(), notices()], [["success"], 1, [ONLY_CI]]);
+
+  // The policy not read (the server in trouble): no CI read by other rules and kept so, and the run says so.
+  const troubled = () => {
+    const sent = [];
+    const server = async (method, path, body) => {
+      if (method === "GET" && path === "/prs/policy") throw Object.assign(new Error("the Sessionly server answered 502: bad gateway"), { status: 502 });
+      if (path.startsWith("/prs/due")) return { due: [] };
+      if (path.startsWith("/prs/ci/due")) return { heads: [{ number: 7, sha: sha(1) }], merges: [] };
+      sent.push(body);
+      return { heads: body.heads.length, merges: body.merges.length };
+    };
+    return { server, sent };
+  };
+  const scheduled = troubled();
+  await assert.rejects(
+    run(environment({ GITHUB_EVENT_NAME: "schedule", SESSIONLY_OUTCOMES: "false" }), { api: fakeChecks({ [sha(1)]: runs }), server: scheduled.server, log: quiet }),
+    /CI was not read: the organisation's policy could not be read \(.*502.*\), so nothing it decides was read/,
+  );
+  assert.deepEqual(scheduled.sent, []);
+  const pulled = troubled();
+  logged.length = 0;
+  await run(env, { api: fakePull(PULL, { [sha(1)]: runs }), deliver, server: pulled.server, log });
+  assert.deepEqual(pulled.sent, []);
+  assert.ok(logged.some((l) => l.startsWith("::warning") && l.includes("the organisation's policy could not be read")));
+  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: fakePull(PULL, { [sha(1)]: runs }), deliver, server: troubled().server, log: quiet }), /policy could not be read/);
 });

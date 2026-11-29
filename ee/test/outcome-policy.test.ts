@@ -66,6 +66,10 @@ test("a policy is checked: lists or null, words of letters and digits, check nam
   assert.equal(code({ fix_words: [] }), "bad_policy");
   assert.equal(code({ fix_words: ["two words"] }), "bad_policy");
   assert.equal(code({ fix_words: ["a".repeat(33)] }), "bad_policy");
+  // A wildcard alone names every check: as good as CI off for every repository.
+  assert.equal(code({ ci_ignore: ["*"] }), "bad_policy");
+  assert.equal(code({ ci_only: ["**"] }), "bad_policy");
+  assert.equal(code({ ci_ignore: ["deploy *"] }), "ok");
   assert.equal(code({ fix_words: Array.from({ length: 65 }, (_, i) => `w${i}`) }), "bad_policy");
   assert.equal(code({ ci_only: ["a*b*c*d*e*f"] }), "bad_policy");
   assert.equal(code({ ci_only: ["tab\there"] }), "bad_policy");
@@ -135,10 +139,22 @@ test("a license may name a feature this server does not have: it installs, allow
   assert.equal((await call(member, "GET", "/outcomes/policy")).status, 200);
 });
 
-test("after the license lapses the policy still reaches the Action, and can no longer be changed", async () => {
+test("after the license lapses the policy still reaches the Action, can no longer be changed, and can be cleared", async () => {
+  // Of its own: a license and a policy, then the time past the license and its grace.
+  await db.query(`DELETE FROM ee_licenses`);
+  assert.equal((await install({ id: "lic_lapsing", features: ["outcome_policy"] })).status, 201);
+  assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", { bug_labels: ["defect"] })).status, 200);
+  const before = clock.now;
   clock.now = new Date("2027-02-01T00:00:00Z");
-  assert.deepEqual((await call(CI, "GET", "/prs/policy")).body.policy.bug_labels, ["defect"]);
-  const blocked = await call(ADMIN, "PUT", "/outcomes/policy", { fix_words: ["fix"] });
-  assert.deepEqual([blocked.status, blocked.body.code], [403, "license_expired"]);
-  clock.now = new Date("2026-06-01T00:00:00Z");
+  try {
+    assert.deepEqual((await call(CI, "GET", "/prs/policy")).body.policy.bug_labels, ["defect"]);
+    const blocked = await call(ADMIN, "PUT", "/outcomes/policy", { fix_words: ["fix"] });
+    assert.deepEqual([blocked.status, blocked.body.code], [403, "license_expired"]);
+    // An admin can still leave every field to the repositories, and only an admin.
+    assert.equal((await call(member, "DELETE", "/outcomes/policy")).body.code, "admins_only");
+    assert.equal((await call(ADMIN, "DELETE", "/outcomes/policy")).status, 200);
+    assert.deepEqual((await call(CI, "GET", "/prs/policy")).body, { policy: null });
+  } finally {
+    clock.now = before;
+  }
 });

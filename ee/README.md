@@ -56,7 +56,8 @@ Issuing a license needs the private key, which never enters this repository:
 
 ```sh
 pnpm --filter @sessionly/ee sign-license --key /secure/license-ed25519.pem \
-  --org acme --edition business --months 12 --seats 25 > acme.license
+  --org acme --edition business --months 12 --seats 25 \
+  --feature content_policy --feature outcome_policy --feature outcome_alerts > acme.license
 ```
 
 ## Features
