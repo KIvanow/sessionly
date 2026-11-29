@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp, type Accounts, type Extension, type Hosting, type Options } from "./app.ts";
 import { PROVIDER_LABELS, PROVIDER_NAMES, providerSettings } from "./auth.ts";
-import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, runMigrations, type Db, type Migrations } from "./db.ts";
+import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
 import { tidy } from "./limits.ts";
 import { type PullAt, type SessionAt, splitReviews, UNSPLIT, unsplitPulls, UNWEIGHED, weighKeptSome } from "./pulls.ts";
 import { telemetryFrom } from "./telemetry.ts";
@@ -43,6 +43,72 @@ export interface RunOptions {
   hosting?: (db: Db) => Hosting;
   /** What an organisation sets for every repository's Action: read in a request's transaction, its organisation's only. */
   reportingPolicy?: Options["reportingPolicy"];
+  /** What an edition does now and then, for each organisation, in its transactions only (`runJobs`). */
+  jobs?: Job[];
+}
+
+/** One organisation, as a job is given it: its id, and transactions that see its rows only. */
+export interface OrgScope {
+  id: string;
+  inOrg<T>(fn: (db: OrgDb) => Promise<T>): Promise<T>;
+}
+
+/**
+ * Work an edition does now and then (an ee job), for each organisation in
+ * turn. It is given an organisation's scope, never the database: what it
+ * does is that organisation's, one transaction at a time, and it may send
+ * between them (nothing is held while it waits). `signal` aborts when the
+ * server stops.
+ */
+export interface Job {
+  name: string;
+  /** From the end of one run to the start of the next. */
+  everyMs: number;
+  run(org: OrgScope, signal: AbortSignal): Promise<void>;
+}
+
+/**
+ * Run each job every `everyMs`, for each organisation not deleted, one run
+ * at a time (one that takes longer is not overlapped), off the request path.
+ * A job that fails for one organisation is said, and the others go on.
+ * `stop()` aborts the run going on and waits for it to end.
+ */
+export function runJobs(db: Db, jobs: Job[]): { stop(): Promise<void> } {
+  const stopping = new AbortController();
+  const running = new Set<Promise<void>>();
+  const timers = new Set<NodeJS.Timeout>();
+  const later = (job: Job) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      const done = (async () => {
+        const orgs = await db.query<{ id: string }>(`SELECT id FROM orgs WHERE deleted_at IS NULL ORDER BY id`);
+        for (const { id } of orgs) {
+          if (stopping.signal.aborted) return;
+          try {
+            await job.run({ id, inOrg: (fn) => db.asOrg(id, fn) }, stopping.signal);
+          } catch (err) {
+            if (!stopping.signal.aborted) console.error(`${job.name} for ${id} failed:`, err);
+          }
+        }
+      })()
+        .catch((err) => console.error(`${job.name} failed:`, err))
+        .finally(() => {
+          running.delete(done);
+          if (!stopping.signal.aborted) later(job);
+        });
+      running.add(done);
+    }, job.everyMs);
+    timer.unref();
+    timers.add(timer);
+  };
+  for (const job of jobs) later(job);
+  return {
+    async stop() {
+      stopping.abort();
+      for (const timer of timers) clearTimeout(timer);
+      await Promise.allSettled([...running]);
+    },
+  };
 }
 
 /** The least a key to hash with may be. */
@@ -292,6 +358,9 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   splitting();
   setInterval(splitting, 60 * 60_000).unref();
 
+  // What an edition does now and then (ee jobs), for each organisation in its own transactions.
+  const jobs = runJobs(db, options.jobs ?? []);
+
   const port = Number(process.env.PORT ?? 8080);
   const hostname = process.env.HOST ?? "127.0.0.1";
   const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
@@ -320,6 +389,8 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
         // What goes on after an upload was answered (its pull requests charged and matched
         // again) is waited for: nothing would do it later for one left undone.
         await Promise.allSettled([...pending]);
+        // A job's run, which may be sending, is stopped and waited for before the database goes.
+        await jobs.stop();
         await db.close();
         process.exit(0);
       });

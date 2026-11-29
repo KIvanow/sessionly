@@ -950,6 +950,14 @@ SESSIONLY_LINE_HASHES=on</pre>
                   Content policy: the organisation sets what uploads from its engineers should
                   contain. The server stores and serves it; the binary does not apply it yet
                 </li>
+                <li>
+                  Outcome policy: the words of a fix, the labels of a bug and the checks CI
+                  counts, set once for every repository's Action
+                </li>
+                <li>
+                  Outcome alerts: signed webhooks when an agent-written pull request is reverted,
+                  its merge fails CI, or fixes change its lines. Ids and counts only
+                </li>
                 <li>Checked offline: the license never phones home</li>
                 <li>After expiry, 14 days of grace, then read-only. The core never stops</li>
               </ul>

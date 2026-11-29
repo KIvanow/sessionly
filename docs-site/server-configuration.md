@@ -29,6 +29,7 @@ Everything is set through the environment, or through the `.env` file `pnpm run 
 | `SESSIONLY_DEMO_HIDE` | Hosted only. What of that repository not to show, separated by commas: file names, paths, folders and patterns with `*`, as the Action's `ignore` takes them. See [below](#what-is-not-shown). |
 | `SESSIONLY_HOSTED` | `true` for a service many organisations sign up to, which is the ee server's (`ee/src/hosted`, under [`LICENSE-EE`](https://github.com/KIvanow/sessionly/blob/main/LICENSE-EE)): the core server does not start with it. `false` or unset for a server of your own. Anything else, or the hosted service's own settings (`SESSIONLY_SIGNUP`, `SESSIONLY_SIGNUP_CODE` and the sign-up limits) without `true`, and the server does not start: see [`infra/`](https://github.com/KIvanow/sessionly/blob/main/infra/README.md). |
 | `SESSIONLY_ORG` | The ee server only: this install's org id. See [Editions and license](editions.md). |
+| `SESSIONLY_ALERTS_ALLOW_PRIVATE` | The ee server only, a server of your own: `true` lets [alerts](pull-requests.md#alerts) go to addresses of its own network and over `http://` (a receiver beside it). Never to a cloud's metadata address (169.254.0.0/16, AWS's and GCP's IPv6 ones, Alibaba's, those carried in IPv6), link-local IPv6 or "this host". A hosted service does not start with it. |
 
 What the server says at its start is worth reading once: it names a setting it could not use
 (a Google or GitHub setting on a server that is not hosted, half of such a pair, a sign-in

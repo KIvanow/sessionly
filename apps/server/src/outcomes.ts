@@ -32,7 +32,7 @@ import type {
   PullRow,
 } from "@sessionly/schema";
 import type { OrgDb } from "./db.ts";
-import { arrivals, known, mergeCiOf, redOnArrival, stateNow, type HeadRead } from "./ci.ts";
+import { arrivals, KEPT, known, mergeCiOf, redOnArrival, stateNow, type HeadRead } from "./ci.ts";
 import { serverVersion } from "./export.ts";
 import { BadReport, COMMIT_SHA, COMMON_LINE, HASH, holdPull, keepCommonLines, MAX_FILES, where, type PullFilters } from "./pulls.ts";
 
@@ -88,8 +88,6 @@ const time = (value: unknown): number => new Date(value as string).getTime();
 
 type Lines = Record<string, string[]>;
 
-/** The sessions whose lines in a pull request are kept: those it has lines of (see `KEPT` in after-merge.ts). */
-const KEPT = `(jsonb_typeof(s.matched) = 'object' AND s.matched <> '{}'::jsonb)`;
 
 /**
  * Merged pull requests of a repository whose later commits are to be read,

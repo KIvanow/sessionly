@@ -197,6 +197,28 @@ function inRun(text) {
   if (!options || /\bDb\b/.test(options.replace(/\n\s*hosting\?\s*:\s*\(\s*db\s*:\s*Db\s*\)\s*=>\s*Hosting(?:\s*\|\s*undefined)?\s*;/, ""))) {
     found.push(`: RunOptions must not mention Db`);
   }
+  found.push(...inJobs(text));
+  return found;
+}
+
+/** The one way a job (an edition's) is run: given an organisation's id and its transactions, bound here, never the database. */
+const JOB_RUN = "job.run({ id, inOrg: (fn) => db.asOrg(id, fn) }, stopping.signal)";
+/** What runJobs does with the database: lists the organisations, and opens one's transactions. */
+const JOBS_DB = ["runJobs(db: Db, jobs: Job[])", "db.query<{ id: string }>(`SELECT id FROM orgs WHERE deleted_at IS NULL ORDER BY id`)", "db.asOrg(id, fn)"];
+
+/** What is wrong with how run.ts runs jobs: anything but the spellings above. */
+function inJobs(source) {
+  const text = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/.*$/gm, "");
+  const found = [];
+  const runs = [...text.matchAll(/\.run\s*\(/g)].map((m) => text.slice(m.index - 3, m.index - 3 + JOB_RUN.length));
+  if (runs.some((at) => at !== JOB_RUN)) found.push(`: a job is run other than as ${JOB_RUN}`);
+  const at = text.indexOf("export function runJobs(");
+  if (at >= 0) {
+    const end = text.indexOf("\n}\n", at);
+    let body = text.slice(at, end < 0 ? undefined : end);
+    for (const allowed of JOBS_DB) body = body.split(allowed).join("");
+    if (/\bdb\b/.test(body)) found.push(`: runJobs uses the owner's database beyond listing organisations and opening one's transactions`);
+  } else if (runs.length > 0) found.push(`: a job is run outside runJobs`);
   return found;
 }
 
@@ -221,6 +243,13 @@ const APP = [
   `  await ownerDb.asOrg(c.get("principal").orgId, async (orgDb) => {});`,
 ].join("\n");
 const RUN = `export interface RunOptions {\n  migrations?: Migrations[];\n}\nfor (const m of options.migrations ?? []) {}`;
+const JOBS = [
+  "export function runJobs(db: Db, jobs: Job[]): { stop(): Promise<void> } {",
+  "  const orgs = await db.query<{ id: string }>(`SELECT id FROM orgs WHERE deleted_at IS NULL ORDER BY id`);",
+  "  for (const { id } of orgs) await " + JOB_RUN + ";",
+  "}",
+  "",
+].join("\n");
 const MUST_FAIL = [
   ["imports", `import { openDb } from "./db.ts";`],
   ["imports", `import type { Db } from "../db.js";`],
@@ -278,6 +307,15 @@ const MUST_FAIL = [
   ["inApp", APP.split("\n").slice(0, 2).join("\n")],
   ["inRun", `${RUN}\nawait options.prepare?.(db);`],
   ["inRun", RUN.replace("migrations?: Migrations[];", "prepare?: (db: Db) => Promise<void>;")],
+  ["inRun", `${RUN}\n${JOBS.replace(JOB_RUN, "job.run(db, stopping.signal)")}`],
+  ["inRun", `${RUN}\n${JOBS.replace(JOB_RUN, "job.run({ id, db }, stopping.signal)")}`],
+  ["inRun", `${RUN}\n${JOBS.replace(JOB_RUN, "job.run({ id, inOrg: (fn) => db.asOrg(id, fn), owner: db }, stopping.signal)")}`],
+  ["inRun", `${RUN}\n${JOBS.replace(JOB_RUN, "job.run(scope, stopping.signal)").replace("const orgs", "const scope = { id, inOrg: (fn) => db.asOrg(id, fn), owner: db };\n  const orgs")}`],
+  ["inRun", `${RUN}\n${JOBS.replace(JOB_RUN, `job.run({ id, inOrg: (fn) => db.asOrg("other", fn) }, stopping.signal)`)}`],
+  ["inRun", `${RUN}\n${JOBS.replace(JOB_RUN, "job.run(scope(id), db)")}`],
+  ["inRun", `${RUN}\n${JOBS.replace(JOB_RUN, "job.run({ id, inOrg: (fn) => db.asOrg(id, fn), get owner() { return db; } }, stopping.signal)")}`],
+  ["inRun", `${RUN}\n${JOBS.replace("const orgs", "keep(db);\n  const orgs")}`],
+  ["inRun", `${RUN}\n${JOBS}\nawait other.run(db);`],
 ];
 const MAIN = `await runServer({\n  hosting: hosted\n    ? (db) =>\n        hosting(db, { accounts })\n    : undefined,\n});`;
 const HOSTING = `export function hosting(ownerDb: Db, settings: HostingSettings): Hosting {\n  app.route("/api/v1/auth", openRoutes(ownerDb, accounts));\n}`;
@@ -303,6 +341,9 @@ const MUST_PASS = [
   ["inRun", RUN],
   ["inRun", RUN.replace("migrations?: Migrations[];", "migrations?: Migrations[];\n  hosting?: (db: Db) => Hosting;") + "\nconst hosting = options.hosting?.(db);"],
   ["inRun", RUN.replace("migrations?: Migrations[];", "migrations?: Migrations[];\n  hosting?: (db: Db) => Hosting | undefined;")],
+  ["inRun", `${RUN}\n${JOBS}`],
+  // The database named elsewhere in run.ts, or in a comment, is no job's.
+  ["inRun", `${RUN}\n${JOBS}\nawait tidy(a, db, b); // a job's { db }\nconst jobs = runJobs(db, options.jobs ?? []);`],
   ["inMain", MAIN],
   ["inMain", `// db is the owner's database, handed on once.\n${MAIN.replace("(db) =>", "(db) => /* only to the hosting: db */")}`],
   ["inHosting", HOSTING],

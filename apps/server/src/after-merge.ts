@@ -4,6 +4,7 @@
 // hashes. Each count is a row of its own table, written once: the reports
 // of a pull request, and their history, know nothing of these.
 import type { FileHashes, PullAfterMerge, PullAfterMergeReport, PullDue } from "@sessionly/schema";
+import { KEPT } from "./ci.ts";
 import type { OrgDb } from "./db.ts";
 import { BadReport, HASH, holdPull, MAX_FILES } from "./pulls.ts";
 
@@ -20,15 +21,6 @@ const json = <T>(value: unknown): T => (typeof value === "string" ? JSON.parse(v
 /** A session's lines in a pull request: the hashes, by file, as often as they are there. */
 type Lines = Record<string, string[]>;
 
-/**
- * The sessions (`pull_sessions s`) whose lines in a pull request can be
- * looked for: those it keeps which lines of. The one rule for which pull
- * requests are due, which files are read, and what is counted. How many
- * lines that is, is how many hashes are kept, and not `s.lines`: the two
- * differ while files not shown have been taken out and it is not matched
- * again yet (`hidePull` in demo.ts).
- */
-const KEPT = `(jsonb_typeof(s.matched) = 'object' AND s.matched <> '{}'::jsonb)`;
 
 /** No more pull requests than this are asked for at once: the Action reads each of their files from GitHub. */
 const DUE_AT_ONCE = 50;

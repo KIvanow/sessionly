@@ -27,8 +27,16 @@ const json = <T>(value: unknown): T => (typeof value === "string" ? JSON.parse(v
 const iso = (value: unknown): string | null => (value == null ? null : new Date(value as string).toISOString());
 const time = (value: unknown): number => new Date(value as string).getTime();
 
-/** The sessions whose lines in a pull request are kept: those it has lines of (see `KEPT` in after-merge.ts). */
-const KEPT = `(jsonb_typeof(s.matched) = 'object' AND s.matched <> '{}'::jsonb)`;
+/**
+ * The sessions (`pull_sessions s`) whose lines in a pull request can be
+ * looked for: those it keeps which lines of, so an agent wrote them. The one
+ * rule for which pull requests are due, which files are read, what is
+ * counted, and which are agent-written (an edition's alerts). How many lines
+ * that is, is how many hashes are kept, and not `s.lines`: the two differ
+ * while files not shown have been taken out and it is not matched again yet
+ * (`hidePull` in demo.ts).
+ */
+export const KEPT = `(jsonb_typeof(s.matched) = 'object' AND s.matched <> '{}'::jsonb)`;
 
 /** Whether CI came out one way or the other: what is in a denominator. */
 export const known = (state: CiState | null | undefined): boolean => state === "success" || state === "failure";

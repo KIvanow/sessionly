@@ -45,6 +45,57 @@ const MIGRATIONS: string[] = [
    )`,
   toApp(`SELECT, INSERT, UPDATE, DELETE ON ee_outcome_policy`),
   ...rowLevelSecurity("ee_outcome_policy"),
+  // Where to tell the organisation of what came of agent-written pull requests (outcome_alerts):
+  // a URL, the secret its deliveries are signed with, which events, and since when of each.
+  `CREATE TABLE ee_outcome_alert_hooks (
+     org_id        text NOT NULL REFERENCES orgs ON DELETE CASCADE,
+     id            text NOT NULL,
+     url           text NOT NULL,
+     secret        text NOT NULL,
+     events        jsonb NOT NULL,
+     events_since  jsonb NOT NULL,
+     fix_count     integer NOT NULL DEFAULT 3 CHECK (fix_count BETWEEN 1 AND 100),
+     likely_only   boolean NOT NULL DEFAULT false,
+     created_by    text NOT NULL,
+     created_at    timestamptz NOT NULL,
+     updated_by    text NOT NULL,
+     updated_at    timestamptz NOT NULL,
+     disabled_at   timestamptz,
+     failing_since timestamptz,
+     last_failed_at timestamptz,
+     PRIMARY KEY (org_id, id)
+   )`,
+  // Each event once a hook, whatever reads its rows again; and how its delivery went.
+  `CREATE TABLE ee_outcome_alerts (
+     org_id        text NOT NULL REFERENCES orgs ON DELETE CASCADE,
+     hook_id       text NOT NULL,
+     kind          text NOT NULL CHECK (kind IN ('revert', 'base_red', 'fixes', 'test')),
+     repo          text NOT NULL,
+     number        integer NOT NULL,
+     sha           text NOT NULL,
+     status        text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed', 'dropped')),
+     attempts      integer NOT NULL DEFAULT 0,
+     next_at       timestamptz NOT NULL,
+     claimed_until timestamptz,
+     claimed_by    text,
+     last_status   integer,
+     last_error    text,
+     created_at    timestamptz NOT NULL,
+     finished_at   timestamptz,
+     PRIMARY KEY (org_id, hook_id, kind, repo, number, sha),
+     FOREIGN KEY (org_id, hook_id) REFERENCES ee_outcome_alert_hooks ON DELETE CASCADE
+   )`,
+  `CREATE INDEX ee_outcome_alerts_due ON ee_outcome_alerts (org_id, next_at) WHERE status = 'pending'`,
+  // Up to when the events of an organisation were looked for.
+  `CREATE TABLE ee_outcome_alert_scans (
+     org_id     text PRIMARY KEY REFERENCES orgs ON DELETE CASCADE,
+     scanned_at timestamptz NOT NULL,
+     held_since timestamptz
+   )`,
+  toApp(`SELECT, INSERT, UPDATE, DELETE ON ee_outcome_alert_hooks, ee_outcome_alerts, ee_outcome_alert_scans`),
+  ...rowLevelSecurity("ee_outcome_alert_hooks"),
+  ...rowLevelSecurity("ee_outcome_alerts"),
+  ...rowLevelSecurity("ee_outcome_alert_scans"),
 ];
 
 /** What the server is started with: it runs these after its own. */
