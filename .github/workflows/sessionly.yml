@@ -16,18 +16,22 @@ on:
     workflows: [CI]
     types: [completed]
   # Pull requests from before this workflow was added, or from before the
-  # Action reported what it does now.
+  # Action reported what it does now; or, with "later", what the daily run reads.
   workflow_dispatch:
     inputs:
       number:
         description: The pull request to report; "all" for the latest, or a range such as 20-60
-        required: true
+        required: false
+      later:
+        description: Instead, read later commits of merged pull requests and the CI still pending, as the daily run does
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   report:
-    if: github.event_name != 'schedule' && github.event_name != 'workflow_run'
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_run' && !(github.event_name == 'workflow_dispatch' && inputs.later)
     runs-on: ubuntu-latest
     permissions:
       # To read the pull request, and to post the figures on it as a comment.
@@ -65,11 +69,12 @@ jobs:
           comment: false
           summary: false
 
-  # Once a day: merged pull requests' agent lines counted again, their later
-  # commits read (the whole history is checked out for it), and the CI of
-  # commits still pending.
+  # Once a day (or started by hand with "later"): merged pull requests' agent
+  # lines counted again, their later commits read (the whole history is checked
+  # out for it), and the CI of commits still pending. Told to the demo
+  # organisation too, as the report is, so its pull requests show them.
   after-merge:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.later)
     runs-on: ubuntu-latest
     permissions:
       contents: read        # the files, and the history
@@ -80,8 +85,9 @@ jobs:
       actions: read
     env:
       TOKEN: ${{ secrets.SESSIONLY_TOKEN }}
+      DEMO_TOKEN: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
     steps:
-      - if: env.TOKEN != ''
+      - if: env.TOKEN != '' || env.DEMO_TOKEN != ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
@@ -91,6 +97,15 @@ jobs:
         with:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_TOKEN }}
+          # What a schedule does by itself, also when started by hand.
+          after-merge: true
+      - if: env.DEMO_TOKEN != ''
+        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9
+        with:
+          url: https://app.sessionly.dev
+          token: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
+          after-merge: true
+          summary: false
 
   # CI finished: what it said of the commit it ran on, for the pull requests
   # the commit is in, and as the merge CI of one merged as that commit.
@@ -104,9 +119,16 @@ jobs:
       actions: read         # which workflow file each check is from, and which runs a merge's push started
     env:
       TOKEN: ${{ secrets.SESSIONLY_TOKEN }}
+      DEMO_TOKEN: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
     steps:
       - if: env.TOKEN != ''
         uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9 # Action 0.5.0
         with:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_TOKEN }}
+      - if: env.DEMO_TOKEN != ''
+        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9
+        with:
+          url: https://app.sessionly.dev
+          token: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
+          summary: false
