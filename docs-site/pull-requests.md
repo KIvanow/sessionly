@@ -260,7 +260,46 @@ repository or day, at 1, 7 or 30 days: of the pull requests that reached that ag
 read up to it ("4 of 9"), how many were reverted, and fixes and rework per 1,000 agent lines.
 A pull request counts under each group whose sessions had lines in it, and so does a commit;
 lines are split, so they add up. Below 10 pull requests a group says **too few** rather than a
-rate. The model is the session's main one.
+rate, and so does a CI share below 10 known. The model is the session's main one. Each age is of
+its own pull requests: at 30 days, those merged 30 days before the period chosen (to 30 days
+ago), so every one has had the time to reach it, and the table says which days they were merged.
+In the list, a merged pull request has badges: **reverted**, **2 fixes** (fix commits changed its
+agent lines by 30 days, or 7 if 30 are not read yet) and **base red** (its merge commit's checks
+failed).
+
+### Comparing two groups
+
+**Compare two** sets two tools, models or repositories side by side, at the age chosen, of
+**single-agent pull requests only**: one with lines of more than one tool (or model, or
+repository) is left out of both, and the table says how many were. Otherwise one pull request
+would be in both groups and no comparison of them would hold. People are not compared.
+
+For each share of pull requests (reverted, changed by a fix, changed by a likely fix, red on
+arrival, base red after merge) it shows each group's with its 95% interval (Wilson's), and how
+they compare, with a 95% interval too:
+
+- **too few to compare** while either group has fewer than 10;
+- **neither had any**, with how many each had;
+- where one had none, the difference in percentage points;
+- otherwise the ratio of the first to the second, "Cursor: 1.8× Claude Code's (1.1–3.0)", or
+  **no clear difference** with the interval, when it takes in 1 (MOVER-R, from the two Wilson
+  intervals).
+
+Pull requests are counted, not lines or commits: one pull request's lines and commits go
+together, and an interval on them would be far too narrow. Lines changed by fixes per 1,000 are
+shown beside, and not compared. It is a description of these pull requests, not a ranking of
+the agents, and each row is a comparison of its own: of five, one may look different by chance,
+so choose the one that matters before looking. What else differs between the groups is not
+taken out: harder work may go to one agent more than another, repositories word their commits
+differently (which decides what is a fix), one person may write most of a group, and only lines
+of people who turned on line hashes are matched.
+
+**Download CSV** gives the table as shown, one row a group and age, in plain ASCII: the counts,
+each share with its interval, fix and rework commits counted by each group's share of the lines
+they changed (`fix_commits_split`, which add up across groups, where `fix_commits` counts a
+commit once in each group it touched), which days each age's pull requests were merged, whether
+they were single-agent only, when it was made and by which server version. The fix words are
+the Action's and are not in it. Grouped by person there is no CSV.
 
 ## CI
 

@@ -221,8 +221,9 @@ within 7 days, of those 7 days old) and **REVERTED@30D**, once a session has tho
   kept them.
 
 On the dashboard, **By tool** and **By model** have **Changed by a fix @7d** and
-**Reverted @30d**, each of the sessions counted at that age, once any is; under the first, which
-agents made the fixes ("2 by Cursor, 1 by no agent known"). Each says how many sessions it is
+**Reverted @30d**, each of the sessions counted at that age, once any is (below 10 sessions, a
+count and **too few**); under the first, which agents made the fixes ("2 by Cursor, 1 by no
+agent known"), and over it, the lines changed by fixes per 1,000 tracked. Each says how many sessions it is
 out of, as **Kept** does; that number also counts sessions with later commits counted and no
 rewrite measurement, so it can be larger than Kept's. A session's page has **Later commits**
 with `1d / 7d / 30d`.
