@@ -475,6 +475,17 @@ test("a run that reports several reads each one's CI as one reported alone, apar
   assert.equal(asked, 1);
   assert.deepEqual(order.slice(0, 2), ["report", "policy"]);
   assert.deepEqual(sentCi.map((body) => body.heads.map((h) => h.state)), [["none"], ["none"]]);
+  // The policy not read: every pull request still reported, no CI read for any, and that said once.
+  sentCi.length = 0;
+  const warned = [];
+  const troubled = async (method, path, body) => {
+    if (method === "GET" && path === "/prs/policy") throw Object.assign(new Error("the Sessionly server answered 502: bad gateway"), { status: 502 });
+    return (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length });
+  };
+  const unread = await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server: troubled, ...quiet, log: (l) => warned.push(l) });
+  assert.equal(unread.reported.length, 3);
+  assert.deepEqual(sentCi, []);
+  assert.equal(warned.filter((l) => l.includes("policy could not be read")).length, 1);
   // told to fail on an error, the run fails for #42's CI at the end, with every pull request reported
   await assert.rejects(
     run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", SESSIONLY_FAIL_ON_ERROR: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server, ...quiet }),

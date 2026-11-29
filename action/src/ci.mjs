@@ -38,8 +38,32 @@ export function naming(patterns) {
   const tests = (Array.isArray(patterns) ? patterns.map(String) : String(patterns ?? "").split(/[\n,]/))
     .map((p) => p.trim())
     .filter(Boolean)
-    .map((pattern) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "i"));
-  return tests.length === 0 ? null : (name) => tests.some((test) => test.test(String(name ?? "")));
+    .map((pattern) => globOf(pattern.toLowerCase().split("*")));
+  return tests.length === 0 ? null : (name) => tests.some((test) => test(String(name ?? "").toLowerCase()));
+}
+
+/**
+ * A pattern's parts between its `*`s as a test of a whole name: the first at
+ * its start, the last at its end, each other after the one before, the first
+ * place it fits being as good as any. No backtracking, so a name of any
+ * length takes time in step with it, whatever the pattern.
+ */
+function globOf(parts) {
+  if (parts.length === 1) return (name) => name === parts[0];
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  const middle = parts.slice(1, -1).filter(Boolean);
+  return (name) => {
+    if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false;
+    let at = first.length;
+    const end = name.length - last.length;
+    for (const part of middle) {
+      const found = name.indexOf(part, at);
+      if (found < 0 || found + part.length > end) return false;
+      at = found + part.length;
+    }
+    return true;
+  };
 }
 
 /**

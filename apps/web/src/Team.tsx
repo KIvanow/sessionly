@@ -15,7 +15,7 @@ interface LicenseView {
   org: string | null;
   people: number;
   /** Of the license's features, those this server's version does not have (a server from before this sends none). */
-  features_unknown?: string[];
+  featuresUnknown?: string[];
   license: {
     id: string;
     edition: string;
@@ -91,7 +91,7 @@ function License({ token, onSignOut }: { token: string; onSignOut: () => void })
               {l.edition}, {l.seats} seats ({view.people} people have access now)
             </dd>
             <dt>Features</dt>
-            <dd>{l.features.map((f) => (view.features_unknown?.includes(f) ? `${f} (not on this server's version)` : f)).join(", ") || "none"}</dd>
+            <dd>{l.features.map((f) => (view.featuresUnknown?.includes(f) ? `${f} (not on this server's version)` : f)).join(", ") || "none"}</dd>
           </>
         )}
       </dl>

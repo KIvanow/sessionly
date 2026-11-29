@@ -28,7 +28,7 @@ export {
 } from "./db.ts";
 export { allowed, callerOf, giveBack, invitesKey, network, orgRateKeys, take, widerNetwork, type Taken } from "./limits.ts";
 export { fromTheDashboard } from "./open.ts";
-export { chargeAgain, holdPull, holdPullSessions, IN_WORKTREE, rematchPulls, reportedPaths } from "./pulls.ts";
+export { chargeAgain, holdPull, holdPullSessions, IN_WORKTREE, iso, rematchPulls, reportedPaths } from "./pulls.ts";
 export { accountsFrom as coreAccountsFrom, COUNTS, HASH_KEY_LENGTH, hashKeyOf, reason, runServer, unheeded, type RunOptions } from "./run.ts";
 export { Conflict, forgetLines, RemovedPerson, storeUpload } from "./sessions.ts";
 export { globalSetup, globalTeardown, testDb, testDbUrl } from "./testing.ts";

@@ -994,7 +994,7 @@ pub fn license(server: &str, state: &serde_json::Value) -> String {
             ),
         );
         // A feature the server's version does not have is named so: it allows nothing there.
-        let unknown: Vec<&str> = state["features_unknown"]
+        let unknown: Vec<&str> = state["featuresUnknown"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1073,7 +1073,7 @@ mod tests {
         };
         let mut newer = state("active");
         newer["license"]["features"] = serde_json::json!(["content_policy", "sso_v2"]);
-        newer["features_unknown"] = serde_json::json!(["sso_v2"]);
+        newer["featuresUnknown"] = serde_json::json!(["sso_v2"]);
         assert!(
             license("s", &newer).contains("content_policy, sso_v2 (not on this server's version)")
         );

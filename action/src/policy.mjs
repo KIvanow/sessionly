@@ -47,7 +47,7 @@ export async function policyOf(server) {
     answer = await server("GET", "/prs/policy");
   } catch (err) {
     if (fromBefore(err)) return null;
-    throw Object.assign(new Error(`the organisation's policy could not be read (${oneLine(err)}), so nothing it decides was read; the next run reads it`), { status: err?.status });
+    throw Object.assign(new Error(`the organisation's policy could not be read (${oneLine(err)}), so nothing it decides was read; the next run reads it`), { status: err?.status, policyUnread: true });
   }
   const sent = answer?.policy;
   if (!sent || typeof sent !== "object") return null;

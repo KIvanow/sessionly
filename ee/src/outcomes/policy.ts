@@ -1,4 +1,4 @@
-import { ApiError, type Api, type Extension, type OrgDb } from "@sessionly/server";
+import { ApiError, iso, type Api, type Extension, type OrgDb } from "@sessionly/server";
 import type { ReportingPolicy } from "@sessionly/schema";
 import type { Entitlements } from "../entitlements.ts";
 
@@ -53,10 +53,11 @@ export function checkOutcomePolicy(body: unknown): Lists {
     if (items.length > most) bad(`${field} may have at most ${most}`);
     return [...new Set(items.map((item) => (typeof item === "string" ? check(item) : bad(`each of ${field} must be text`))))];
   };
+  // Checked as written, then lowercased, as the Action reads a word: "İptal" lowercased has a combining mark.
   const word = (field: Field) => (item: string) => {
-    const w = item.trim().toLowerCase();
+    const w = item.trim();
     if (!w || w.length > WORD_CHARACTERS || !WORD.test(w)) bad(`each of ${field} is one word of letters and digits, of at most ${WORD_CHARACTERS}`);
-    return w;
+    return w.toLowerCase();
   };
   const pattern = (field: Field) => (item: string) => {
     const p = item.trim().replace(/\*{2,}/g, "*");
@@ -75,8 +76,6 @@ export function checkOutcomePolicy(body: unknown): Lists {
   };
 }
 
-/** A time the database gave, as the API says one. */
-export const iso = (value: unknown) => (value instanceof Date ? value : new Date(String(value))).toISOString();
 const lists = (value: unknown): string[] | null => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : null);
 
 /** The organisation's policy, as stored, or null with none. */
@@ -92,7 +91,7 @@ async function readPolicy(db: OrgDb): Promise<(ReportingPolicy & { updated_by: s
     ci_ignore: lists(row.ci_ignore),
     ci_only: lists(row.ci_only),
     updated_by: String(row.updated_by),
-    updated_at: iso(row.updated_at),
+    updated_at: iso(row.updated_at)!,
   };
 }
 
@@ -112,15 +111,18 @@ export function outcomePolicyHook(ent: Entitlements): (db: OrgDb) => Promise<Rep
 
 /**
  * `GET /outcomes/policy` for anyone signed in, `PUT` for admins while the license is active or in
- * its grace. `DELETE` too after that: the Action goes by a policy while the license has the
- * feature, an expired one included, so an admin can always leave every field to the repositories.
+ * its grace. `DELETE` for admins whatever the license: the Action goes by a policy while the
+ * license has the feature, an expired one included, so an admin can always leave every field to
+ * the repositories.
  */
 export function outcomePolicyApi(ent: Entitlements, now: () => Date = () => new Date()): Extension {
   return (api: Api) => {
+    // A policy kept is shown, and can be cleared, whatever license is installed now: one that no
+    // longer names the feature must not hide it, to come back unseen with a later one that does.
     api.get("/outcomes/policy", async (c) => {
       const db = c.get("db");
-      await ent.require(db, "outcome_policy", "read");
       const policy = await readPolicy(db);
+      if (!policy) await ent.require(db, "outcome_policy", "read");
       return c.json(policy ?? { fix_words: null, bug_labels: null, ci_ignore: null, ci_only: null, updated_by: null, updated_at: null });
     });
     api.put("/outcomes/policy", async (c) => {
@@ -150,7 +152,6 @@ export function outcomePolicyApi(ent: Entitlements, now: () => Date = () => new 
     api.delete("/outcomes/policy", async (c) => {
       if (c.get("principal").role !== "admin") throw new ApiError(403, "admins_only", "Only an admin can do this.");
       const db = c.get("db");
-      await ent.require(db, "outcome_policy", "read");
       await db.query(`DELETE FROM ee_outcome_policy WHERE org_id = $1`, [db.orgId]);
       return c.json({ fix_words: null, bug_labels: null, ci_ignore: null, ci_only: null, updated_by: null, updated_at: null });
     });

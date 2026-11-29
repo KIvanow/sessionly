@@ -70,6 +70,8 @@ test("a policy is checked: lists or null, words of letters and digits, check nam
   assert.equal(code({ ci_ignore: ["*"] }), "bad_policy");
   assert.equal(code({ ci_only: ["**"] }), "bad_policy");
   assert.equal(code({ ci_ignore: ["deploy *"] }), "ok");
+  // A word is checked as written, then lowercased, as the Action reads it.
+  assert.equal(code({ fix_words: ["İptal"] }), "ok");
   assert.equal(code({ fix_words: Array.from({ length: 65 }, (_, i) => `w${i}`) }), "bad_policy");
   assert.equal(code({ ci_only: ["a*b*c*d*e*f"] }), "bad_policy");
   assert.equal(code({ ci_only: ["tab\there"] }), "bad_policy");
@@ -135,7 +137,7 @@ test("a license may name a feature this server does not have: it installs, allow
   await db.query(`DELETE FROM ee_licenses`);
   const newer = await install({ id: "lic_newer", features: ["content_policy", "outcome_policy", "future_thing"] });
   assert.equal(newer.status, 201);
-  assert.deepEqual(newer.body.features_unknown, ["future_thing"]);
+  assert.deepEqual(newer.body.featuresUnknown, ["future_thing"]);
   assert.equal((await call(member, "GET", "/outcomes/policy")).status, 200);
 });
 
@@ -154,6 +156,15 @@ test("after the license lapses the policy still reaches the Action, can no longe
     assert.equal((await call(member, "DELETE", "/outcomes/policy")).body.code, "admins_only");
     assert.equal((await call(ADMIN, "DELETE", "/outcomes/policy")).status, 200);
     assert.deepEqual((await call(CI, "GET", "/prs/policy")).body, { policy: null });
+    // Kept under a license that no longer names the feature: shown, and cleared, not hidden to come back.
+    clock.now = before;
+    assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", { ci_only: ["tests"] })).status, 200);
+    await db.query(`DELETE FROM ee_licenses`);
+    assert.equal((await install({ id: "lic_other", features: ["content_policy"] })).status, 201);
+    assert.equal((await call(CI, "GET", "/prs/policy")).body.policy, null);
+    assert.deepEqual((await call(member, "GET", "/outcomes/policy")).body.ci_only, ["tests"]);
+    assert.equal((await call(ADMIN, "DELETE", "/outcomes/policy")).status, 200);
+    assert.equal((await call(member, "GET", "/outcomes/policy")).body.code, "license_required");
   } finally {
     clock.now = before;
   }

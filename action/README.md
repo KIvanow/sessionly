@@ -58,15 +58,17 @@ out (`ci_ignore`) or alone counts (`ci_only`): `PUT /api/v1/outcomes/policy` (se
 [Editions and license](../docs-site/editions.md)). The Action asks for it once a run, when it reads later
 commits or CI (`GET /api/v1/prs/policy`, which a ci token may), and uses each field the policy
 sets in place of this workflow's input; a field it leaves null is the input's. The two of CI go
-together: a policy that sets `ci_ignore` or `ci_only` sets both, so no repository leaves out a
-check the organisation alone counts. A notice names each input this workflow set that the policy
+together: a policy that sets `ci_ignore` or `ci_only` sets both, so no repository leaves out by
+name a check the organisation alone counts (`sessionly-workflows`, the workflow files of
+Sessionly's own that are left out, stays each repository's). A notice names each input this workflow set that the policy
 stands in for (one left to its default is not named). A check name in the policy is one name even
 with a comma in it, as a matrix's has. A server without the feature, or from before it, sets
 none, and the inputs are used; so does an Action from before 0.5.0, which does not ask. When the
 policy cannot be read (the server in trouble), nothing it decides is read that run, rather than
 read by other rules and kept so: the run says so, fails only with `fail-on-error`, and the next
 run reads it. Whether to send the names of failed checks (`ci-check-names`) stays each
-repository's. A change applies to the commits read after it: what was counted stays.
+repository's. Every repository's ci token can read the policy: keep out of it check names secret
+to one. A change applies to the commits read after it: what was counted stays.
 `sessionly`'s own later commits, read on each engineer's machine, go by that machine's words,
 not the policy.
 

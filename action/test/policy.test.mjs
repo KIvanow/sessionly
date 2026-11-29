@@ -48,6 +48,17 @@ test("the policy stands in for the inputs it sets, and says which, once, as each
   assert.deepEqual(standsFor(policy, { SESSIONLY_CI_IGNORE: "x" }, ["ci_ignore", "ci_only"]), ["ci-ignore"]);
 });
 
+test("a pattern of wildcards takes no longer on a long name than the name's length", () => {
+  const only = ciOptions({}, { fix_words: null, bug_labels: null, ci_ignore: null, ci_only: ["a*a*a*a*a"] }).only;
+  const started = Date.now();
+  assert.equal(only(`${"a".repeat(20_000)}b`), false);
+  assert.ok(Date.now() - started < 200);
+  assert.equal(only("aXaYaZaWa"), true);
+  assert.equal(only("aaaa"), false);
+  const glob = ciOptions({ SESSIONLY_CI_IGNORE: "Deploy *, *lint*, a*b*c, a*a" }).ignore;
+  assert.deepEqual(["deploy (prod)", "ESLint check", "abc", "ac", "a", "aa", "x"].map(glob), [true, true, true, false, false, true, false]);
+});
+
 test("a check name with a comma in it, as a matrix's, is one name in a policy, and two in an input", () => {
   const policy = { fix_words: null, bug_labels: null, ci_ignore: ["deploy (prod, eu)"], ci_only: null };
   assert.equal(ciOptions({}, policy).ignore("deploy (prod, eu)"), true);
