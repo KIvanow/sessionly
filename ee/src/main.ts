@@ -10,6 +10,7 @@ import { accountsFrom, hostedNotes, hostedProblems } from "./hosted/config.ts";
 import { reportsShownIn } from "./hosted/demo.ts";
 import { hosting } from "./hosted/index.ts";
 import { EE_MIGRATIONS } from "./migrate.ts";
+import { outcomePolicyApi, outcomePolicyHook } from "./outcomes/policy.ts";
 
 const env = loadEeEnv();
 const hosted = process.env.SESSIONLY_HOSTED === "true";
@@ -23,10 +24,14 @@ if (hosted) {
   for (const note of hostedNotes(process.env)) console.warn(note);
 }
 
+// One cache of the license for the routes and what the Action reads, so a license installed is seen by both.
+const entitlements = new Entitlements();
+
 await runServer({
   edition: "Business and Enterprise features",
   migrations: [EE_MIGRATIONS],
-  extensions: () => [eeApi({ entitlements: new Entitlements(), org: env.org, hosted })],
+  extensions: () => [eeApi({ entitlements, org: env.org, hosted }), outcomePolicyApi(entitlements)],
+  reportingPolicy: outcomePolicyHook(entitlements),
   hosting: hosted
     ? (db) =>
         hosting(db, {
