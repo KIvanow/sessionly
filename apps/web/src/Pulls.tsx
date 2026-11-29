@@ -343,7 +343,7 @@ function Outcomes({ token, repo, since, onSignOut }: { token: string; repo?: str
       )}
       {cohort && (
         <p className="muted hint">
-          At {AGES[age]}: of pull requests merged from about {cohort.from ? dayLabel(cohort.from.slice(0, 10)) : "the first"} to about{" "}
+          At {AGES[age]}: of pull requests merged {cohort.from ? `from about ${dayLabel(cohort.from.slice(0, 10))} ` : ""}to about{" "}
           {dayLabel(cohort.to.slice(0, 10))}, {AGES[age]} before the period, so each has had the time to reach it.
           {mixed > 0 ? ` ${count(mixed)} with lines of more than one ${by} ${mixed === 1 ? "is" : "are"} left out.` : ""}
         </p>
@@ -480,7 +480,7 @@ function Compare({
       );
     });
   const ciRows = rowsOf(true).filter(Boolean);
-  const when = cohort ? `merged about ${cohort.from ? dayLabel(cohort.from.slice(0, 10)) : "from the first"} to ${dayLabel(cohort.to.slice(0, 10))}` : "";
+  const when = cohort ? `merged ${cohort.from ? `from about ${dayLabel(cohort.from.slice(0, 10))} ` : ""}to about ${dayLabel(cohort.to.slice(0, 10))}` : "";
   return (
     <div className="compare">
       <div className="pick">
@@ -510,7 +510,7 @@ function Compare({
             <tbody>
               <tr>
                 <th scope="colgroup" colSpan={4} className="group">
-                  CI, whatever the age: of pull requests {period}, not those above
+                  CI, whatever the age: of pull requests {period}, not only those above
                   {mixedCi > 0 ? ` (${count(mixedCi)} with lines of more than one ${by} left out)` : ""}
                 </th>
               </tr>

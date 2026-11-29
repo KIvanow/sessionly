@@ -262,9 +262,9 @@ A pull request counts under each group whose sessions had lines in it, and so do
 lines are split, so they add up. Below 10 pull requests a group says **too few** rather than a
 rate, and so does a CI share below 10 known. The model is the session's main one. Each age is of
 its own pull requests: at 30 days, those merged 30 days before the period chosen (to 30 days
-ago), so every one has had the time to reach it, and the table says about which days they were
-merged. CI is of the pull requests merged in the period itself, whatever the age: not the same
-ones. A group with nothing at the age and no CI is not shown.
+ago), so every one has had the time to reach it; a note above the table gives the days they
+were merged, to about a day. CI is of the pull requests merged in the period itself, whatever
+the age: they overlap an age's, but are not only those. A group with nothing at the age and no CI is not shown.
 In the list, a merged pull request has badges: **reverted**, **2 fixes** (fix commits changed its
 agent lines by 30 days, or 7 if 30 are not read yet) and **base red** (its merge commit's checks
 failed).
@@ -274,15 +274,18 @@ failed).
 **Compare two** sets two tools, models or repositories side by side, at the age chosen. Of two
 tools, it leaves out every pull request with lines of more than one tool, and of two models,
 every one with lines of more than one model, so that no pull request is in both groups and a
-comparison of them holds; the note above the table says how many were left out at that age. A
-session deleted since still counts for that: its pull request stays of two. Of two
+comparison of them holds; the note above the table says how many were left out at that age. By
+tool, a session deleted since still counts for that, so its pull request stays of two; by model,
+its model is no longer known, so its pull request is taken for one of more than one model and
+left out too. Of two
 repositories nothing is left out (a pull request is of one), so a pull request may have lines
 of more than one tool. People are not compared, nor days.
 
 For each share of pull requests (reverted, changed by a fix, changed by a likely fix) at the
 age, and apart, under a heading of its own, for red on arrival and base red after merge, which
 are of the pull requests merged in the period, it shows each group's share with its 95%
-interval (Wilson's), whatever how many, and how the two compare, with a 95% interval too:
+interval (Wilson's), however few pull requests it has, and how the two compare, with a 95%
+interval too:
 
 - **too few to compare** while either group has fewer than 10;
 - **neither had any**, with how many each had;
@@ -292,8 +295,8 @@ interval (Wilson's), whatever how many, and how the two compare, with a 95% inte
   or **no clear difference** with the interval, when it takes in 1 (MOVER-R, from the two Wilson
   intervals).
 
-Whether a difference is clear goes by the interval as shown, rounded: one shown as 1.00 or 0 is
-never called clear.
+Whether a difference is clear goes by the interval as shown, rounded: when a bound is shown as
+1.00 (a ratio) or 0 (a difference), it is never called clear.
 
 Pull requests are counted, not lines or commits: one pull request's lines and commits go
 together, and an interval on them would be far too narrow. Lines changed by fixes per 1,000 are
@@ -325,9 +328,9 @@ Three figures, none of them an age:
 - **Red pushes**: of the heads a pull request was reported at (each push), those whose checks
   failed, out of those whose checks came out either way.
 - **Red on arrival**: a session's lines arrived with the first head that brought one of them.
-  The session is red on arrival when that head's checks failed, and so is its pull request when
-  any of its sessions is; the Pull requests page counts pull requests, a pull request's page
-  sessions. Of a line the pull request has
+  The session is red on arrival when that head's checks failed. The Pull requests page counts
+  pull requests: one is red on arrival in a group's row when any of that group's sessions in it
+  is, and in the total when any of its sessions is; a pull request's page shows sessions. Of a line the pull request has
   several copies of, a session's copies are taken for the last to arrive (the earlier ones may
   be another session's, or a person's, as copies are shared out when a commit removes them).
   Worked out as the page is read, from the sessions' lines as matched now, so matching again,

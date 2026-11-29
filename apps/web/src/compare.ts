@@ -7,8 +7,8 @@ import { MIN_PULLS } from "./pull.ts";
  * requests, each with its 95% interval, and how the two compare. Pull
  * requests, not lines or commits, are what is counted: the lines and
  * commits of one pull request go together, so an interval on them would be
- * far too narrow. The groups must be apart (single-agent pull requests
- * only), or one pull request is in both and no interval holds.
+ * far too narrow. The groups must be apart (by tool or model, pull requests
+ * of one only), or one pull request is in both and no interval holds.
  */
 
 /** The normal quantile for a two-sided 95% interval. */
