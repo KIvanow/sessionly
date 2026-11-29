@@ -317,13 +317,21 @@ export async function alertRun(org: OrgScope, ent: Entitlements, deps: AlertDeps
     return rows.map(hookOf);
   });
   if (hooks.length === 0) return;
-  // Sent only while the license is active or in its grace; after, what waits fails, and the hooks stay readable.
+  // Sent only while the license is active or in its grace; after, what waits fails ("license"),
+  // and the hooks stay readable.
   if (!(await org.inOrg((db) => ent.can(db, "outcome_alerts", "write")))) {
-    // Not failed, which would keep each from being raised again: removed, and as the cursor does
-    // not move meanwhile, what is still within 30 days is told once a license is installed again.
-    await org.inOrg((db) => db.query(`DELETE FROM ee_outcome_alerts WHERE org_id = $1 AND status = 'pending'`, [db.orgId]));
+    await org.inOrg((db) => failPending(db, "", [], "license", at));
     return;
   }
+  // A license again: what failed only for the lapse waits again, if it was raised within 30 days.
+  // (Not raised anew: the cursor went on past it in the grace.)
+  await org.inOrg((db) =>
+    db.query(
+      `UPDATE ee_outcome_alerts SET status = 'pending', next_at = $2::timestamptz, last_error = NULL, finished_at = NULL
+       WHERE org_id = $1 AND status = 'failed' AND last_error = 'license' AND created_at >= $3::timestamptz`,
+      [db.orgId, at, new Date(started.getTime() - WITHIN_MS).toISOString()],
+    ),
+  );
   // What a hook turned off (or its event) left waiting: failed, so it never stands in the way of what is due.
   await org.inOrg((db) => failStale(db, at));
   const live = hooks.filter((h) => !h.disabled_at && h.events.length > 0);

@@ -484,8 +484,15 @@ test("a pull request that cannot be read holds back neither what is due nor its 
   try {
     await alertRun(org, ent, { now: () => clock.now, send: past.send });
     // Held back for an hour at most: then the cursor moves on, past the one that never reads.
-    const [held] = await db.query<{ held: boolean }>(`SELECT held_since IS NOT NULL AS held FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
-    assert.equal(held?.held, true);
+    // Failing again does not start the hour again: held since the first failure.
+    const [held] = await db.query<{ held_since: unknown }>(`SELECT held_since FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+    assert.ok(held?.held_since);
+    await new Promise((r) => setTimeout(r, 20));
+    await alertRun(org, ent, { now: () => clock.now, send: answering(() => 204).send });
+    const [still] = await db.query<{ held_since: unknown }>(`SELECT held_since FROM ee_outcome_alert_scans WHERE org_id = 'default'`);
+    // To the millisecond: a Date's String() has none.
+    const ms = (v: unknown) => (v instanceof Date ? v : new Date(String(v))).getTime();
+    assert.equal(ms(still?.held_since), ms(held?.held_since));
     // An hour after it first failed: the cursor moves on.
     await db.query(`UPDATE ee_outcome_alert_scans SET held_since = now() - interval '61 minutes' WHERE org_id = 'default'`);
     await alertRun(org, ent, { now: () => clock.now, send: answering(() => 204).send });
@@ -579,14 +586,30 @@ test("a delivery waiting for its pull request to be read again is dropped after 
   await forget(id);
 });
 
-test("once the license lapses past its grace, nothing is sent and what waits is put aside, to be raised again", async () => {
+test("once the license lapses past its grace, nothing is sent and what waits fails, to wait again under a new license", async () => {
   await db.query(`UPDATE ee_outcome_alerts SET status = 'pending', next_at = now() - interval '1 minute', claimed_by = NULL, claimed_until = NULL WHERE repo = 'github.com/acme/retry'`);
   clock.now = new Date("2027-03-01T00:00:00Z");
   const out = sender();
   await alertRun(org, ent, { now: () => clock.now, send: out.send });
   assert.equal(out.sent.length, 0);
-  // Removed, not failed: a failed row would keep the event from ever being raised again under a new license.
-  assert.deepEqual(await db.query(`SELECT 1 FROM ee_outcome_alerts WHERE repo = 'github.com/acme/retry'`), []);
+  const [row] = await db.query<{ status: string; last_error: string }>(`SELECT status, last_error FROM ee_outcome_alerts WHERE repo = 'github.com/acme/retry'`);
+  assert.deepEqual([row!.status, row!.last_error], ["failed", "license"]);
+  // One raised a day before, failed by the lapse: under a new license it waits again and is sent;
+  // the one raised months before stays failed.
+  const hookId = (await call(ADMIN, "GET", "/outcomes/alerts/hooks")).body.hooks[0].id;
+  await queued(hookId, 1);
+  await db.query(`UPDATE ee_outcome_alerts SET created_at = $2::timestamptz WHERE hook_id = $1 AND kind = 'test' AND status = 'pending'`, [hookId, new Date(clock.now.getTime() - 86_400_000).toISOString()]);
+  await alertRun(org, ent, { now: () => clock.now, send: sender().send });
+  assert.deepEqual((await rows(hookId)).filter((r) => r.last_error === "license").length > 0, true);
+  await db.query(`DELETE FROM ee_licenses`);
+  assert.equal((await call(ADMIN, "POST", "/license", { license: signLicense(license({ id: "lic_again", features: ["outcome_alerts"], issuedAt: "2027-02-01T00:00:00.000Z", expiresAt: "2028-01-01T00:00:00.000Z" }), issuer.privateKey) })).status, 201);
+  const again = sender();
+  await alertRun(org, ent, { now: () => clock.now, send: again.send });
+  assert.deepEqual(again.sent.map((s) => s.body.event), ["test"]);
+  const [old] = await db.query<{ status: string }>(`SELECT status FROM ee_outcome_alerts WHERE repo = 'github.com/acme/retry'`);
+  assert.equal(old?.status, "failed");
+  // Lapsed again for what follows: past the new one and its grace.
+  clock.now = new Date("2028-03-01T00:00:00Z");
   // The hooks stay readable, can be turned off and removed, and are otherwise not changed.
   assert.equal((await call(ADMIN, "GET", "/outcomes/alerts/hooks")).status, 200);
   const id = (await call(ADMIN, "GET", "/outcomes/alerts/hooks")).body.hooks[0].id;

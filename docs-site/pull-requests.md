@@ -536,9 +536,10 @@ sent (no agent lines kept, its CI green again, the revert no longer counted or r
 dropped. While a pull request is being read again from its merge, its revert or fixes wait, looked
 at again every 10 minutes. `GET /api/v1/outcomes/alerts/deliveries` lists the last 50.
 
-Nothing is sent after the license has lapsed past its grace: what waits is put aside, and the hooks
-stay readable. Once a license is installed again, the events of the time between are told, those
-still within 30 days. A hosted service sends none.
+Nothing is sent after the license has lapsed past its grace: what waits then fails (`license`),
+and the hooks stay readable. Once a license is installed again, those raised within the last 30
+days wait again and are sent, and the failed merges of the time between are told, those still
+within 30 days. A hosted service sends none.
 
 ## Inputs
 
