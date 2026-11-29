@@ -5,9 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ciOptions, ciReading, MOST_CHECKS, naming, reduceCi, RETRY_AFTER, runCi, runWorkflowRun, sayCi, workflowFile, workflowPath } from "../src/ci.mjs";
 import { run } from "../src/main.mjs";
+import { noPolicy } from "./server.mjs";
 
-/** A fake server that sets no policy for the organisation: its `GET /prs/policy` is answered so, and is no call of its own. */
-const noPolicy = (server) => async (method, path, body) => (method === "GET" && path === "/prs/policy" ? { policy: null } : server(method, path, body));
 
 const sha = (n) => n.toString(16).padStart(40, "0");
 // A check run of another workflow run than this one's (`GITHUB_RUN_ID` 500 below), in suite 40, unless `more` says.
@@ -482,9 +481,9 @@ test("after a pull request is reported, the CI of its head and of the heads the 
   // a server that refuses is a warning, and fails the run only when asked to
   const down = async () => { throw Object.assign(new Error("the Sessionly server answered 503: no"), { status: 503 }); };
   const warned = [];
-  assert.equal((await run(env, { api: fakePull(PULL, { [sha(1)]: {} }), deliver, server: down, log: (line) => warned.push(line) })).ci, null);
+  assert.equal((await run(env, { api: fakePull(PULL, { [sha(1)]: {} }), deliver, server: down, log: (line) => warned.push(line), wait: async () => {} })).ci, null);
   assert.ok(warned.some((line) => /::warning title=Sessionly::What CI said of this pull request could not be sent/.test(line)));
-  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: fakePull(PULL, { [sha(1)]: {} }), deliver, server: down, log: quiet }), /answered 503/);
+  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: fakePull(PULL, { [sha(1)]: {} }), deliver, server: down, log: quiet, wait: async () => {} }), /answered 503/);
   // and so is a head whose CI GitHub would not answer for (500): a warning, and the run's failure only when asked to, after the report
   const broken = () => fakePull(PULL, { [sha(1)]: {} }, { fail: { [sha(1)]: 500 } });
   const partly = await run(env, { api: broken(), deliver, server, log: quiet, wait: async () => {} });
@@ -629,7 +628,7 @@ test("the organisation's policy sets what CI counts on every path of a run, aske
   // It sets the words of a fix too, which no path here reads: never said to replace fix-words.
   const policy = { fix_words: ["patchwork"], bug_labels: null, ci_ignore: null, ci_only: ["lint"], updated_at: "2026-11-01T00:00:00.000Z" };
   const notices = () => logged.filter((l) => l.includes("organisation's policy sets"));
-  const ONLY_CI = "::notice title=Sessionly::The organisation's policy sets ci-only for every repository: this workflow's input is not used.";
+  const ONLY_CI = "::notice title=Sessionly::The organisation's policy sets which checks CI counts for every repository: this workflow's ci-only is not used.";
   const sentBy = (due = {}) => {
     const sent = [];
     let asked = 0;
@@ -692,14 +691,14 @@ test("the organisation's policy sets what CI counts on every path of a run, aske
   };
   const scheduled = troubled();
   await assert.rejects(
-    run(environment({ GITHUB_EVENT_NAME: "schedule", SESSIONLY_OUTCOMES: "false" }), { api: fakeChecks({ [sha(1)]: runs }), server: scheduled.server, log: quiet }),
+    run(environment({ GITHUB_EVENT_NAME: "schedule", SESSIONLY_OUTCOMES: "false" }), { api: fakeChecks({ [sha(1)]: runs }), server: scheduled.server, log: quiet, wait: async () => {} }),
     /CI was not read: the organisation's policy could not be read \(.*502.*\), so nothing it decides was read/,
   );
   assert.deepEqual(scheduled.sent, []);
   const pulled = troubled();
   logged.length = 0;
-  await run(env, { api: fakePull(PULL, { [sha(1)]: runs }), deliver, server: pulled.server, log });
+  await run(env, { api: fakePull(PULL, { [sha(1)]: runs }), deliver, server: pulled.server, log, wait: async () => {} });
   assert.deepEqual(pulled.sent, []);
   assert.ok(logged.some((l) => l.startsWith("::warning") && l.includes("the organisation's policy could not be read")));
-  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: fakePull(PULL, { [sha(1)]: runs }), deliver, server: troubled().server, log: quiet }), /policy could not be read/);
+  await assert.rejects(run({ ...env, SESSIONLY_FAIL_ON_ERROR: "true" }, { api: fakePull(PULL, { [sha(1)]: runs }), deliver, server: troubled().server, log: quiet, wait: async () => {} }), /policy could not be read/);
 });

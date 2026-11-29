@@ -18,7 +18,8 @@ export interface EeDeps {
 /** What an organisation can ask uploads to contain. */
 const CONTENT_LEVELS = ["metadata", "previews"] as const;
 
-function requireAdmin(api: Api, path: string, methods: string[]): void {
+/** Only an admin may use these methods of `path`: registered before the routes. */
+export function requireAdmin(api: Api, path: string, methods: string[]): void {
   api.on(methods, path, async (c, next) => {
     if (c.get("principal").role !== "admin") {
       throw new ApiError(403, "admins_only", "Only an admin can do this.");

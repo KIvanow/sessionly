@@ -8,9 +8,8 @@ import { all, branchFor, fileOn, filesAt, FILES_AT_ONCE, github, rateLimited } f
 import { addedHashes, fileHashes, ignoring, lineHash } from "../src/lines.mjs";
 import { ask, eventName, MOST_AT_ONCE, MOST_FILES, run, send, wanted, whenOpened } from "../src/main.mjs";
 import { buildReport, feedbackOf, MARKER, render, roundAuthors } from "../src/report.mjs";
+import { noPolicy } from "./server.mjs";
 
-/** A fake server that sets no policy for the organisation: its `GET /prs/policy` is answered so, and is no call of its own. */
-const noPolicy = (server) => async (method, path, body) => (method === "GET" && path === "/prs/policy" ? { policy: null } : server(method, path, body));
 
 const ACTION_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 

@@ -65,8 +65,8 @@ stands in for (one left to its default is not named). A check name in the policy
 with a comma in it, as a matrix's has. A server without the feature, or from before it, sets
 none, and the inputs are used; so does an Action from before 0.5.0, which does not ask. When the
 policy cannot be read (the server in trouble), nothing it decides is read that run, rather than
-read by other rules and kept so: the run says so, fails only with `fail-on-error`, and the next
-run reads it. Whether to send the names of failed checks (`ci-check-names`) stays each
+read by other rules and kept so: it is asked three times, then the run says so (the job fails
+only with `fail-on-error`), and the next run reads it. Whether to send the names of failed checks (`ci-check-names`) stays each
 repository's. Every repository's ci token can read the policy: keep out of it check names secret
 to one. A change applies to the commits read after it: what was counted stays.
 `sessionly`'s own later commits, read on each engineer's machine, go by that machine's words,

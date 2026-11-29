@@ -11,6 +11,7 @@
 // the words and the cases both must read the same way.
 import { commitOf, isAncestor, isSha, MOST_SHOWN, parseList, placeOf, readHistory, regionOf, revList, shasOf } from "./history.mjs";
 import { SPACE } from "./lines.mjs";
+import { inEffect } from "./override.mjs";
 import { fromBefore, oneLine } from "./said.mjs";
 
 /** A pull request number as the server keeps one. */
@@ -48,10 +49,11 @@ export function wordsOf(fixWords = "", bugLabels = "", policy = null) {
     const list = items.map((w) => String(w).replace(ENDS, "")).filter(isWord).map((w) => w.toLowerCase());
     return new Set(list.length > 0 ? list : defaults);
   };
+  const used = inEffect(policy, { fix_words: fixWords, bug_labels: bugLabels });
   return {
-    fixWords: given(policy?.fix_words ?? fixWords, FIX_WORDS),
+    fixWords: given(used.fix_words, FIX_WORDS),
     fixTypes: new Set(FIX_TYPES),
-    bugLabels: given(policy?.bug_labels ?? bugLabels, BUG_LABELS),
+    bugLabels: given(used.bug_labels, BUG_LABELS),
   };
 }
 
@@ -732,7 +734,7 @@ export function chunks(scan) {
 /** How long a run waits when the server says it is asked too often, and how many times. */
 const WAIT_AT_MOST = 300_000;
 const WAIT_UNSAID = 60_000;
-const TRIES = 3;
+export const TRIES = 3;
 
 /** How long `Retry-After` says to wait (seconds, or a date), in milliseconds; a minute when it says nothing, as the server's limit is per minute. */
 export function waitOf(retryAfter, now = Date.now()) {

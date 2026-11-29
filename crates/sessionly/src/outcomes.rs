@@ -5682,9 +5682,11 @@ fi; done"#,
             );
         }
         let _git = FakeGit::slow_in(&slow);
+        // The whole budget the slow repository's alone, as it is first: with room for a slow CI
+        // machine (a macOS runner) to place the sessions before the slow one's turn comes.
         let budget = Budget {
-            all: Duration::from_secs(2),
-            repo: Duration::from_secs(2),
+            all: Duration::from_secs(4),
+            repo: Duration::from_secs(4),
             waited: false,
         };
         // The slow one takes all the time there is: the older session waits,

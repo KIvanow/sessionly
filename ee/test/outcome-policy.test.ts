@@ -128,6 +128,12 @@ test("an admin sets the policy, every repository's Action reads it, and a ci tok
   assert.ok(Buffer.byteLength(escaped) > 140_000);
   assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", escaped)).status, 200);
   assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", `{"fix_words": ["fix"]${" ".repeat(300_000)}}`)).body.code, "bad_policy");
+  // A word whose lowercase is no word is kept as written, and what GET answers is taken again.
+  const turkish = await call(ADMIN, "PUT", "/outcomes/policy", { fix_words: ["İptal", "İPTAL", "Fix"] });
+  assert.deepEqual(turkish.body.fix_words, ["İptal", "fix"]);
+  const again = (await call(member, "GET", "/outcomes/policy")).body;
+  assert.equal((await call(ADMIN, "PUT", "/outcomes/policy", again)).status, 200);
+  assert.deepEqual((await call(CI, "GET", "/prs/policy")).body.policy.fix_words, ["İptal", "fix"]);
   // Setting it again replaces it whole: a field left out is each repository's own again.
   await call(ADMIN, "PUT", "/outcomes/policy", { bug_labels: ["defect"] });
   assert.deepEqual((await call(CI, "GET", "/prs/policy")).body.policy.fix_words, null);
@@ -138,7 +144,8 @@ test("a license may name a feature this server does not have: it installs, allow
   const newer = await install({ id: "lic_newer", features: ["content_policy", "outcome_policy", "future_thing"] });
   assert.equal(newer.status, 201);
   assert.deepEqual(newer.body.featuresUnknown, ["future_thing"]);
-  assert.equal((await call(member, "GET", "/outcomes/policy")).status, 200);
+  // Asked as the Action asks, which goes by the license's features, not by a policy being kept.
+  assert.notEqual((await call(CI, "GET", "/prs/policy")).body.policy, null);
 });
 
 test("after the license lapses the policy still reaches the Action, can no longer be changed, and can be cleared", async () => {

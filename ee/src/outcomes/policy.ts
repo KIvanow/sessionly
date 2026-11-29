@@ -1,5 +1,6 @@
 import { ApiError, iso, type Api, type Extension, type OrgDb } from "@sessionly/server";
 import type { ReportingPolicy } from "@sessionly/schema";
+import { requireAdmin } from "../api.ts";
 import type { Entitlements } from "../entitlements.ts";
 
 // What an organisation sets for every repository's Action (feature: outcome_policy): the words
@@ -51,13 +52,19 @@ export function checkOutcomePolicy(body: unknown): Lists {
     const items = value as unknown[];
     if (items.length === 0) bad(`${field} must not be empty: send null to leave it to each repository`);
     if (items.length > most) bad(`${field} may have at most ${most}`);
-    return [...new Set(items.map((item) => (typeof item === "string" ? check(item) : bad(`each of ${field} must be text`))))];
+    const checked = items.map((item) => (typeof item === "string" ? check(item) : bad(`each of ${field} must be text`)));
+    // Once each, however written: "İptal" and "İPTAL" are one word.
+    const seen = new Set<string>();
+    return checked.filter((item) => !seen.has(item.toLowerCase()) && seen.add(item.toLowerCase()));
   };
-  // Checked as written, then lowercased, as the Action reads a word: "İptal" lowercased has a combining mark.
+  // Checked as written, as the Action reads a word, and kept lowercased where that is still one
+  // word; else as written ("İptal": its lowercase has a combining mark), which the Action lowercases
+  // as it reads it, and which a PUT of what GET answered takes again.
   const word = (field: Field) => (item: string) => {
     const w = item.trim();
     if (!w || w.length > WORD_CHARACTERS || !WORD.test(w)) bad(`each of ${field} is one word of letters and digits, of at most ${WORD_CHARACTERS}`);
-    return w.toLowerCase();
+    const lower = w.toLowerCase();
+    return WORD.test(lower) ? lower : w;
   };
   const pattern = (field: Field) => (item: string) => {
     const p = item.trim().replace(/\*{2,}/g, "*");
@@ -77,6 +84,9 @@ export function checkOutcomePolicy(body: unknown): Lists {
 }
 
 const lists = (value: unknown): string[] | null => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : null);
+
+/** What `GET /outcomes/policy` answers with no policy set, and `DELETE` once it is cleared. */
+const NONE = { fix_words: null, bug_labels: null, ci_ignore: null, ci_only: null, updated_by: null, updated_at: null };
 
 /** The organisation's policy, as stored, or null with none. */
 async function readPolicy(db: OrgDb): Promise<(ReportingPolicy & { updated_by: string }) | null> {
@@ -119,14 +129,14 @@ export function outcomePolicyApi(ent: Entitlements, now: () => Date = () => new 
   return (api: Api) => {
     // A policy kept is shown, and can be cleared, whatever license is installed now: one that no
     // longer names the feature must not hide it, to come back unseen with a later one that does.
+    requireAdmin(api, "/outcomes/policy", ["PUT", "DELETE"]);
     api.get("/outcomes/policy", async (c) => {
       const db = c.get("db");
       const policy = await readPolicy(db);
       if (!policy) await ent.require(db, "outcome_policy", "read");
-      return c.json(policy ?? { fix_words: null, bug_labels: null, ci_ignore: null, ci_only: null, updated_by: null, updated_at: null });
+      return c.json(policy ?? NONE);
     });
     api.put("/outcomes/policy", async (c) => {
-      if (c.get("principal").role !== "admin") throw new ApiError(403, "admins_only", "Only an admin can do this.");
       const db = c.get("db");
       await ent.require(db, "outcome_policy", "write");
       const text = await c.req.text();
@@ -150,10 +160,9 @@ export function outcomePolicyApi(ent: Entitlements, now: () => Date = () => new 
       return c.json({ ...policy, updated_by: by, updated_at: at });
     });
     api.delete("/outcomes/policy", async (c) => {
-      if (c.get("principal").role !== "admin") throw new ApiError(403, "admins_only", "Only an admin can do this.");
       const db = c.get("db");
       await db.query(`DELETE FROM ee_outcome_policy WHERE org_id = $1`, [db.orgId]);
-      return c.json({ fix_words: null, bug_labels: null, ci_ignore: null, ci_only: null, updated_by: null, updated_at: null });
+      return c.json(NONE);
     });
   };
 }

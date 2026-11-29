@@ -7,7 +7,7 @@
 // workflow file they run from, and whatever `ci-ignore` names; with
 // `ci-only`, nothing but what that names counts.
 import { RATE_FLOOR } from "./outcomes.mjs";
-import { checksSet } from "./policy.mjs";
+import { inEffect } from "./override.mjs";
 import { fromBefore, oneLine } from "./said.mjs";
 
 /** A check run's conclusion that is a failure, and one that is fine; `skipped`, `cancelled` and `stale` say nothing either way. */
@@ -39,7 +39,11 @@ export function naming(patterns) {
     .map((p) => p.trim())
     .filter(Boolean)
     .map((pattern) => globOf(pattern.toLowerCase().split("*")));
-  return tests.length === 0 ? null : (name) => tests.some((test) => test(String(name ?? "").toLowerCase()));
+  if (tests.length === 0) return null;
+  return (name) => {
+    const lower = String(name ?? "").toLowerCase();
+    return tests.some((test) => test(lower));
+  };
 }
 
 /**
@@ -107,10 +111,11 @@ export function ciOptions(env, policy = null) {
   const named = (env.SESSIONLY_WORKFLOWS ?? "").trim();
   const file = workflowFile(env);
   const files = new Set(/^none$/i.test(named) ? [] : [...(file ? [file] : []), ...listed(named)]);
+  const used = inEffect(policy, { ci_ignore: env.SESSIONLY_CI_IGNORE, ci_only: env.SESSIONLY_CI_ONLY });
   return {
     // The two together: a policy that sets either sets both, so no repository leaves out what it counts.
-    ignore: naming(checksSet(policy) ? policy.ci_ignore : env.SESSIONLY_CI_IGNORE),
-    only: naming(checksSet(policy) ? policy.ci_only : env.SESSIONLY_CI_ONLY),
+    ignore: naming(used.ci_ignore),
+    only: naming(used.ci_only),
     own: { checkRunId: (env.SESSIONLY_CHECK_RUN_ID ?? "").trim(), runId: (env.GITHUB_RUN_ID ?? "").trim(), name: null },
     files,
     guard: file != null && files.has(file) && ON_THE_HEAD.has((env.GITHUB_EVENT_NAME ?? "").trim()),

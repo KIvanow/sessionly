@@ -198,7 +198,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
     // What the organisation sets for every repository, asked when later commits or CI are read.
-    const policy = policyOnce(server, env, log);
+    const policy = policyOnce(server, env, log, wait);
     // All three, each whatever the others do: a count that fails does not
     // keep later commits from being read, nor CI, nor the other way round.
     // The first failure is the run's; the others are said.
@@ -229,7 +229,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
       } catch (err) {
         const why = err.stored ? String(err.message) : `later commits were not read: ${err.message ?? err}`;
         if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
-        failure ??= Object.assign(new Error(why), { status: err.status });
+        failure ??= Object.assign(new Error(why), { status: err.status, policyUnread: err.policyUnread });
       }
     }
     // And the CI of heads still pending and of merge commits not known yet: no checkout needed.
@@ -239,8 +239,9 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         ci = await runCi(env, { api, server, repo, host, log, wait, policy });
       } catch (err) {
         const why = `CI was not read: ${err.message ?? err}`;
-        if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
-        failure ??= Object.assign(new Error(why), { status: err.status });
+        // The policy not read is said once, by the first part it stopped.
+        if (failure && !(err.policyUnread && failure.policyUnread)) log(`::warning title=Sessionly::${oneLine(why)}`);
+        failure ??= Object.assign(new Error(why), { status: err.status, policyUnread: err.policyUnread });
       }
     }
     if (failure) throw failure;
@@ -257,7 +258,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
-    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log) }) };
+    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log, wait) }) };
   }
   const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const which = wanted(env.SESSIONLY_PR_NUMBER || payload.pull_request?.number || payload.number);
@@ -269,7 +270,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined);
   server ??= (method, path, body) => ask(url, token, method, path, body);
   // What the organisation sets for every repository: here only what CI counts, asked when CI is read.
-  const policy = policyOnce(server, env, log);
+  const policy = policyOnce(server, env, log, wait);
 
   const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
   const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
@@ -471,6 +472,9 @@ async function runMany(env, which, { api, server, repo, host, reportOne, log, ur
   }
   if (failed.length > 0) {
     throw new Error(`${failed.length} of ${numbers.length} pull requests could not be reported: ${failed.map((n) => `#${n}`).join(", ")}`);
+  }
+  if (ci?.unread && on(env.SESSIONLY_FAIL_ON_ERROR)) {
+    throw new Error(`${reported.length} pull requests were reported, and CI was read for none of them: ${oneLine(ci.problems.find((p) => p.policyUnread))}`);
   }
   if (ci && ci.problems.length > 0 && on(env.SESSIONLY_FAIL_ON_ERROR)) {
     throw new Error(`${reported.length} pull requests were reported, and what CI said of ${ci.problems.length === 1 ? "one" : `${ci.problems.length} of them`} could not be read or sent: ${oneLine(ci.problems[0])}`);
