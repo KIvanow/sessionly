@@ -1,6 +1,6 @@
-import { ApiError, type Api, type Extension, type OrgDb } from "@sessionly/server";
+import { ApiError, iso, type Api, type Extension, type OrgDb } from "@sessionly/server";
 import type { Entitlements } from "./entitlements.ts";
-import { LicenseError, verifyLicense } from "./license/license.ts";
+import { FEATURES, LicenseError, verifyLicense } from "./license/license.ts";
 
 export interface EeDeps {
   entitlements: Entitlements;
@@ -18,7 +18,8 @@ export interface EeDeps {
 /** What an organisation can ask uploads to contain. */
 const CONTENT_LEVELS = ["metadata", "previews"] as const;
 
-function requireAdmin(api: Api, path: string, methods: string[]): void {
+/** Only an admin may use these methods of `path`: registered before the routes. */
+export function requireAdmin(api: Api, path: string, methods: string[]): void {
   api.on(methods, path, async (c, next) => {
     if (c.get("principal").role !== "admin") {
       throw new ApiError(403, "admins_only", "Only an admin can do this.");
@@ -39,7 +40,10 @@ export function eeApi(deps: EeDeps): Extension {
         `SELECT count(DISTINCT email) AS n FROM tokens WHERE org_id = $1 AND revoked_at IS NULL`,
         [db.orgId],
       );
-      return { ...(await ent.state(db)), org, people: Number(people?.n ?? 0) };
+      const state = await ent.state(db);
+      // Features a license names that this server's version does not have: they allow nothing here.
+      const unknown = (state.license?.features ?? []).filter((f) => !(FEATURES as readonly string[]).includes(f));
+      return { ...state, org, people: Number(people?.n ?? 0), featuresUnknown: unknown };
     };
 
     // License status: verified offline; no license means core features only.
@@ -101,11 +105,7 @@ export function eeApi(deps: EeDeps): Extension {
       return c.json({
         content: row?.content ?? "metadata",
         updated_by: row?.updated_by ?? null,
-        updated_at: !row
-          ? null
-          : row.updated_at instanceof Date
-            ? row.updated_at.toISOString()
-            : new Date(String(row.updated_at)).toISOString(),
+        updated_at: row ? iso(row.updated_at) : null,
       });
     });
 

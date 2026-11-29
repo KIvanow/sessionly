@@ -8,6 +8,8 @@ import { fileHashes, ignoring } from "./lines.mjs";
 import { gitIn } from "./history.mjs";
 import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs";
 import { runOutcomes } from "./outcomes.mjs";
+import { policyOnce } from "./policy.mjs";
+import { fromBefore, oneLine } from "./said.mjs";
 import { buildReport, isSha, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
 
 const on = (value) => /^(true|yes|on|1)$/i.test((value ?? "").trim());
@@ -116,7 +118,7 @@ async function runAfterMerge(env, { api, server, repo, host, log, url }) {
     due = (await server("GET", `/prs/due?repo=${encodeURIComponent(name)}`)).due;
   } catch (err) {
     // A server from before this has no such address, and tells a ci token so.
-    if (err.status === 404 || (err.status === 403 && /only reports pull requests/.test(err.message ?? ""))) {
+    if (fromBefore(err)) {
       throw new Error(`the Sessionly server does not count pull requests after merging (${err.message}): it is from before that, and needs updating`);
     }
     if (err.status === 403) throw new Error(`the Sessionly server would not say which merged pull requests are due (${err.message}): the token needs the ci or admin role`);
@@ -151,7 +153,7 @@ async function runAfterMerge(env, { api, server, repo, host, log, url }) {
         log(`#${pull.number}: ${row.surviving} of ${row.agent_lines} agent lines are still on ${branch}, ${days} days after it was merged.`);
       }
     } catch (err) {
-      const why = String(err.message ?? err).replace(/\r?\n/g, " ");
+      const why = oneLine(err);
       // What the server says of one count is about that one. Anything else, from it or from GitHub, the next would meet too.
       const aboutThisOne = err.status === 422 || err.status === 404 || err.status === 400 || err.status === 413;
       if (!aboutThisOne) throw new Error(`${why}: #${pull.number} and the ones after it were not counted`);
@@ -195,6 +197,8 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
+    // What the organisation sets for every repository, asked when later commits or CI are read.
+    const policy = policyOnce(server, env, log, wait);
     // All three, each whatever the others do: a count that fails does not
     // keep later commits from being read, nor CI, nor the other way round.
     // The first failure is the run's; the others are said.
@@ -215,7 +219,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
           }
         };
         try {
-          outcomes = await runOutcomes(env, { api, server, repo, host, log, git });
+          outcomes = await runOutcomes(env, { api, server, repo, host, log, git, policy });
         } catch (err) {
           // Some branches were read before one could not be: what they changed is shown.
           summary(err.stored ?? []);
@@ -224,19 +228,20 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         summary(outcomes.stored);
       } catch (err) {
         const why = err.stored ? String(err.message) : `later commits were not read: ${err.message ?? err}`;
-        if (failure) log(`::warning title=Sessionly::${why.replace(/\r?\n/g, " ")}`);
-        failure ??= Object.assign(new Error(why), { status: err.status });
+        if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
+        failure ??= Object.assign(new Error(why), { status: err.status, policyUnread: err.policyUnread });
       }
     }
     // And the CI of heads still pending and of merge commits not known yet: no checkout needed.
     let ci;
     if (on(env.SESSIONLY_CI ?? "true")) {
       try {
-        ci = await runCi(env, { api, server, repo, host, log, wait });
+        ci = await runCi(env, { api, server, repo, host, log, wait, policy });
       } catch (err) {
         const why = `CI was not read: ${err.message ?? err}`;
-        if (failure) log(`::warning title=Sessionly::${why.replace(/\r?\n/g, " ")}`);
-        failure ??= Object.assign(new Error(why), { status: err.status });
+        // The policy not read is said once, by the first part it stopped.
+        if (failure && !(err.policyUnread && failure.policyUnread)) log(`::warning title=Sessionly::${oneLine(why)}`);
+        failure ??= Object.assign(new Error(why), { status: err.status, policyUnread: err.policyUnread });
       }
     }
     if (failure) throw failure;
@@ -253,7 +258,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
     const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
-    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait }) };
+    return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log, wait) }) };
   }
   const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const which = wanted(env.SESSIONLY_PR_NUMBER || payload.pull_request?.number || payload.number);
@@ -264,6 +269,8 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   }
   api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined);
   server ??= (method, path, body) => ask(url, token, method, path, body);
+  // What the organisation sets for every repository: here only what CI counts, asked when CI is read.
+  const policy = policyOnce(server, env, log, wait);
 
   const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
   const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
@@ -305,7 +312,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     return { data, report, attribution, answer };
   };
 
-  if (which.number === undefined) return runMany(env, which, { api, server, repo, host, reportOne, log, url, wait });
+  if (which.number === undefined) return runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy });
 
   const number = which.number;
   const { data, report, attribution, answer } = await reportOne(number, eventName(env.GITHUB_EVENT_NAME, payload.action));
@@ -315,12 +322,12 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   let ciProblem;
   if (on(env.SESSIONLY_CI ?? "true")) {
     try {
-      ci = await reportCi(env, { api, server, repo, host, log, wait }, report, answer);
+      ci = await reportCi(env, { api, server, repo, host, log, wait, policy }, report, answer);
       // Reads that failed were said as they did; they fail the run below only when asked to.
       ciProblem = ci.failed ?? undefined;
     } catch (err) {
       ciProblem = err;
-      log(`::warning title=Sessionly::What CI said of this pull request could not be sent (${String(err.message ?? err).replace(/\r?\n/g, " ")}). It is read again at the next scheduled run.`);
+      log(`::warning title=Sessionly::What CI said of this pull request could not be sent (${oneLine(err)}). It is read again at the next scheduled run.`);
     }
   }
   const text = render(report, attribution, url);
@@ -337,7 +344,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     try {
       await upsertComment(api, repo, number, MARKER, text, data.conversation);
     } catch (err) {
-      const why = String(err.message ?? err).replace(/\r?\n/g, " ");
+      const why = oneLine(err);
       log(
         `::warning title=Sessionly::The figures could not be posted as a comment (${why}). ` +
           "Give the job `pull-requests: write`, or set `comment: false`. They are on the run's summary page.",
@@ -355,7 +362,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
  * or changed, whatever the `comment` input says. One that cannot be reported
  * is said and the rest go on; the run fails at the end if any did.
  */
-async function runMany(env, which, { api, server, repo, host, reportOne, log, url, wait }) {
+async function runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy }) {
   let numbers;
   let more = 0;
   // Where the ones left for another run begin.
@@ -387,22 +394,28 @@ async function runMany(env, which, { api, server, repo, host, reportOne, log, ur
   // What CI said of each one's head and merge commit, read as for one reported alone, with one
   // reading for all of them (a warning once). A problem with it is apart from the report, which
   // stands: said, and the run's failure only when asked to, after the rest.
-  const ci = on(env.SESSIONLY_CI ?? "true") ? { reading: ciReading(api, repo, log, ciOptions(env), { wait }), problems: [] } : null;
+  // The reading is made when the first one is reported, with the organisation's policy: none asked for when nothing is.
+  const ci = on(env.SESSIONLY_CI ?? "true") ? { reading: null, problems: [] } : null;
   for (const number of numbers) {
     try {
       const { report, attribution, answer } = await reportOne(number, "manual");
       reported.push({ report, attribution });
-      if (ci) {
+      if (ci && !ci.unread) {
         try {
+          ci.reading ??= ciReading(api, repo, log, ciOptions(env, await policy("checks")), { wait });
           const read = await reportCi(env, { api, server, repo, host, log, wait }, report, answer, ci.reading);
           if (read.failed) ci.problems.push(read.failed);
         } catch (err) {
           ci.problems.push(err);
-          log(`::warning title=Sessionly::What CI said of #${number} could not be sent (${String(err.message ?? err).replace(/\r?\n/g, " ")}).`);
+          // The policy not read: no CI is read for the rest, and that is said once.
+          if (err.policyUnread) {
+            ci.unread = true;
+            log(`::warning title=Sessionly::CI is not read for this run's pull requests: ${oneLine(err)}.`);
+          } else log(`::warning title=Sessionly::What CI said of #${number} could not be sent (${oneLine(err)}).`);
         }
       }
     } catch (err) {
-      const why = String(err.message ?? err).replace(/\r?\n/g, " ");
+      const why = oneLine(err);
       // Issues and pull requests are numbered together.
       if (!which.all && new RegExp(`answered 404 to GET /repos/[^ ]+/pulls/${number}:`).test(why)) {
         passed += 1;
@@ -460,8 +473,11 @@ async function runMany(env, which, { api, server, repo, host, reportOne, log, ur
   if (failed.length > 0) {
     throw new Error(`${failed.length} of ${numbers.length} pull requests could not be reported: ${failed.map((n) => `#${n}`).join(", ")}`);
   }
+  if (ci?.unread && on(env.SESSIONLY_FAIL_ON_ERROR)) {
+    throw new Error(`${reported.length} pull requests were reported, and CI was read for none of them: ${oneLine(ci.problems.find((p) => p.policyUnread))}`);
+  }
   if (ci && ci.problems.length > 0 && on(env.SESSIONLY_FAIL_ON_ERROR)) {
-    throw new Error(`${reported.length} pull requests were reported, and what CI said of ${ci.problems.length === 1 ? "one" : `${ci.problems.length} of them`} could not be read or sent: ${String(ci.problems[0].message ?? ci.problems[0]).replace(/\r?\n/g, " ")}`);
+    throw new Error(`${reported.length} pull requests were reported, and what CI said of ${ci.problems.length === 1 ? "one" : `${ci.problems.length} of them`} could not be read or sent: ${oneLine(ci.problems[0])}`);
   }
   return { reported, more };
 }
@@ -471,7 +487,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   run(process.env).catch((err) => {
     // A problem with the report should not block anyone's pull request.
     const fail = on(process.env.SESSIONLY_FAIL_ON_ERROR);
-    console.log(`::${fail ? "error" : "warning"} title=Sessionly::${String(err.message ?? err).replace(/\r?\n/g, " ")}`);
+    console.log(`::${fail ? "error" : "warning"} title=Sessionly::${oneLine(err)}`);
     process.exitCode = fail ? 1 : 0;
   });
 }

@@ -11,6 +11,8 @@
 // the words and the cases both must read the same way.
 import { commitOf, isAncestor, isSha, MOST_SHOWN, parseList, placeOf, readHistory, regionOf, revList, shasOf } from "./history.mjs";
 import { SPACE } from "./lines.mjs";
+import { inEffect } from "./override.mjs";
+import { fromBefore, oneLine } from "./said.mjs";
 
 /** A pull request number as the server keeps one. */
 const isNumber = (n) => Number.isInteger(n) && n >= 1 && n <= 2 ** 31 - 1;
@@ -29,7 +31,7 @@ const ENDS = new RegExp(`^[${SPACE}]+|[${SPACE}]+$`, "gu");
 export const words = (text) => text.split(NOT_LETTER_OR_DIGIT).filter(Boolean).map((w) => w.toLowerCase());
 
 /** Whether `text` is one word as a subject is read: letters and digits only. */
-const isWord = (text) => text !== "" && !NOT_LETTER_OR_DIGIT.test(text);
+export const isWord = (text) => text !== "" && !NOT_LETTER_OR_DIGIT.test(text);
 
 /** A message's first line, as Rust's `lines()` gives it, without white space at its ends. */
 const subjectOf = (message) => (message.split("\n")[0] ?? "").replace(/\r$/, "").replace(ENDS, "");
@@ -37,15 +39,22 @@ const subjectOf = (message) => (message.split("\n")[0] ?? "").replace(/\r$/, "")
 /**
  * The words a commit is read for: the defaults, or a comma-separated list
  * instead of the fix words or the bug labels (the `fix-words` and
- * `bug-labels` inputs). Of a list, only what is one word counts; with none
- * that is, the defaults do.
+ * `bug-labels` inputs), or the organisation's policy's lists in place of
+ * either. Of a list, only what is one word counts; with none that is, the
+ * defaults do.
  */
-export function wordsOf(fixWords = "", bugLabels = "") {
+export function wordsOf(fixWords = "", bugLabels = "", policy = null) {
   const given = (text, defaults) => {
-    const list = String(text ?? "").split(/[\n,]/).map((w) => w.replace(ENDS, "")).filter(isWord).map((w) => w.toLowerCase());
+    const items = Array.isArray(text) ? text : String(text ?? "").split(/[\n,]/);
+    const list = items.map((w) => String(w).replace(ENDS, "")).filter(isWord).map((w) => w.toLowerCase());
     return new Set(list.length > 0 ? list : defaults);
   };
-  return { fixWords: given(fixWords, FIX_WORDS), fixTypes: new Set(FIX_TYPES), bugLabels: given(bugLabels, BUG_LABELS) };
+  const used = inEffect(policy, { fix_words: fixWords, bug_labels: bugLabels });
+  return {
+    fixWords: given(used.fix_words, FIX_WORDS),
+    fixTypes: new Set(FIX_TYPES),
+    bugLabels: given(used.bug_labels, BUG_LABELS),
+  };
 }
 
 /** A conventional commit subject (`fix(scope)!: rest`): its type and the rest; null if it is not one. */
@@ -272,8 +281,6 @@ function toSend(commit, tracked) {
 /** How many line hashes a commit as sent has. */
 const hashesIn = (c) => c.files.reduce((n, f) => n + f.removed.length + f.added.length, 0) + (c.moves ?? []).reduce((n, m) => n + m.hashes.length, 0);
 
-/** Text as one line, for a warning. */
-const oneLine = (err) => String(err?.message ?? err).replace(/\r?\n/g, " ");
 
 /**
  * Asking GitHub which pull requests a commit belongs to: once for each
@@ -727,7 +734,7 @@ export function chunks(scan) {
 /** How long a run waits when the server says it is asked too often, and how many times. */
 const WAIT_AT_MOST = 300_000;
 const WAIT_UNSAID = 60_000;
-const TRIES = 3;
+export const TRIES = 3;
 
 /** How long `Retry-After` says to wait (seconds, or a date), in milliseconds; a minute when it says nothing, as the server's limit is per minute. */
 export function waitOf(retryAfter, now = Date.now()) {
@@ -747,7 +754,7 @@ export function waitOf(retryAfter, now = Date.now()) {
  * read is said, and told the server (`unread`), and the others are read;
  * the run fails at the end.
  */
-export async function runOutcomes(env, { api, server, repo, host, log, git, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function runOutcomes(env, { api, server, repo, host, log, git, policy = async () => null, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
   const name = `${host}/${repo}`;
   const since = (env.SESSIONLY_OUTCOMES_SINCE ?? "").trim();
   if (since && Number.isNaN(Date.parse(since))) throw new Error(`the outcomes-since input is not a date: ${since}`);
@@ -781,7 +788,7 @@ export async function runOutcomes(env, { api, server, repo, host, log, git, wait
     due = await server("GET", `/prs/outcomes/due?repo=${encodeURIComponent(name)}${since ? `&since=${encodeURIComponent(new Date(since).toISOString())}` : ""}`);
   } catch (err) {
     // A server from before this has no such address, and tells a ci token so.
-    if (err.status === 404 || (err.status === 403 && /only reports pull requests/.test(err.message ?? ""))) {
+    if (fromBefore(err)) {
       log(`::warning title=Sessionly::The Sessionly server does not read later commits of merged pull requests (${err.message}): it is from before that. Nothing else is affected.`);
       return { skipped: true, stored: [] };
     }
@@ -793,7 +800,7 @@ export async function runOutcomes(env, { api, server, repo, host, log, git, wait
     log("No merged pull request was due for its later commits to be read.");
     return { stored: [], left: false };
   }
-  const of = wordsOf(env.SESSIONLY_FIX_WORDS, env.SESSIONLY_BUG_LABELS);
+  const of = wordsOf(env.SESSIONLY_FIX_WORDS, env.SESSIONLY_BUG_LABELS, await policy("words"));
   const github = asking(api, repo, log);
   const stored = [];
   const failed = [];

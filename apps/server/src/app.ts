@@ -36,7 +36,7 @@ import {
   type Filters,
   type GroupBy,
 } from "./sessions.ts";
-import type { AuthOptions, PullAfterMergeReport, PullCiReport, PullDetail, PullOutcomesBy, PullOutcomesReport, PullReport, Telemetry } from "@sessionly/schema";
+import type { AuthOptions, PullAfterMergeReport, PullCiReport, PullDetail, PullOutcomesBy, PullOutcomesReport, PullReport, ReportingPolicy, Telemetry } from "@sessionly/schema";
 import {
   BadReport,
   checkReport,
@@ -301,6 +301,12 @@ interface CommonOptions {
   chargeRetriesMs?: number[];
   /** Handed what goes on after an upload was answered (its pull requests matched and charged again): tests wait for it, and so does a server that is stopping. */
   background?: (work: Promise<void>) => void;
+  /**
+   * What an organisation sets for every repository's Action (an edition's
+   * feature), read in the request's own transaction: what `GET /prs/policy`
+   * answers. None: every repository's own inputs.
+   */
+  reportingPolicy?: (db: OrgDb) => Promise<ReportingPolicy | null>;
 }
 
 /**
@@ -335,8 +341,8 @@ export function dashboardPolicy(telemetry?: Telemetry | null): string {
  */
 const readsPulls = (method: string, path: string): boolean => method === "GET" && /\/prs(?:\/[a-z]+){0,2}$/.test(path);
 
-/** What a ci token may ask for: pull request reports, and what is due after merging. The whole path, so no other route ending so is one. */
-const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:\/outcomes|\/ci)?\/due$/ };
+/** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
+const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy)$/ };
 const PING = "/api/v1/ping";
 
 export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
@@ -839,6 +845,11 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const repo = c.req.query("repo");
     if (!repo) throw new BadRequest("repo is required");
     return c.json(await outcomesDue(c.get("db"), repo.replace(/\/+$/, ""), time(c.req.query("since"), "since") ?? null));
+  });
+  // What the organisation sets for every repository's Action, if anything: asked once a run, when it reads later commits or CI.
+  api.get("/prs/policy", async (c) => {
+    reportersOnly(c.get("principal"));
+    return c.json({ policy: (await options.reportingPolicy?.(c.get("db"))) ?? null });
   });
   // Commits whose CI the Action is to read: heads still pending, and merge commits not known yet.
   api.get("/prs/ci/due", async (c) => {

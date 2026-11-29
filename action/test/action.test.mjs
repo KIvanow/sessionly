@@ -8,6 +8,8 @@ import { all, branchFor, fileOn, filesAt, FILES_AT_ONCE, github, rateLimited } f
 import { addedHashes, fileHashes, ignoring, lineHash } from "../src/lines.mjs";
 import { ask, eventName, MOST_AT_ONCE, MOST_FILES, run, send, wanted, whenOpened } from "../src/main.mjs";
 import { buildReport, feedbackOf, MARKER, render, roundAuthors } from "../src/report.mjs";
+import { noPolicy } from "./server.mjs";
+
 
 const ACTION_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -454,12 +456,35 @@ test("a run that reports several reads each one's CI as one reported alone, apar
     return inner(method, path);
   };
   const sentCi = [];
-  const server = async (method, path, body) => (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length });
+  const server = noPolicy(async (method, path, body) => (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length }));
   const quiet = { deliver: async () => ANSWER, log() {}, wait: async () => {} };
   // CI is read for a merge commit only among the runs its push started: none here, so the merge is none to go by
   const out = await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server, ...quiet });
   assert.equal(out.reported.length, 3);
   assert.deepEqual(sentCi.map((body) => [body.heads.map((h) => [h.number, h.state]), body.merges.map((m) => [m.number, m.state])]), [[[[41, "success"]], [[41, "none"]]], [[[40, "success"]], []]]);
+  // With the organisation's policy leaving the tests out, asked once for all of them: nothing left to go by.
+  sentCi.length = 0;
+  let asked = 0;
+  const policy = { fix_words: null, bug_labels: null, ci_ignore: ["tests"], ci_only: null, updated_at: "2026-11-01T00:00:00.000Z" };
+  // Asked when CI is first read, after the first pull request is reported: a run that reports none asks nothing.
+  const order = [];
+  const set = async (method, path, body) => (method === "GET" && path === "/prs/policy" ? (asked++, order.push("policy"), { policy }) : (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length }));
+  const reported = async (...args) => (order.push("report"), quiet.deliver(...args));
+  await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server: set, ...quiet, deliver: reported });
+  assert.equal(asked, 1);
+  assert.deepEqual(order.slice(0, 2), ["report", "policy"]);
+  assert.deepEqual(sentCi.map((body) => body.heads.map((h) => h.state)), [["none"], ["none"]]);
+  // The policy not read: every pull request still reported, no CI read for any, and that said once.
+  sentCi.length = 0;
+  const warned = [];
+  const troubled = async (method, path, body) => {
+    if (method === "GET" && path === "/prs/policy") throw Object.assign(new Error("the Sessionly server answered 502: bad gateway"), { status: 502 });
+    return (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length });
+  };
+  const unread = await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server: troubled, ...quiet, log: (l) => warned.push(l) });
+  assert.equal(unread.reported.length, 3);
+  assert.deepEqual(sentCi, []);
+  assert.equal(warned.filter((l) => l.includes("policy could not be read")).length, 1);
   // told to fail on an error, the run fails for #42's CI at the end, with every pull request reported
   await assert.rejects(
     run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", SESSIONLY_FAIL_ON_ERROR: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server, ...quiet }),

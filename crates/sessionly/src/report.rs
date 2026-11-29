@@ -993,11 +993,25 @@ pub fn license(server: &str, state: &serde_json::Value) -> String {
                 state["people"].as_u64().unwrap_or(0)
             ),
         );
-        let features: Vec<&str> = l["features"]
+        // A feature the server's version does not have is named so: it allows nothing there.
+        let unknown: Vec<&str> = state["featuresUnknown"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|f| f.as_str())
+            .collect();
+        let features: Vec<String> = l["features"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str())
+            .map(|f| {
+                if unknown.contains(&f) {
+                    format!("{f} (not on this server's version)")
+                } else {
+                    f.to_string()
+                }
+            })
             .collect();
         field(
             &mut out,
@@ -1057,6 +1071,12 @@ mod tests {
                              "features": ["content_policy"], "expiresAt": "2027-01-01T00:00:00.000Z" }
             })
         };
+        let mut newer = state("active");
+        newer["license"]["features"] = serde_json::json!(["content_policy", "sso_v2"]);
+        newer["featuresUnknown"] = serde_json::json!(["sso_v2"]);
+        assert!(
+            license("s", &newer).contains("content_policy, sso_v2 (not on this server's version)")
+        );
         let active = license("https://s.example", &state("active"));
         assert!(active.contains("active until 2027-01-01"), "{active}");
         assert!(active.contains("business, 25 seats (3 people have access now)"));

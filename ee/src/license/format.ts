@@ -12,6 +12,8 @@ export const LICENSE_ORG = /^[A-Za-z0-9_-]{1,64}$/;
 export const LICENSE_FEATURES = [
   // The organisation sets what uploads from its engineers must contain.
   "content_policy",
+  // The organisation sets, for every repository's Action, the words and labels that make a fix and the checks CI counts.
+  "outcome_policy",
 ] as const;
 export type LicenseFeature = (typeof LICENSE_FEATURES)[number];
 
@@ -20,7 +22,9 @@ export const licensePayload = z.strictObject({
   /** The org this install's license belongs to; it must match the install's SESSIONLY_ORG. */
   org: z.string().regex(LICENSE_ORG),
   edition: z.enum(["business", "enterprise"]),
-  features: z.array(z.enum(LICENSE_FEATURES)),
+  // Any feature name, not only those this server knows: a license issued after a newer one was
+  // added still installs here, and a feature this server has not heard of allows nothing.
+  features: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).max(64),
   /** People this install may be used for. */
   seats: z.number().int().positive(),
   issuedAt: z.iso.datetime(),

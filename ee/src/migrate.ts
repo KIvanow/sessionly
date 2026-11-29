@@ -33,6 +33,18 @@ const MIGRATIONS: string[] = [
   toApp(`SELECT, INSERT, UPDATE, DELETE ON ee_licenses, ee_content_policy`),
   ...rowLevelSecurity("ee_licenses"),
   ...rowLevelSecurity("ee_content_policy"),
+  // What the organisation sets for every repository's Action (outcome_policy): null is each repository's own.
+  `CREATE TABLE ee_outcome_policy (
+     org_id     text PRIMARY KEY REFERENCES orgs ON DELETE CASCADE,
+     fix_words  jsonb,
+     bug_labels jsonb,
+     ci_ignore  jsonb,
+     ci_only    jsonb,
+     updated_by text NOT NULL,
+     updated_at timestamptz NOT NULL
+   )`,
+  toApp(`SELECT, INSERT, UPDATE, DELETE ON ee_outcome_policy`),
+  ...rowLevelSecurity("ee_outcome_policy"),
 ];
 
 /** What the server is started with: it runs these after its own. */

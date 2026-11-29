@@ -18,7 +18,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { createApp, type Accounts, type Extension, type Hosting } from "./app.ts";
+import { createApp, type Accounts, type Extension, type Hosting, type Options } from "./app.ts";
 import { PROVIDER_LABELS, PROVIDER_NAMES, providerSettings } from "./auth.ts";
 import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, runMigrations, type Db, type Migrations } from "./db.ts";
 import { tidy } from "./limits.ts";
@@ -41,6 +41,8 @@ export interface RunOptions {
    * before anyone is known, so it is handed the database as its owner sees it.
    */
   hosting?: (db: Db) => Hosting;
+  /** What an organisation sets for every repository's Action: read in a request's transaction, its organisation's only. */
+  reportingPolicy?: Options["reportingPolicy"];
 }
 
 /** The least a key to hash with may be. */
@@ -184,6 +186,7 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
     ...(hosting ? { hosting } : { accounts }),
     telemetry,
     extensions: options.extensions?.(),
+    reportingPolicy: options.reportingPolicy,
     bootstrap: adminToken
       ? // As written, as it always was: sessions it uploaded before are filed under it.
         { token: adminToken, email: process.env.SESSIONLY_ADMIN_EMAIL ?? "admin@localhost" }

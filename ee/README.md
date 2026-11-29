@@ -56,7 +56,8 @@ Issuing a license needs the private key, which never enters this repository:
 
 ```sh
 pnpm --filter @sessionly/ee sign-license --key /secure/license-ed25519.pem \
-  --org acme --edition business --months 12 --seats 25 > acme.license
+  --org acme --edition business --months 12 --seats 25 \
+  --feature content_policy --feature outcome_policy > acme.license
 ```
 
 ## Features
@@ -64,6 +65,7 @@ pnpm --filter @sessionly/ee sign-license --key /secure/license-ed25519.pem \
 | Feature (`features[]`) | What |
 | ---------------------- | ---- |
 | `content_policy`       | The organisation sets what uploads from its engineers should contain: `GET /api/v1/policy` (anyone signed in) and `PUT /api/v1/policy {"content": "metadata" \| "previews"}` (admins). The server stores and serves the policy. The `sessionly` binary does not read it yet: each engineer's own `sessionly settings --content` still decides what is sent. |
+| `outcome_policy`       | The organisation sets, for every repository's Action, fix words, bug labels and the checks CI leaves out or counts: `GET/PUT /api/v1/outcomes/policy`; the Action reads it at `GET /api/v1/prs/policy` (the core's route, answered through `RunOptions.reportingPolicy`). Each engineer's `sessionly` does not read it. |
 
 How it plugs in: `eeApi()` is an entry in the core's `extensions`, which adds routes to the
 authenticated API, and the tables are the server's `migrations` option (see

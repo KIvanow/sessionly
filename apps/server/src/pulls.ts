@@ -65,7 +65,8 @@ const MOST_COUNT = 2 ** 31 - 1;
 export type CiChannel = "heads" | "merges";
 
 const num = (value: unknown): number => (value == null ? 0 : Number(value));
-const iso = (value: unknown): string | null =>
+/** A time the database gave, as the API says one; null for none. */
+export const iso = (value: unknown): string | null =>
   value == null ? null : value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString();
 const json = <T>(value: unknown): T => (typeof value === "string" ? JSON.parse(value) : value) as T;
 

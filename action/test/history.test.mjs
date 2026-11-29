@@ -281,6 +281,8 @@ test("a scheduled run reads later commits after counting, and tells the server",
   const sent = [];
   const server = async (method, path, body) => {
     if (path.startsWith("/prs/due")) return { due: [] };
+    // The organisation sets no policy here.
+    if (path === "/prs/policy") return { policy: null };
     if (path.startsWith("/prs/outcomes/due")) {
       assert.match(path, /repo=github\.com%2Facme%2Fweb&since=2026-09-01T00%3A00%3A00\.000Z$/);
       return { branches: [BRANCH(h.merge)] };
@@ -310,6 +312,52 @@ test("a scheduled run reads later commits after counting, and tells the server",
   assert.deepEqual([sent[0].repo, sent[0].base_ref, sent[0].tip], ["github.com/acme/web", "main", h.huge]);
   assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), new RegExp(`\\| #1 \\| \`${h.fix.slice(0, 12)}\` \\| Fix`));
   assert.ok(logged.some((line) => line.startsWith("Read later commits for 1 merged pull requests")));
+
+  // The fix by its subject's words; with the organisation's policy, by its words instead of the input's.
+  const signalsOf = (body) => body.commits.find((c) => c.sha === h.fix).signals;
+  assert.ok(signalsOf(sent[0]).includes("fix_message"));
+  sent.length = 0;
+  let asked = 0;
+  const policy = { fix_words: ["patchwork"], bug_labels: null, ci_ignore: null, ci_only: null, updated_at: "2026-11-01T00:00:00.000Z" };
+  const set = async (method, path, body) => (method === "GET" && path === "/prs/policy" ? (asked++, { policy }) : server(method, path, body));
+  await run({ ...env, SESSIONLY_FIX_WORDS: "fix" }, { api: github(), server: set, git: gitIn(h.r.dir, spawnSync), log() {} });
+  assert.equal(asked, 1);
+  assert.ok(!signalsOf(sent[0]).includes("fix_message"));
+  // Later commits and CI in one run: asked once for both, and each input it stands in for said once.
+  sent.length = 0;
+  asked = 0;
+  const ciSent = [];
+  const both = async (method, path, body) => {
+    if (path.startsWith("/prs/ci/due")) return { heads: [{ number: 1, sha: h.merge }], merges: [] };
+    if (path === "/prs/ci") return (ciSent.push(body), { heads: body.heads.length, merges: body.merges.length });
+    return set(method, path, body);
+  };
+  const checks = github();
+  const plain = checks.request;
+  checks.request = async (method, path) => {
+    if (/\/check-runs/.test(path)) return { total_count: 0, check_runs: [] };
+    if (/\/check-suites/.test(path)) return { total_count: 0, check_suites: [] };
+    if (/\/status/.test(path)) return { state: "pending", statuses: [] };
+    if (/\/actions\/runs/.test(path)) return { total_count: 0, workflow_runs: [] };
+    return plain(method, path);
+  };
+  const said = [];
+  await run({ ...env, SESSIONLY_CI: "true", SESSIONLY_FIX_WORDS: "fix" }, { api: checks, server: both, git: gitIn(h.r.dir, spawnSync), log: (line) => said.push(line), wait: async () => {} });
+  assert.deepEqual([asked, ciSent.length, sent.length], [1, 1, 1]);
+  assert.equal(said.filter((line) => line.includes("organisation's policy sets")).length, 1);
+  // The policy not read: neither part reads, and it is said once, as the run's failure.
+  const sentBefore = [sent.length, ciSent.length];
+  const troubled = async (method, path, body) => {
+    if (method === "GET" && path === "/prs/policy") throw Object.assign(new Error("the Sessionly server answered 502: bad gateway"), { status: 502 });
+    return both(method, path, body);
+  };
+  said.length = 0;
+  await assert.rejects(
+    run({ ...env, SESSIONLY_CI: "true" }, { api: checks, server: troubled, git: gitIn(h.r.dir, spawnSync), log: (line) => said.push(line), wait: async () => {} }),
+    /^Error: later commits were not read: the organisation's policy could not be read/,
+  );
+  assert.deepEqual([sent.length, ciSent.length], sentBefore);
+  assert.deepEqual(said.filter((line) => line.includes("policy could not be read")), []);
 
   // switched off, nothing is read
   const quiet = await run({ ...env, SESSIONLY_OUTCOMES: "false" }, { api: github(), server, git: () => assert.fail("no git"), log() {} });
