@@ -62,6 +62,7 @@ const MIGRATIONS: string[] = [
      updated_at    timestamptz NOT NULL,
      disabled_at   timestamptz,
      failing_since timestamptz,
+     last_failed_at timestamptz,
      PRIMARY KEY (org_id, id)
    )`,
   // Each event once a hook, whatever reads its rows again; and how its delivery went.

@@ -84,7 +84,7 @@ const sender = (answers: number[] = [], only?: string) => {
 };
 
 test("an alert goes to an address on the internet only, whether the URL names it or a name resolves to it", async () => {
-  for (const ip of ["10.1.2.3", "127.0.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "192.168.1.1", "::1", "fc00::1", "fe80::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2001:db8::1", "224.0.0.1"]) {
+  for (const ip of ["10.1.2.3", "127.0.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "192.168.1.1", "::1", "fc00::1", "fe80::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2001:db8::1", "224.0.0.1", "3fff::1", "2001:2::1", "2002:a00:1::"]) {
     assert.equal(addressAllowed(ip), false, ip);
   }
   for (const ip of ["93.184.216.34", "2606:4700::1111"]) assert.equal(addressAllowed(ip), true, ip);
@@ -92,8 +92,14 @@ test("an alert goes to an address on the internet only, whether the URL names it
   assert.equal(addressAllowed("10.1.2.3", true), true);
   assert.equal(addressAllowed("169.254.169.254", true), false);
   assert.equal(addressAllowed("::ffff:169.254.169.254", true), false);
+  // Nor any cloud's, nor 169.254.169.254 carried in IPv6 (NAT64, 6to4, compatible, translated), nor "this host".
+  for (const ip of ["fd00:ec2::254", "fd20:ce::254", "100.100.100.200", "64:ff9b::a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "2002:a9fe:a9fe::", "::a9fe:a9fe", "::ffff:0:a9fe:a9fe", "::"]) {
+    assert.equal(addressAllowed(ip, true), false, ip);
+  }
+  assert.equal(addressAllowed("::1", true), true);
+  assert.equal(addressAllowed("64:ff9b::a00:1", true), true);
   // URLs: the forms Node reads as an address are checked as one.
-  for (const url of ["https://2130706433/", "https://0x7f.1/", "https://0177.0.0.1/", "https://0/", "https://[::1]/hook", "http://example.com/", "https://u:p@example.com/", "https://example.com/#x", "nope"]) {
+  for (const url of ["https://2130706433/", "https://0x7f.1/", "https://0177.0.0.1/", "https://0/", "https://[::1]/hook", "http://example.com/", "https://u:p@example.com/", "https://example.com/#x", "nope", "https://localhost/", "https://intranet/", "https://ci.internal/", "https://printer.local./"]) {
     assert.ok("problem" in hookUrl(url), url);
   }
   assert.deepEqual(hookUrl("https://hooks.example.com/a?b=1"), { url: "https://hooks.example.com/a?b=1" });
@@ -101,14 +107,16 @@ test("an alert goes to an address on the internet only, whether the URL names it
   assert.equal(maskedUrl("https://hooks.slack.com/services/T0/B0/secret"), "https://hooks.slack.com/…");
   // A name that resolves to a private address: refused before anything is sent.
   let looked = 0;
-  const lookup = ((_: string, options: { all?: boolean }, callback: (e: Error | null, a: unknown) => void) => {
+  const lookup = ((_: string, _options: unknown, callback: (e: Error | null, a: unknown) => void) => {
     looked++;
-    assert.equal(options.all, true);
     callback(null, [{ address: "93.184.216.34", family: 4 }, { address: "10.0.0.7", family: 4 }]);
   }) as never;
   assert.deepEqual(await deliver("https://inside.example.com/", "{}", {}, { lookup }), { error: "address_refused" });
   assert.equal(looked, 1);
   assert.deepEqual(await deliver("https://127.0.0.1:1/", "{}", {}), { error: "address_refused" });
+  // A hook kept over HTTP from when it was allowed: not sent to in the clear now, nor its name looked up.
+  assert.deepEqual(await deliver("http://hook.example.com/", "{}", {}, { lookup }), { error: "address_refused" });
+  assert.equal(looked, 1);
 });
 
 test("a delivery is signed, follows no redirect, and gives up after its time", async () => {
@@ -140,6 +148,12 @@ test("a delivery is signed, follows no redirect, and gives up after its time", a
     assert.deepEqual(await deliver(`http://127.0.0.1:${port}/in`, body, {}, { allowPrivate: true }), { status: 302, retryAfter: null });
     assert.equal(got.length, 2);
     assert.deepEqual(await deliver(`http://127.0.0.1:${port}/slow`, body, {}, { allowPrivate: true, timeoutMs: 200 }), { error: "timeout" });
+    // The server stopping ends one at once.
+    const stop = new AbortController();
+    const began = Date.now();
+    setTimeout(() => stop.abort(), 100);
+    assert.deepEqual(await deliver(`http://127.0.0.1:${port}/slow`, body, {}, { allowPrivate: true, signal: stop.signal }), { error: "timeout" });
+    assert.ok(Date.now() - began < 5_000);
   } finally {
     server.closeAllConnections();
     server.close();
@@ -164,13 +178,23 @@ test("hooks are an admin's, need the feature, and say their secret once", async 
   assert.equal("secret" in listed[0], false);
   const rotated = await call(ADMIN, "POST", `/outcomes/alerts/hooks/${made.body.id}/secret`);
   assert.notEqual(rotated.body.secret, made.body.secret);
-  // At most ten.
-  for (let i = 1; i < 10; i++) assert.equal((await call(ADMIN, "POST", "/outcomes/alerts/hooks", { url: `https://h${i}.example.com/`, events: ["revert"] })).status, 201);
-  assert.equal(await bad({ url: "https://h11.example.com/", events: ["revert"] }), "too_many_hooks");
+  // At most ten, however many are asked for at once.
+  const many = await Promise.all(Array.from({ length: 12 }, (_, i) => call(ADMIN, "POST", "/outcomes/alerts/hooks", { url: `https://h${i}.example.com/`, events: ["revert"] })));
+  assert.deepEqual([many.filter((r) => r.status === 201).length, many.filter((r) => r.body.code === "too_many_hooks").length], [9, 3]);
+  // Only an admin changes them.
+  assert.equal((await call(member, "POST", "/outcomes/alerts/hooks", { url: "https://m.example.com/", events: ["revert"] })).body.code, "admins_only");
+  assert.equal((await call(member, "PATCH", `/outcomes/alerts/hooks/${made.body.id}`, { fix_count: 5 })).body.code, "admins_only");
+  assert.equal((await call(member, "DELETE", `/outcomes/alerts/hooks/${made.body.id}`)).body.code, "admins_only");
+  assert.equal((await call(member, "POST", `/outcomes/alerts/hooks/${made.body.id}/test`)).body.code, "admins_only");
+  assert.equal((await call(member, "GET", "/outcomes/alerts/deliveries")).body.code, "admins_only");
   for (const hook of (await call(ADMIN, "GET", "/outcomes/alerts/hooks")).body.hooks.filter((x: any) => x.id !== made.body.id)) {
     assert.equal((await call(ADMIN, "DELETE", `/outcomes/alerts/hooks/${hook.id}`)).status, 200);
   }
-  // A test is queued for the job, which sends it signed with the secret now.
+  // A test is queued for the job, which sends it signed with the secret now. At most three wait.
+  assert.equal((await call(ADMIN, "POST", `/outcomes/alerts/hooks/${made.body.id}/test`)).status, 202);
+  for (let i = 0; i < 2; i++) assert.equal((await call(ADMIN, "POST", `/outcomes/alerts/hooks/${made.body.id}/test`)).status, 202);
+  assert.equal((await call(ADMIN, "POST", `/outcomes/alerts/hooks/${made.body.id}/test`)).body.code, "tests_pending");
+  await db.query(`DELETE FROM ee_outcome_alerts WHERE kind = 'test'`);
   assert.equal((await call(ADMIN, "POST", `/outcomes/alerts/hooks/${made.body.id}/test`)).status, 202);
   const out = sender();
   await alertRun(org, ent, { now: () => clock.now, send: out.send });
@@ -259,6 +283,167 @@ test("a delivery that fails is tried again later and later, once at a time, and 
   const on = await call(ADMIN, "PATCH", `/outcomes/alerts/hooks/${id}`, { enabled: true });
   assert.equal(on.body.disabled_at, null);
   assert.equal(on.body.events_since.revert, clock.now.toISOString());
+});
+
+/** A hook of its own for a test, answered by `answer` (the time's status): its id. */
+async function hookFor(name: string, events = ["revert"]) {
+  const made = await call(ADMIN, "POST", "/outcomes/alerts/hooks", { url: `https://${name}.example.com/`, events });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  return made.body.id as string;
+}
+let queuedSoFar = 0;
+const queued = (hook: string, n: number, kind = "test") =>
+  db.query(
+    `INSERT INTO ee_outcome_alerts (org_id, hook_id, kind, repo, number, sha, next_at, created_at)
+     SELECT 'default', $1, $3, '', 0, 'q' || lpad((g + $5::int)::text, 6, '0'), $2::timestamptz, $2::timestamptz FROM generate_series(1, $4::int) g`,
+    [hook, new Date(clock.now.getTime() - 60_000).toISOString(), kind, n, (queuedSoFar += n) - n],
+  );
+const rows = (hook: string) => db.query<{ status: string; attempts: number; last_error: string | null; next_at: Date }>(`SELECT status, attempts, last_error, next_at FROM ee_outcome_alerts WHERE hook_id = $1 ORDER BY sha`, [hook]);
+const forget = async (...hooks: string[]) => {
+  for (const id of hooks) await call(ADMIN, "DELETE", `/outcomes/alerts/hooks/${id}`);
+};
+const answering = (status: () => number, retryAfter: () => string | null = () => null) => {
+  const sent: { url: string; body: any; headers: Record<string, string> }[] = [];
+  return { sent, send: async (url: string, body: string, headers: Record<string, string>) => (sent.push({ url, body: JSON.parse(body), headers }), { status: status(), retryAfter: retryAfter() }) };
+};
+const later = (ms: number) => (clock.now = new Date(clock.now.getTime() + ms));
+
+test("a run claims a few at a time and sends at most 20, and two at once send each once", async () => {
+  const id = await hookFor("batch");
+  await queued(id, 25);
+  const one = answering(() => 204);
+  await alertRun(org, ent, { now: () => clock.now, send: one.send });
+  assert.equal(one.sent.length, 20);
+  const two = answering(() => 204);
+  await Promise.all([alertRun(org, ent, { now: () => clock.now, send: two.send }), alertRun(org, ent, { now: () => clock.now, send: two.send })]);
+  assert.equal(two.sent.length, 5);
+  assert.equal(new Set([...one.sent, ...two.sent].map((s) => s.body.delivery)).size, 25);
+  await forget(id);
+});
+
+test("a delivery is tried again on the schedule, as long as Retry-After asks within it, then has failed", async () => {
+  const id = await hookFor("retry");
+  await queued(id, 1);
+  const waits: number[] = [];
+  let ask: string | null = null;
+  const failing = answering(() => 503, () => ask);
+  for (let attempt = 0; attempt < 7; attempt++) {
+    if (attempt === 1) ask = "7200";
+    if (attempt === 2) ask = "999999";
+    if (attempt === 3) ask = null;
+    await alertRun(org, ent, { now: () => clock.now, send: failing.send });
+    const [row] = await rows(id);
+    assert.equal(Number(row!.attempts), attempt + 1);
+    if (row!.status === "failed") break;
+    waits.push(new Date(row!.next_at).getTime() - clock.now.getTime());
+    clock.now = new Date(row!.next_at);
+  }
+  // 1 minute; asked 2 hours over 5 minutes; asked days, held to 12 hours; then 2, 6 and 12 hours.
+  assert.deepEqual(waits.map((ms) => ms / 60_000), [1, 120, 720, 120, 360, 720]);
+  assert.deepEqual((await rows(id)).map((r) => [r.status, Number(r.attempts), r.last_error]), [["failed", 7, "http_503"]]);
+  // A refusal, or an answer to go elsewhere, fails at once.
+  for (const [status, error] of [[400, "http_400"], [302, "redirect"]] as const) {
+    await db.query(`DELETE FROM ee_outcome_alerts WHERE hook_id = $1`, [id]);
+    await queued(id, 1);
+    await alertRun(org, ent, { now: () => clock.now, send: answering(() => status).send });
+    assert.deepEqual((await rows(id)).map((r) => [r.status, Number(r.attempts), r.last_error]), [["failed", 1, error]]);
+  }
+  await forget(id);
+});
+
+test("a hook is turned off after 3 days of failing, not for one failure days after another", async () => {
+  const id = await hookFor("streak");
+  const state = async () => (await call(ADMIN, "GET", "/outcomes/alerts/hooks")).body.hooks.find((h: any) => h.id === id);
+  const once = async (status: number) => {
+    await db.query(`DELETE FROM ee_outcome_alerts WHERE hook_id = $1`, [id]);
+    await queued(id, 1);
+    await alertRun(org, ent, { now: () => clock.now, send: answering(() => status).send });
+  };
+  await once(400);
+  later(5 * 86_400_000);
+  // Days later, one more: the days between said nothing, so it starts again.
+  await once(503);
+  assert.equal((await state()).disabled_at, null);
+  assert.equal((await state()).failing_since, clock.now.toISOString());
+  // Then failing every half day for 3 days: off.
+  for (let i = 0; i < 6; i++) {
+    later(12 * 3_600_000);
+    await once(400);
+  }
+  assert.ok((await state()).disabled_at);
+  // A success ends a streak: on again, and failing again only from then.
+  await call(ADMIN, "PATCH", `/outcomes/alerts/hooks/${id}`, { enabled: true });
+  await once(204);
+  assert.equal((await state()).failing_since, null);
+  await forget(id);
+});
+
+test("what a hook turned off left waiting fails and stands in no one's way, and a batch sees its hook as it is now", async () => {
+  const off = await hookFor("stale");
+  const live = await hookFor("live");
+  // Raised while it was read as on, then turned off around the run: five waiting, older than anything due.
+  await queued(off, 5, "revert");
+  await db.query(`UPDATE ee_outcome_alert_hooks SET disabled_at = now() WHERE id = $1`, [off]);
+  later(60_000);
+  await queued(live, 1);
+  const out = answering(() => 204);
+  await alertRun(org, ent, { now: () => clock.now, send: out.send });
+  assert.deepEqual(out.sent.map((s) => s.url), ["https://live.example.com/"]);
+  assert.deepEqual([...new Set((await rows(off)).map((r) => `${r.status} ${r.last_error}`))], ["failed disabled"]);
+  // On again: what came before is not sent.
+  await call(ADMIN, "PATCH", `/outcomes/alerts/hooks/${off}`, { enabled: true });
+  const after = answering(() => 204);
+  await alertRun(org, ent, { now: () => clock.now, send: after.send });
+  assert.equal(after.sent.length, 0);
+  // Gone (410) at the first of a batch: the rest of the batch is not sent.
+  await queued(live, 3);
+  const gone = answering(() => 410);
+  await alertRun(org, ent, { now: () => clock.now, send: gone.send });
+  assert.equal(gone.sent.length, 1);
+  assert.deepEqual((await rows(live)).filter((r) => r.status === "pending"), []);
+  // A secret rotated meanwhile: the next of a batch is signed with the new one.
+  await call(ADMIN, "PATCH", `/outcomes/alerts/hooks/${live}`, { enabled: true });
+  await queued(off, 2, "test");
+  let secret = "";
+  const rotating = {
+    sent: [] as string[],
+    send: async (_url: string, body: string, headers: Record<string, string>) => {
+      rotating.sent.push(headers["sessionly-signature"]!);
+      if (!secret) secret = (await call(ADMIN, "POST", `/outcomes/alerts/hooks/${off}/secret`)).body.secret;
+      else assert.equal(headers["sessionly-signature"], signature(secret, Number(headers["sessionly-signature"]!.slice(2, 12)), body));
+      return { status: 204, retryAfter: null };
+    },
+  };
+  await alertRun(org, ent, { now: () => clock.now, send: rotating.send });
+  assert.equal(rotating.sent.length, 2);
+  await forget(off, live);
+});
+
+test("a failed merge is told once its session is matched, whichever came first", async () => {
+  const id = await hookFor("late", ["base_red"]);
+  const repo = "github.com/acme/late";
+  await merged(repo, 1, 1, [file("d.ts", 31, 32, 33)], { merge_commit_sha: sha(950) });
+  assert.equal((await call(ADMIN, "PUT", "/prs/ci", { repo, heads: [], merges: [{ number: 1, sha: sha(950), state: "failure", failed: 2, total: 2, cancelled: 0 }] })).body.merges, 1);
+  const before = answering(() => 204);
+  for (let i = 0; i < 7; i++) {
+    later(60_000);
+    await alertRun(org, ent, { now: () => clock.now, send: before.send });
+  }
+  assert.equal(before.sent.filter((s) => s.body.repo === repo).length, 0);
+  // The session comes in after: matched, and told.
+  assert.equal((await upload(repo, "s9", "claude-code", [file("d.ts", 31, 32, 33)])).status, 200);
+  const matched = await call(ADMIN, "POST", "/prs/match", { repo, number: 1 });
+  assert.equal(matched.status, 200, JSON.stringify(matched.body));
+  assert.equal((await db.query(`SELECT 1 FROM pull_sessions WHERE repo = $1`, [repo])).length, 1);
+  const after = answering(() => 204);
+  later(60_000);
+  await alertRun(org, ent, { now: () => clock.now, send: after.send });
+  // To this hook, and to the first (on for every event): each told once.
+  assert.deepEqual(after.sent.filter((s) => s.body.repo === repo).map((s) => [s.url, s.body.event]).sort(), [
+    ["https://hooks.example.com/sessionly/token123", "base_red"],
+    ["https://late.example.com/", "base_red"],
+  ]);
+  await forget(id);
 });
 
 test("once the license lapses past its grace, nothing is sent and what waits fails", async () => {

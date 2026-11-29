@@ -19,8 +19,9 @@ const WITHIN_MS = 30 * 24 * 3600_000;
 const OVERLAP_MS = 5 * 60_000;
 /** Attempts after the first, and when: then it has failed. */
 const RETRIES_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 3600_000, 6 * 3600_000, 12 * 3600_000];
-/** A hook failing this long is turned off. */
+/** A hook failing this long is turned off: every delivery of it failing, none a day apart from the one before. */
 const FAILING_MS = 3 * 24 * 3600_000;
+const STREAK_GAP_MS = 24 * 3600_000;
 /** Deliveries done, kept this long: longer than an event's time may be from now, so none is sent twice. */
 const KEPT_MS = 90 * 24 * 3600_000;
 /** Claimed at once, and for how long. */
@@ -176,7 +177,7 @@ export function outcomeAlertsApi(ent: Entitlements, settings: AlertSettings = {}
       await db.query(
         `UPDATE ee_outcome_alert_hooks SET url = $3, events = $4::jsonb, events_since = $5::jsonb, fix_count = $6, likely_only = $7,
            disabled_at = CASE WHEN $8::boolean IS NULL THEN disabled_at WHEN $8 THEN NULL ELSE coalesce(disabled_at, $9::timestamptz) END,
-           failing_since = CASE WHEN $8 THEN NULL ELSE failing_since END,
+           failing_since = CASE WHEN $8 THEN NULL ELSE failing_since END, last_failed_at = CASE WHEN $8 THEN NULL ELSE last_failed_at END,
            updated_by = $10, updated_at = $9::timestamptz
          WHERE org_id = $1 AND id = $2`,
         [
@@ -261,6 +262,21 @@ export function outcomeAlertsApi(ent: Entitlements, settings: AlertSettings = {}
 export const deliveryId = (org: string, hook: string, kind: string, repo: string, number: number, sha: string) =>
   `dlv_${createHash("sha256").update([org, hook, kind, repo, number, sha].join("\n")).digest("hex").slice(0, 32)}`;
 
+/**
+ * A delivery waiting that is no longer to be sent: its hook turned off, its event turned off, or
+ * raised before its event was last turned on (by a run that read the hook before). Of `a`, `h`.
+ */
+const STALE = `(h.disabled_at IS NOT NULL OR (a.kind <> 'test' AND (NOT (h.events ? a.kind) OR a.created_at < (h.events_since->>a.kind)::timestamptz)))`;
+
+async function failStale(db: OrgDb, at: string) {
+  await db.query(
+    `UPDATE ee_outcome_alerts a SET status = 'failed', last_error = 'disabled', finished_at = $2::timestamptz, claimed_until = NULL, claimed_by = NULL
+     FROM ee_outcome_alert_hooks h
+     WHERE a.org_id = $1 AND h.org_id = a.org_id AND h.id = a.hook_id AND a.status = 'pending' AND ${STALE}`,
+    [db.orgId, at],
+  );
+}
+
 async function failPending(db: OrgDb, where: string, params: unknown[], why: string, at: string) {
   await db.query(
     `UPDATE ee_outcome_alerts SET status = 'failed', last_error = $${params.length + 2}, finished_at = $${params.length + 3}::timestamptz, claimed_until = NULL, claimed_by = NULL
@@ -272,7 +288,7 @@ async function failPending(db: OrgDb, where: string, params: unknown[], why: str
 /** What a run of the alerts job is given: the time, and how it sends (a test sends nothing). */
 export interface AlertDeps {
   now?: () => Date;
-  send?: (url: string, body: string, headers: Record<string, string>) => Promise<Sent>;
+  send?: (url: string, body: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<Sent>;
   allowPrivate?: boolean;
 }
 
@@ -296,44 +312,62 @@ export async function alertRun(org: OrgScope, ent: Entitlements, deps: AlertDeps
     await org.inOrg((db) => failPending(db, "", [], "license", at));
     return;
   }
+  // What a hook turned off (or its event) left waiting: failed, so it never stands in the way of what is due.
+  await org.inOrg((db) => failStale(db, at));
   const live = hooks.filter((h) => !h.disabled_at && h.events.length > 0);
-  if (live.length > 0) await look(org, live, started);
+  if (live.length > 0 && !signal?.aborted) await look(org, live, started, now);
   await org.inOrg((db) =>
     db.query(`DELETE FROM ee_outcome_alerts WHERE org_id = $1 AND status <> 'pending' AND finished_at < $2::timestamptz`, [db.orgId, new Date(started.getTime() - KEPT_MS).toISOString()]),
   );
-  await send(org, deps, started, signal);
+  await send(org, deps, signal);
 }
 
 /**
- * Look for the events stored since the last look (a little before it, for rows stored
- * meanwhile), each counted when its own time, which does not move, is on or after its hook's
- * `events_since` for it and within 30 days.
+ * Look for events, each counted when its own time, which does not move, is on or after its
+ * hook's `events_since` for it and within 30 days. Reverts and fixes: of the pull requests a later
+ * commit was stored for, or that were matched again, since the last look (a little before it, for
+ * rows stored meanwhile; by the database's clock, which wrote them). A failed merge: every one in
+ * the time its hooks take in, as what makes it count (a session matched, its CI read) may come
+ * in either order. Each is raised once a hook (`ON CONFLICT`), while the hook is on.
  */
-async function look(org: OrgScope, hooks: Hook[], started: Date) {
+async function look(org: OrgScope, hooks: Hook[], started: Date, now: () => Date) {
   const nowMs = started.getTime();
   const floor = nowMs - WITHIN_MS;
-  const last = await org.inOrg(async (db) => {
-    const [row] = await db.query<{ scanned_at: unknown }>(`SELECT scanned_at FROM ee_outcome_alert_scans WHERE org_id = $1`, [db.orgId]);
-    return row ? time(row.scanned_at) : null;
-  });
-  const from = new Date(Math.max(floor, last == null ? floor : last - OVERLAP_MS)).toISOString();
-  const kept = `EXISTS (SELECT 1 FROM pull_sessions s WHERE s.org_id = p.org_id AND s.repo = p.repo AND s.number = p.number AND ${KEPT})`;
   const sinceOf = (hook: Hook, event: AlertEvent) => Math.max(floor, hook.events_since[event] ? time(hook.events_since[event]) : nowMs);
+  const earliest = (events: AlertEvent[]) => {
+    const times = hooks.flatMap((h) => events.filter((e) => h.events.includes(e)).map((e) => sinceOf(h, e)));
+    return times.length === 0 ? null : new Date(Math.min(...times)).toISOString();
+  };
+  const { last, dbNow } = await org.inOrg(async (db) => {
+    const [row] = await db.query<{ scanned_at: unknown; now: unknown }>(
+      `SELECT (SELECT scanned_at FROM ee_outcome_alert_scans WHERE org_id = $1) AS scanned_at, clock_timestamp() AS now`,
+      [db.orgId],
+    );
+    return { last: row?.scanned_at == null ? null : time(row.scanned_at), dbNow: iso(row!.now)! };
+  });
+  const from = new Date(last == null ? time(dbNow) - WITHIN_MS : last - OVERLAP_MS).toISOString();
+  const kept = `EXISTS (SELECT 1 FROM pull_sessions s WHERE s.org_id = p.org_id AND s.repo = p.repo AND s.number = p.number AND ${KEPT})`;
   const raise = async (db: OrgDb, hook: Hook, kind: AlertEvent, repo: string, number: number, sha: string) => {
+    // Only while the hook is on: one turned off meanwhile has nothing raised for it.
     await db.query(
       `INSERT INTO ee_outcome_alerts (org_id, hook_id, kind, repo, number, sha, next_at, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $7::timestamptz) ON CONFLICT DO NOTHING`,
-      [db.orgId, hook.id, kind, repo, number, sha, started.toISOString()],
+       SELECT $1, $2, $3, $4, $5, $6, $7::timestamptz, $7::timestamptz WHERE EXISTS (
+         SELECT 1 FROM ee_outcome_alert_hooks WHERE org_id = $1 AND id = $2 AND disabled_at IS NULL AND events ? $3)
+       ON CONFLICT DO NOTHING`,
+      // Raised now, after the hook was read: one an event was turned on for since is not taken as from before.
+      [db.orgId, hook.id, kind, repo, number, sha, now().toISOString()],
     );
   };
-  // Reverts and fixes: of the pull requests a later commit was stored for since.
-  if (hooks.some((h) => h.events.includes("revert") || h.events.includes("fixes"))) {
+  const changedSince = earliest(["revert", "fixes"]);
+  if (changedSince) {
     const changed = await org.inOrg((db) =>
       db.query<{ repo: string; number: number; merged_at: unknown }>(
-        `SELECT DISTINCT c.repo, c.number, p.merged_at FROM pull_outcome_commits c JOIN pull_requests p ON p.org_id = c.org_id AND p.repo = c.repo AND p.number = c.number
-         WHERE c.org_id = $1 AND c.kind IN ('revert', 'fix') AND c.stored_at >= $2::timestamptz AND c.landed_at >= $3::timestamptz
-           AND p.state = 'merged' AND p.merged_at IS NOT NULL AND ${kept}`,
-        [db.orgId, from, new Date(floor).toISOString()],
+        `SELECT p.repo, p.number, p.merged_at FROM pull_requests p
+         WHERE p.org_id = $1 AND p.state = 'merged' AND p.merged_at IS NOT NULL
+           AND EXISTS (SELECT 1 FROM pull_outcome_commits c WHERE c.org_id = p.org_id AND c.repo = p.repo AND c.number = p.number
+             AND c.kind IN ('revert', 'fix') AND c.landed_at >= $3::timestamptz AND (c.stored_at >= $2::timestamptz OR p.matched_at >= $2::timestamptz))
+           AND ${kept}`,
+        [db.orgId, from, changedSince],
       ),
     );
     for (const pull of changed) {
@@ -343,7 +377,8 @@ async function look(org: OrgScope, hooks: Hook[], started: Date) {
         const counted = outcomes.commits.filter((c) => c.counted);
         for (const hook of hooks) {
           if (hook.events.includes("revert")) {
-            for (const c of counted.filter((c) => c.kind === "revert" && time(c.landed_at) >= sinceOf(hook, "revert"))) {
+            // A revert relanded is no revert any more, as the pull request's page has it.
+            for (const c of counted.filter((c) => c.kind === "revert" && c.relanded_at == null && time(c.landed_at) >= sinceOf(hook, "revert"))) {
               await raise(db, hook, "revert", pull.repo, Number(pull.number), c.sha);
             }
           }
@@ -361,15 +396,14 @@ async function look(org: OrgScope, hooks: Hook[], started: Date) {
       });
     }
   }
-  // The commit a pull request was merged as, whose CI failed, read since.
-  if (hooks.some((h) => h.events.includes("base_red"))) {
+  const redSince = earliest(["base_red"]);
+  if (redSince) {
     await org.inOrg(async (db) => {
       const red = await db.query<{ repo: string; number: number; sha: string; known_at: unknown }>(
         `SELECT p.repo, p.number, p.merge_commit_sha AS sha, coalesce(p.merge_known_at, p.merged_at) AS known_at FROM pull_requests p
          WHERE p.org_id = $1 AND p.state = 'merged' AND p.merge_commit_sha IS NOT NULL AND p.merge_ci->>'state' = 'failure'
-           AND (CASE WHEN p.merge_ci->>'checked_at' ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN (p.merge_ci->>'checked_at')::timestamptz END) >= $2::timestamptz
-           AND coalesce(p.merge_known_at, p.merged_at) >= $3::timestamptz AND ${kept}`,
-        [db.orgId, from, new Date(floor).toISOString()],
+           AND coalesce(p.merge_known_at, p.merged_at) >= $2::timestamptz AND ${kept}`,
+        [db.orgId, redSince],
       );
       for (const pull of red) {
         for (const hook of hooks.filter((h) => h.events.includes("base_red") && time(pull.known_at) >= sinceOf(h, "base_red"))) {
@@ -381,7 +415,7 @@ async function look(org: OrgScope, hooks: Hook[], started: Date) {
   await org.inOrg((db) =>
     db.query(
       `INSERT INTO ee_outcome_alert_scans (org_id, scanned_at) VALUES ($1, $2::timestamptz) ON CONFLICT (org_id) DO UPDATE SET scanned_at = EXCLUDED.scanned_at`,
-      [db.orgId, started.toISOString()],
+      [db.orgId, dbNow],
     ),
   );
 }
@@ -432,6 +466,7 @@ async function payloadOf(db: OrgDb, due: Due, nowMs: number): Promise<{ body: Re
     const c = counted.find((c) => c.sha === due.sha && c.kind === "revert");
     // Read again from the merge: its rows come back once the reading is done.
     if (!c) return pull.outcomes_scanned_until == null ? { later: true } : { dropped: "the revert is no longer counted" };
+    if (c.relanded_at != null) return { dropped: "the revert was relanded" };
     return { body: { ...base, commit: { sha: c.sha, url: c.url, kind: c.kind, signals: c.signals, landed_at: c.landed_at, agent_lines: c.agent_lines } } };
   }
   const end = time(pull.merged_at) + 7 * DAY;
@@ -449,31 +484,34 @@ function retryAt(attempts: number, nowMs: number, retryAfter: string | null): nu
 }
 
 /** Send what is due, a few at a time under a lease of this run's, each outside any transaction. */
-async function send(org: OrgScope, deps: AlertDeps, started: Date, signal?: AbortSignal) {
+async function send(org: OrgScope, deps: AlertDeps, signal?: AbortSignal) {
   const now = deps.now ?? (() => new Date());
-  const sender = deps.send ?? ((url, body, headers) => deliver(url, body, headers, { allowPrivate: deps.allowPrivate }));
+  const sender = deps.send ?? ((url, body, headers, stop) => deliver(url, body, headers, { allowPrivate: deps.allowPrivate, signal: stop }));
   const lease = randomUUID();
   let sent = 0;
   while (sent < MOST_A_RUN && !signal?.aborted) {
     const at = now();
+    // The rows picked first, once (a CTE, so not again for each row updated), then claimed: at most a batch.
     const claimed = await org.inOrg((db) =>
-      db.query<Due & { url: string; secret: string }>(
-        `UPDATE ee_outcome_alerts a SET claimed_until = $2::timestamptz, claimed_by = $3
-         FROM ee_outcome_alert_hooks h
-         WHERE a.org_id = $1 AND h.org_id = a.org_id AND h.id = a.hook_id AND h.disabled_at IS NULL
-           AND (a.org_id, a.hook_id, a.kind, a.repo, a.number, a.sha) IN (
-             SELECT org_id, hook_id, kind, repo, number, sha FROM ee_outcome_alerts
-             WHERE org_id = $1 AND status = 'pending' AND next_at <= $4::timestamptz AND (claimed_until IS NULL OR claimed_until < $4::timestamptz)
-             ORDER BY next_at LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)
-         RETURNING a.hook_id, a.kind, a.repo, a.number, a.sha, a.attempts, h.url, h.secret`,
+      db.query<Due>(
+        `WITH due AS MATERIALIZED (
+           SELECT a.hook_id, a.kind, a.repo, a.number, a.sha FROM ee_outcome_alerts a
+           JOIN ee_outcome_alert_hooks h ON h.org_id = a.org_id AND h.id = a.hook_id
+           WHERE a.org_id = $1 AND a.status = 'pending' AND a.next_at <= $4::timestamptz AND (a.claimed_until IS NULL OR a.claimed_until < $4::timestamptz)
+             AND NOT ${STALE}
+           ORDER BY a.next_at LIMIT ${Math.min(BATCH, MOST_A_RUN - sent)} FOR UPDATE OF a SKIP LOCKED)
+         UPDATE ee_outcome_alerts a SET claimed_until = $2::timestamptz, claimed_by = $3 FROM due
+         WHERE a.org_id = $1 AND a.hook_id = due.hook_id AND a.kind = due.kind AND a.repo = due.repo AND a.number = due.number AND a.sha = due.sha
+         RETURNING a.hook_id, a.kind, a.repo, a.number, a.sha, a.attempts`,
         [org.id, new Date(at.getTime() + LEASE_MS).toISOString(), lease, at.toISOString()],
       ),
     );
     if (claimed.length === 0) return;
     for (const due of claimed) {
+      // Stopping: what is claimed and not sent is sent by a later run, once its lease is out.
+      if (signal?.aborted) return;
       sent += 1;
       const key = [due.hook_id, due.kind, due.repo, Number(due.number), due.sha];
-      const made = await org.inOrg((db) => payloadOf(db, { ...due, number: Number(due.number) }, now().getTime()));
       // Kept only while this run's lease holds: another that took it over records its own.
       const record = (set: string, params: unknown[]) =>
         org.inOrg((db) =>
@@ -483,7 +521,20 @@ async function send(org: OrgScope, deps: AlertDeps, started: Date, signal?: Abor
             [db.orgId, ...key, lease, ...params],
           ),
         );
+      // The hook as it is now, not as claimed: turned off, removed or given a new secret since, by this batch or an admin.
+      const { hook, made } = await org.inOrg(async (db) => {
+        const [hook] = await db.query<{ url: string; secret: string }>(
+          `SELECT h.url, h.secret FROM ee_outcome_alerts a JOIN ee_outcome_alert_hooks h ON h.org_id = a.org_id AND h.id = a.hook_id
+           WHERE a.org_id = $1 AND a.hook_id = $2 AND a.kind = $3 AND a.repo = $4 AND a.number = $5 AND a.sha = $6 AND NOT ${STALE}`,
+          [db.orgId, ...key],
+        );
+        return { hook, made: hook ? await payloadOf(db, { ...due, number: Number(due.number) }, now().getTime()) : null };
+      });
       const doneAt = now().toISOString();
+      if (!hook || !made) {
+        await record(`status = 'failed', last_error = 'disabled', finished_at = $8::timestamptz`, [doneAt]);
+        continue;
+      }
       if ("dropped" in made) {
         await record(`status = 'dropped', last_error = $8, finished_at = $9::timestamptz`, [made.dropped, doneAt]);
         continue;
@@ -494,18 +545,24 @@ async function send(org: OrgScope, deps: AlertDeps, started: Date, signal?: Abor
       }
       const body = JSON.stringify(made.body);
       const t = Math.floor(now().getTime() / 1000);
-      const answer = await sender(due.url, body, {
-        "user-agent": "sessionly-alerts",
-        "sessionly-event": due.kind,
-        "sessionly-delivery": String(made.body.delivery),
-        "sessionly-signature": signature(due.secret, t, body),
-      });
+      const answer = await sender(
+        hook.url,
+        body,
+        {
+          "user-agent": "sessionly-alerts",
+          "sessionly-event": due.kind,
+          "sessionly-delivery": String(made.body.delivery),
+          "sessionly-signature": signature(hook.secret, t, body),
+        },
+        signal,
+      );
       const attempts = Number(due.attempts) + 1;
       const nowMs = now().getTime();
+      const sentAt = new Date(nowMs).toISOString();
       const status = "status" in answer ? answer.status : null;
       if (status !== null && status >= 200 && status < 300) {
-        await record(`status = 'sent', attempts = $8, last_status = $9, last_error = NULL, finished_at = $10::timestamptz`, [attempts, status, doneAt]);
-        await org.inOrg((db) => db.query(`UPDATE ee_outcome_alert_hooks SET failing_since = NULL WHERE org_id = $1 AND id = $2`, [db.orgId, due.hook_id]));
+        await record(`status = 'sent', attempts = $8, last_status = $9, last_error = NULL, finished_at = $10::timestamptz`, [attempts, status, sentAt]);
+        await org.inOrg((db) => db.query(`UPDATE ee_outcome_alert_hooks SET failing_since = NULL, last_failed_at = NULL WHERE org_id = $1 AND id = $2`, [db.orgId, due.hook_id]));
         continue;
       }
       const error = "error" in answer ? answer.error : status !== null && status >= 300 && status < 400 ? "redirect" : `http_${status}`;
@@ -513,16 +570,21 @@ async function send(org: OrgScope, deps: AlertDeps, started: Date, signal?: Abor
       const again = "error" in answer ? answer.error !== "address_refused" : [408, 425, 429].includes(status!) || status! >= 500;
       const next = again ? retryAt(attempts, nowMs, "status" in answer ? answer.retryAfter : null) : null;
       if (next !== null) await record(`attempts = $8, last_status = $9, last_error = $10, next_at = $11::timestamptz`, [attempts, status, error, new Date(next).toISOString()]);
-      else await record(`status = 'failed', attempts = $8, last_status = $9, last_error = $10, finished_at = $11::timestamptz`, [attempts, status, error, doneAt]);
-      // A hook failing for days, or told it is gone (410), is turned off.
+      else await record(`status = 'failed', attempts = $8, last_status = $9, last_error = $10, finished_at = $11::timestamptz`, [attempts, status, error, sentAt]);
+      // A hook failing for days on end, or told it is gone (410), is turned off. A failure a day after
+      // the one before starts the days again: deliveries are seldom, and one failing then says
+      // nothing of the days between.
       await org.inOrg(async (db) => {
-        const [hook] = await db.query<{ failing_since: unknown }>(
-          `UPDATE ee_outcome_alert_hooks SET failing_since = coalesce(failing_since, $3::timestamptz) WHERE org_id = $1 AND id = $2 RETURNING failing_since`,
-          [db.orgId, due.hook_id, doneAt],
+        const [streak] = await db.query<{ failing_since: unknown }>(
+          `UPDATE ee_outcome_alert_hooks SET
+             failing_since = CASE WHEN failing_since IS NULL OR last_failed_at IS NULL OR last_failed_at < $4::timestamptz THEN $3::timestamptz ELSE failing_since END,
+             last_failed_at = $3::timestamptz
+           WHERE org_id = $1 AND id = $2 RETURNING failing_since`,
+          [db.orgId, due.hook_id, sentAt, new Date(nowMs - STREAK_GAP_MS).toISOString()],
         );
-        if (status === 410 || (hook && nowMs - time(hook.failing_since) >= FAILING_MS)) {
-          await db.query(`UPDATE ee_outcome_alert_hooks SET disabled_at = $3::timestamptz WHERE org_id = $1 AND id = $2 AND disabled_at IS NULL`, [db.orgId, due.hook_id, doneAt]);
-          await failPending(db, `AND hook_id = $2`, [due.hook_id], status === 410 ? "gone" : "failing", doneAt);
+        if (status === 410 || (streak && nowMs - time(streak.failing_since) >= FAILING_MS)) {
+          await db.query(`UPDATE ee_outcome_alert_hooks SET disabled_at = $3::timestamptz WHERE org_id = $1 AND id = $2 AND disabled_at IS NULL`, [db.orgId, due.hook_id, sentAt]);
+          await failPending(db, `AND hook_id = $2`, [due.hook_id], status === 410 ? "gone" : "failing", sentAt);
         }
       });
     }

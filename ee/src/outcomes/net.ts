@@ -27,19 +27,27 @@ const PRIVATE_V4: [string, number][] = [
   ["224.0.0.0", 4],
   ["240.0.0.0", 4],
 ];
-/** Of IPv6, only global unicast, less Teredo, documentation and 6to4: no unique-local, link-local, multicast, mapped or NAT64. */
+/** Of IPv6, only global unicast, less Teredo, benchmarking, documentation and 6to4: no unique-local, link-local, multicast, mapped or NAT64. */
 const GLOBAL_V6: [string, number] = ["2000::", 3];
 const NOT_GLOBAL_V6: [string, number][] = [
   ["2001::", 32],
+  ["2001:2::", 48],
   ["2001:db8::", 32],
   ["2002::", 16],
+  ["3fff::", 20],
 ];
-/** Never, even where private addresses are allowed: a cloud's metadata, and "this host". */
+/** Never, even where private addresses are allowed: a cloud's metadata (AWS, GCP, Alibaba, link-local), and "this host". */
 const NEVER_V4: [string, number][] = [
   ["169.254.0.0", 16],
   ["0.0.0.0", 8],
+  ["100.100.100.200", 32],
 ];
-const NEVER_V6: [string, number] = ["fe80::", 10];
+const NEVER_V6: [string, number][] = [
+  ["fe80::", 10],
+  ["::", 128],
+  ["fd00:ec2::", 32],
+  ["fd20:ce::", 32],
+];
 
 const blocks = (v4: [string, number][], v6: [string, number][] = []) => {
   const list = new BlockList();
@@ -50,7 +58,7 @@ const blocks = (v4: [string, number][], v6: [string, number][] = []) => {
 const PRIVATE = blocks(PRIVATE_V4);
 const GLOBAL = blocks([], [GLOBAL_V6]);
 const NOT_GLOBAL = blocks([], NOT_GLOBAL_V6);
-const NEVER = blocks(NEVER_V4, [NEVER_V6]);
+const NEVER = blocks(NEVER_V4, NEVER_V6);
 
 /** An IPv6 address that is an IPv4 one written so (`::ffff:10.0.0.1`), as IPv4; else as it is. */
 function asWritten(address: string): { address: string; family: "ipv4" | "ipv6" } {
@@ -59,11 +67,46 @@ function asWritten(address: string): { address: string; family: "ipv4" | "ipv6" 
   return { address, family: isIP(address) === 4 ? "ipv4" : "ipv6" };
 }
 
+/** An IPv6 address's eight 16-bit groups, a dotted IPv4 end read as two. */
+function groups(address: string): number[] | null {
+  let text = address;
+  const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(1).map(Number) as [number, number, number, number];
+    text = `${text.slice(0, dotted.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, tail, more] = text.split("::");
+  if (more !== undefined) return null;
+  const part = (t: string | undefined) => (t ? t.split(":").map((g) => parseInt(g, 16)) : []);
+  const left = part(head);
+  const right = part(tail);
+  const zeros = tail === undefined ? 0 : 8 - left.length - right.length;
+  const all = [...left, ...Array(Math.max(0, zeros)).fill(0), ...right];
+  return all.length === 8 && all.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? all : null;
+}
+
+/** The IPv4 address an IPv6 one carries (IPv4-compatible, mapped, translated, NAT64, 6to4), if any. */
+function carried(address: string): string | null {
+  const g = groups(address);
+  if (!g) return null;
+  const v4 = (hi: number, lo: number) => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+  const zero = (from: number, to: number) => g.slice(from, to).every((x) => x === 0);
+  if (zero(0, 5) && (g[5] === 0 || g[5] === 0xffff)) return v4(g[6]!, g[7]!);
+  if (zero(0, 4) && g[4] === 0xffff && g[5] === 0) return v4(g[6]!, g[7]!);
+  if (g[0] === 0x64 && g[1] === 0xff9b && (zero(2, 6) || g[2] === 1)) return v4(g[6]!, g[7]!);
+  if (g[0] === 0x2002) return v4(g[1]!, g[2]!);
+  return null;
+}
+
 /** Whether an alert may be sent to an address: one of the internet's, or (`allowPrivate`, self-hosted) any but metadata's. */
 export function addressAllowed(address: string, allowPrivate = false): boolean {
   if (isIP(address) === 0) return false;
   const { address: a, family } = asWritten(address);
   if (NEVER.check(a, family)) return false;
+  // Metadata's address inside an IPv6 one, which a network that translates would reach.
+  const inside = family === "ipv6" ? carried(a) : null;
+  // (`::1` and its like carry none: what they carry would be "this host", 0.0.0.0/8.)
+  if (inside && !inside.startsWith("0.") && NEVER.check(inside, "ipv4")) return false;
   if (allowPrivate) return true;
   if (family === "ipv4") return !PRIVATE.check(a, "ipv4");
   return GLOBAL.check(a, "ipv6") && !NOT_GLOBAL.check(a, "ipv6");
@@ -90,6 +133,11 @@ export function hookUrl(text: unknown, allowPrivate = false): { url: string } | 
   if (url.hash) return { problem: "a URL without a #fragment" };
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (isIP(host) && !addressAllowed(host, allowPrivate)) return { problem: "a URL of an address on the internet" };
+  // A name only a network of its own has: never the internet's, so refused now rather than at every delivery.
+  const name = host.replace(/\.$/, "").toLowerCase();
+  if (!isIP(host) && !allowPrivate && (!name.includes(".") || /(^|\.)(localhost|local|internal|intranet|lan|home\.arpa|localdomain)$/.test(name))) {
+    return { problem: "a URL of a name on the internet" };
+  }
   return { url: url.href };
 }
 
@@ -123,7 +171,12 @@ export function deliver(
   url: string,
   body: string,
   headers: Record<string, string>,
-  { allowPrivate = false, timeoutMs = 10_000, lookup = dnsLookup }: { allowPrivate?: boolean; timeoutMs?: number; lookup?: Lookup } = {},
+  {
+    allowPrivate = false,
+    timeoutMs = 10_000,
+    lookup = dnsLookup,
+    signal,
+  }: { allowPrivate?: boolean; timeoutMs?: number; lookup?: Lookup; signal?: AbortSignal } = {},
 ): Promise<Sent> {
   return new Promise((resolve) => {
     let target: URL;
@@ -131,6 +184,11 @@ export function deliver(
       target = new URL(url);
     } catch {
       resolve({ error: "network" });
+      return;
+    }
+    // HTTPS, or HTTP where it is allowed now: a hook kept from when it was is not sent to in the clear.
+    if (target.protocol !== "https:" && !(allowPrivate && target.protocol === "http:")) {
+      resolve({ error: "address_refused" });
       return;
     }
     // Node connects to an address the URL names without asking `lookup`: checked here.
@@ -157,7 +215,8 @@ export function deliver(
         headers: { ...headers, "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) },
         agent: new module.Agent({ keepAlive: false }),
         lookup: guarded,
-        signal: AbortSignal.timeout(timeoutMs),
+        // Its time, or the server stopping.
+        signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
       },
       (response) => {
         const retryAfter = response.headers["retry-after"];
