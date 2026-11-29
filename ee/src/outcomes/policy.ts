@@ -15,8 +15,12 @@ const WORD_CHARACTERS = 32;
 const MOST_PATTERNS = 50;
 const PATTERN_CHARACTERS = 200;
 const MOST_STARS = 4;
-/** The most a policy sent may be: what the limits above allow, with room. */
-const MOST_BODY_BYTES = 32_768;
+/**
+ * The most a policy sent may be: what the limits above allow, with room, in any JSON that says
+ * it, every character escaped (`\uXXXX`, 6 bytes a UTF-16 unit) and laid out on lines included:
+ * check names 2 × 50 × 200 × 6 = 120,000 bytes, words 2 × 64 × 32 × 6 = 24,576.
+ */
+const MOST_BODY_BYTES = 256 * 1024;
 
 const FIELDS = ["fix_words", "bug_labels", "ci_ignore", "ci_only"] as const;
 type Field = (typeof FIELDS)[number];

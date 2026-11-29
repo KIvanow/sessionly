@@ -5625,8 +5625,10 @@ fi; done"#,
         };
         let started = Instant::now();
         world.measure_for(T0 + 8 * DAY, budget);
+        // Stopped after the budget (6 s), not waiting out a slow git (30 s): with room for a busy
+        // CI machine. That each slow repository had its 2 s, not more, the failures below say.
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_millis(7_500),
             "{:?}",
             started.elapsed()
         );

@@ -323,6 +323,28 @@ test("a scheduled run reads later commits after counting, and tells the server",
   await run({ ...env, SESSIONLY_FIX_WORDS: "fix" }, { api: github(), server: set, git: gitIn(h.r.dir, spawnSync), log() {} });
   assert.equal(asked, 1);
   assert.ok(!signalsOf(sent[0]).includes("fix_message"));
+  // Later commits and CI in one run: asked once for both, and each input it stands in for said once.
+  sent.length = 0;
+  asked = 0;
+  const ciSent = [];
+  const both = async (method, path, body) => {
+    if (path.startsWith("/prs/ci/due")) return { heads: [{ number: 1, sha: h.merge }], merges: [] };
+    if (path === "/prs/ci") return (ciSent.push(body), { heads: body.heads.length, merges: body.merges.length });
+    return set(method, path, body);
+  };
+  const checks = github();
+  const plain = checks.request;
+  checks.request = async (method, path) => {
+    if (/\/check-runs/.test(path)) return { total_count: 0, check_runs: [] };
+    if (/\/check-suites/.test(path)) return { total_count: 0, check_suites: [] };
+    if (/\/status/.test(path)) return { state: "pending", statuses: [] };
+    if (/\/actions\/runs/.test(path)) return { total_count: 0, workflow_runs: [] };
+    return plain(method, path);
+  };
+  const said = [];
+  await run({ ...env, SESSIONLY_CI: "true", SESSIONLY_FIX_WORDS: "fix" }, { api: checks, server: both, git: gitIn(h.r.dir, spawnSync), log: (line) => said.push(line), wait: async () => {} });
+  assert.deepEqual([asked, ciSent.length, sent.length], [1, 1, 1]);
+  assert.equal(said.filter((line) => line.includes("organisation's policy sets")).length, 1);
 
   // switched off, nothing is read
   const quiet = await run({ ...env, SESSIONLY_OUTCOMES: "false" }, { api: github(), server, git: () => assert.fail("no git"), log() {} });
