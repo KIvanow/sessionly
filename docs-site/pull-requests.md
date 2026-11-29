@@ -468,7 +468,7 @@ On a server of your own with the ee feature `outcome_alerts`, an admin adds hook
 told, as each happens, of an agent-written pull request (one with an agent session's lines kept)
 whose later commits come in.
 
-- **`revert`**: a commit that reverts its lines (counted, as on its page).
+- **`revert`**: a commit that reverts its lines (counted, as on its page, and not relanded).
 - **`base_red`**: the checks of the commit it was merged as failed (what came before on the branch
   is not known, so not "turned red").
 - **`fixes`**: `fix_count` fix commits (3 unless set; likely fixes only with `likely_only`) changed
@@ -476,38 +476,59 @@ whose later commits come in.
 
 `POST /api/v1/outcomes/alerts/hooks {"url": "https://…", "events": ["revert", "base_red", "fixes"]}`
 answers the hook's secret, once; at most 10 an organisation. An event is told when its own time
-(when the commit landed; for `base_red`, when the merge was first reported) is after the event was
-turned on for the hook and within 30 days, so a hook is not told of what came before it, and a
-pull request read again tells nothing twice. A hook is looked at every minute.
+(when the commit landed, or the Nth fix; for `base_red`, when the merge was first reported) is on
+or after the event was turned on for the hook and within 30 days, so a hook is not told of what
+came before it, and a pull request read again, or matched again, tells nothing twice. A session
+matched after the commits or the CI came in counts from then: the event is told then, if its own
+time is still within those 30 days. The job looks every minute.
 
-Each event is a `POST` of JSON: `event`, `delivery`, `org`, `repo`, `number`, `url` (the pull
-request's), `merged_at`, `agent_lines`, `tools`, and as the event has it `commit` (`sha`, `url`,
-`kind`, `signals`, `landed_at`, `agent_lines`), `ci` (`state`, `failed`, `total`) or `fixes`
-(`count`, `likely`, `days`). Ids and counts only: no title, person, path, message or check name.
-Changed by a fix is linked, not caused. Headers: `Sessionly-Event`, `Sessionly-Delivery` (the same
-at every attempt: a second delivery of an event has the one id, so check it), and
-`Sessionly-Signature: t=<seconds>,v1=<hex>`, the HMAC-SHA256 of `<t>.<body>` with the secret.
-Check it before taking the body, and the time too:
+Each event is a `POST` of JSON. Every one has `event`, `delivery`, `org` and `sent_at`. All but
+`test` have `repo`, `number`, `url` (the pull request's), `merged_at`, `agent_lines` and `tools`,
+and then:
+
+| Event | Also |
+|---|---|
+| `revert` | `commit`: `{sha, url, kind, signals, landed_at, agent_lines}` |
+| `base_red` | `commit`: `{sha}`, the commit it was merged as; `ci`: `{state, failed, total}` |
+| `fixes` | `fixes`: `{count, likely, days}`, the fix commits counted within `days` (7) of merging, and how many of them are likely |
+| `test` | nothing more: sent by `POST …/hooks/<id>/test` |
+
+Ids and counts only: no title, person, path, message or check name. Changed by a fix is linked,
+not caused. Headers: `Sessionly-Event`, `Sessionly-Delivery` (the same at every attempt: a second
+delivery of an event has the one id, so check it), and `Sessionly-Signature: t=<seconds>,v1=<hex>`,
+the HMAC-SHA256 of `<t>.<body>`, keyed with the secret as the text it was answered as (64 hex
+characters, not the bytes they spell). Check it before taking the body, and the time too:
 
 ```js
 import { createHmac, timingSafeEqual } from "node:crypto";
 function signed(secret, header, body, now = Date.now() / 1000) {
-  const { t, v1 } = Object.fromEntries(header.split(",").map((p) => p.split("=")));
-  const want = createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
-  return Math.abs(now - Number(t)) < 300 && v1?.length === want.length && timingSafeEqual(Buffer.from(v1), Buffer.from(want));
+  const { t, v1 } = Object.fromEntries(String(header ?? "").split(",").map((p) => p.split("=")));
+  const want = Buffer.from(createHmac("sha256", secret).update(`${t}.${body}`).digest("hex"));
+  const got = Buffer.from(String(v1 ?? ""));
+  return Math.abs(now - Number(t)) < 300 && got.length === want.length && timingSafeEqual(got, want);
 }
 ```
 
-A delivery goes only to an `https://` address on the internet (a name that resolves to a private
-address is refused too; `SESSIONLY_ALERTS_ALLOW_PRIVATE` lets a server of your own send to its
-network), follows no redirect, and gives up after 10 seconds. One answered 2xx is done. One that
-fails with 408, 425, 429 (its `Retry-After` heeded), 5xx, a timeout or no connection is tried
-again after 1 minute, 5, 30, 2 hours, 6 and 12, then has failed; any other answer fails it at once.
-A hook failing for 3 days, or answered 410, is turned off (`PATCH` it with `"enabled": true` to turn
-it on: from then on). An event that is gone by the time it is sent (no agent lines kept, its CI
-green again, the revert no longer counted) is dropped. `POST …/hooks/<id>/test` queues a `test`
-event; `GET /api/v1/outcomes/alerts/deliveries` lists the last 50. Nothing is sent after the
-license has lapsed past its grace, and the hooks stay readable. A hosted service sends none.
+A delivery goes only to an `https://` address on the internet: an address in the URL, and every
+address its name resolves to when sent, are checked, and the one checked is the one connected to.
+A name only a network of its own has (`localhost`, one without a dot, `.local`, `.internal` and
+the like) is refused when the hook is made. `SESSIONLY_ALERTS_ALLOW_PRIVATE` lets a server of your
+own send to its network, and over `http://`, but never to a cloud's metadata address. A delivery
+follows no redirect and gives up after 10 seconds. One answered 2xx is done. One that fails with
+408, 425, 429, 5xx, a timeout or no connection is tried again after 1 minute, 5, 30, 2 hours, 6
+and 12 (later, up to 12 hours, when `Retry-After` gives more seconds), so for about 21 hours, then
+has failed; any other answer fails it at once.
+
+A hook whose deliveries keep failing for 3 days (each failure within a day of the one before), or
+answered 410, is turned off, and what it had waiting fails. `PATCH` it with `"enabled": true` to
+turn it on: from then on, nothing of the time it was off. An event that is gone by the time it is
+sent (no agent lines kept, its CI green again, the revert no longer counted or relanded) is
+dropped. While a pull request is being read again from its merge, its revert or fixes wait, looked
+at again every 10 minutes. `GET /api/v1/outcomes/alerts/deliveries` lists the last 50.
+
+Nothing is sent after the license has lapsed past its grace: what waits then fails, and the hooks
+stay readable. Once a license is installed again, the events of the time between are told, those
+still within 30 days. A hosted service sends none.
 
 ## Inputs
 
