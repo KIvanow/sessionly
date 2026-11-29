@@ -46,6 +46,9 @@ export function hostedProblems(env: NodeJS.ProcessEnv): string[] {
   if (env.SESSIONLY_ADMIN_TOKEN) {
     problems.push("SESSIONLY_ADMIN_TOKEN is set: a hosted service has no admin of every organisation.");
   }
+  if (env.SESSIONLY_ALERTS_ALLOW_PRIVATE) {
+    problems.push("SESSIONLY_ALERTS_ALLOW_PRIVATE is set: alerts are a server of your own's, and a hosted service sends none to its own network.");
+  }
   if (!/^postgres(ql)?:\/\//.test(env.DATABASE_URL ?? "")) {
     problems.push("DATABASE_URL must be a postgres:// address: the embedded database is for one install.");
   }

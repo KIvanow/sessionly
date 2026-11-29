@@ -10,6 +10,7 @@ import { accountsFrom, hostedNotes, hostedProblems } from "./hosted/config.ts";
 import { reportsShownIn } from "./hosted/demo.ts";
 import { hosting } from "./hosted/index.ts";
 import { EE_MIGRATIONS } from "./migrate.ts";
+import { alertJobs, outcomeAlertsApi } from "./outcomes/alerts.ts";
 import { outcomePolicyApi, outcomePolicyHook } from "./outcomes/policy.ts";
 
 const env = loadEeEnv();
@@ -24,14 +25,18 @@ if (hosted) {
   for (const note of hostedNotes(process.env)) console.warn(note);
 }
 
-// One cache of the license for the routes and what the Action reads, so a license installed is seen by both.
+// One cache of the license for the routes, what the Action reads and the alerts job, so a license installed is seen by all.
 const entitlements = new Entitlements();
+// Alerts to addresses of the server's own network (and over HTTP): a server of your own may allow them.
+const alerts = { allowPrivate: !hosted && process.env.SESSIONLY_ALERTS_ALLOW_PRIVATE === "true" };
 
 await runServer({
   edition: "Business and Enterprise features",
   migrations: [EE_MIGRATIONS],
-  extensions: () => [eeApi({ entitlements, org: env.org, hosted }), outcomePolicyApi(entitlements)],
+  extensions: () => [eeApi({ entitlements, org: env.org, hosted }), outcomePolicyApi(entitlements), outcomeAlertsApi(entitlements, alerts)],
   reportingPolicy: outcomePolicyHook(entitlements),
+  // Not on a hosted service: licenses are a server of your own's, and a minute's look at every organisation is not.
+  jobs: hosted ? undefined : alertJobs(entitlements, alerts),
   hosting: hosted
     ? (db) =>
         hosting(db, {
