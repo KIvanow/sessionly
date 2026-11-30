@@ -5288,9 +5288,13 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
                case "$2" in "{}"*) for a in "$@"; do [ "$a" = rev-list ] && sleep 1; done;; esac"#,
             other.root().display()
         ));
+        assert!(budget.all < 7 * Duration::from_secs(2), "the old way fits");
         world.measure_for(T0 + 8 * DAY, budget);
         assert_eq!(world.target("b").failures, 0, "taken for too slow");
         assert!(world.at("b", "7d").is_some(), "left no time");
+        // And the first repository's readings did fail: the newest session
+        // is read on another sync.
+        assert!(world.at("s7", "7d").is_none(), "no reading failed");
     }
 
     #[cfg(unix)]
