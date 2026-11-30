@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { countHashedLines, migrationAt, openDb, type Db } from "../src/db.ts";
 import { DEFAULT_ORG } from "../src/auth.ts";
 import { newOrg, testDb, testDbUrl, tokenFor } from "./helpers.ts";
-import { attribute, breakdown, charge, chargeAgain, CHARGED_AS, CURRENT_ACTION, MAX_ROUND_AUTHORS, MAX_ROUND_NAMES, MAX_ROUNDS, type Claim, historyChange, holdPullSessions, MATCH_AT_ONCE, olderAction, type PullAt, splitReviews, unsplitPulls, UNKNOWN_REPORTER, weigh, weighKept, weighKeptSome, writers, type SessionAt } from "../src/pulls.ts";
+import { attribute, breakdown, charge, chargeAgain, CHARGED_AS, CURRENT_ACTION, MAX_ROUND_AUTHORS, MAX_ROUND_NAMES, MAX_ROUNDS, type Claim, historyChange, holdPullSessions, MATCH_AT_ONCE, olderAction, type PullAt, splitReviews, unsplitPulls, UNKNOWN_REPORTER, UNWEIGHED, weigh, weighKept, weighKeptSome, writers, type SessionAt } from "../src/pulls.ts";
 import { unionLines } from "../src/contributed.ts";
 
 // Hashes are 16 hex digits; these stand for lines.
@@ -1514,6 +1514,9 @@ test("what was spent on a pull request: its sessions' cost, split by the lines e
   // the lines of the one taken back are not kept past it, nor is what it was charged; that it had two is
   const kept = await db.query(`SELECT session_id, lines, matched IS NULL AND contributed IS NULL AS forgotten, charged_usd FROM pull_sessions WHERE repo = $1 AND number = 3 ORDER BY session_id`, [repo]);
   assert.deepEqual(kept.map((row) => [row.session_id, Number(row.lines), row.forgotten, row.charged_usd]), [["c-gone", 2, true, null], ["c-none", 3, false, null], ["c-whole", 5, false, 2]]);
+  // and it is not then taken to be charged another way, to be charged again
+  const [unweighed] = await db.query(`SELECT count(*) AS n FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE s.repo = $1 AND (${UNWEIGHED})`, [repo]);
+  assert.equal(Number(unweighed!.n), 0);
   const shares = Object.fromEntries(c.sessions.map((s: any) => [s.session_id, [s.hashed_lines, s.cost_share_usd]]));
   assert.deepEqual(shares, { "c-whole": [5, 2], "c-none": [3, null], "c-gone": [null, null] });
 
@@ -1839,6 +1842,13 @@ test("a session's cost is split between the pull requests it has lines in by wha
   const thirds = charge({ cost_usd: 10, by_branch: [{ branch: "tmp", usd: 10 }] }, [row("x", lines("a.ts", 1)), row("y", lines("b.ts", 2)), row("z", lines("c.ts", 3))]);
   assert.ok(thirds.reduce((sum, one) => sum! + one!, 0)! <= 10);
   assert.deepEqual(usd(thirds), [3.333333, 3.333333, 3.333333]);
+  // nor where what the branches say, brought down, would round a hair over it
+  const hair = charge({ cost_usd: 6.37, by_branch: [{ branch: "a", usd: 14.19 }, { branch: "main", usd: 3.94 }] }, [
+    row("a", lines("a.ts", 1, 2, 3, 4, 5, 6)),
+    row("b", lines("b.ts", 7, 8, 9, 10, 11)),
+    row("c", lines("c.ts", 12, 13)),
+  ]);
+  assert.ok(hair.reduce((sum, one) => sum! + one!, 0)! <= 6.37);
   // turns that add up to more than was spent, with no such one beside them: what the branches say,
   // brought down alike, nine and three to six and two
   assert.deepEqual(usd(charge({ cost_usd: 8, by_branch: [{ branch: "a", usd: 9 }, { branch: "b", usd: 3 }] }, [row("a", lines("a.ts", 1)), row("b", lines("b.ts", 2))])), [6, 2]);

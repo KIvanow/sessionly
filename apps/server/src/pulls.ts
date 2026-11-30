@@ -583,9 +583,23 @@ export function charge(
   const total = charged.reduce((sum, one) => sum + one, 0);
   if (total <= cost) return charged;
   const floor = kept.reduce((sum, one) => sum + one, 0);
-  if (floor >= cost) return kept.map((one) => (floor > 0 ? (one * cost) / floor : 0));
+  if (floor >= cost) return atMost(cost, kept);
   const left = (cost - floor) / (total - floor);
-  return charged.map((one, i) => kept[i]! + (one - kept[i]!) * left);
+  return atMost(cost, charged.map((one, i) => kept[i]! + (one - kept[i]!) * left));
+}
+
+/** These brought down alike to no more than `cost` where they add up to more: by a hair of rounding, say. */
+function atMost(cost: number, charged: number[]): number[] {
+  const total = charged.reduce((sum, one) => sum + one, 0);
+  if (total <= cost) return charged;
+  const down = charged.map((one) => (one * cost) / total);
+  // (Brought down so, they may still round a hair over: that is taken off the most.)
+  const over = down.reduce((sum, one) => sum + one, 0) - cost;
+  if (over > 0) {
+    const most = down.indexOf(Math.max(...down));
+    down[most] = Math.max(0, down[most]! - over);
+  }
+  return down;
 }
 
 const FEEDBACK_KINDS = ["review", "inline", "conversation"];
@@ -1897,7 +1911,8 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
         row.contributed_lines != null &&
         unchanged(row.charged_usd, charged[i]!) &&
         row.charged_as === CHARGED_AS &&
-        unchanged(row.charged_as_usd, charged[i]!)
+        // (the same to the bit, as `UNWEIGHED` asks, or it is met again and again)
+        (row.charged_as_usd == null ? row.charged_usd == null : row.charged_usd != null && num(row.charged_as_usd) === num(row.charged_usd))
       )
         return;
       changed.push({
