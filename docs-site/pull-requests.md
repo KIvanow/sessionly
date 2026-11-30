@@ -845,11 +845,12 @@ stored, and at **Match again** where its lines can be matched again. None of the
     charged as the other agents' sessions are, its share of the whole session by lines, or
     what was spent on its base where that is more, while the session's other pull requests
     are still charged what their branches say. Where that comes to more than the session
-    cost, it is the branch names that are off again: the work of such a pull request was
-    spent under another one's branch (a worktree on its own branch, say, while the turns ran
-    from the checkout of an earlier pull request's, so all they name is that one's). Such a
-    pull request keeps its share by lines, and the others are brought down to what is left.
-    A report from an Action too old to say what
+    cost, the branch names and the lines do not hold together: the work of such a pull
+    request was spent under another one's branch (a worktree on its own branch, say, while
+    the turns ran from the checkout of an earlier pull request's, so all they name is that
+    one's, or nearly all). Then the names do not say which pull request spent what, and the
+    whole session is shared between its pull requests by lines. A server charges the
+    sessions it holds again when this way of charging changes, as it starts. A report from an Action too old to say what
     the pull request is based on is taken to be based on `main` or `master`. A Claude Code
     session uploaded before turns were kept by branch is charged whole, as the other
     agents' are, until its machine uploads it again.

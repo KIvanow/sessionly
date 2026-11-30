@@ -1056,6 +1056,10 @@ const MIGRATIONS: string[] = [
   `CREATE INDEX pull_outcome_commits_stored ON pull_outcome_commits (org_id, stored_at)`,
   // And pull requests by when they were matched again, for the same.
   `CREATE INDEX pull_requests_matched ON pull_requests (org_id, matched_at)`,
+  // Which way of charging a session (`CHARGED_AS` in pulls.ts) its `charged_usd`
+  // was worked out by. Null from before the way was said: those are charged
+  // again as the server starts (run.ts), as is any charged a way that changed.
+  `ALTER TABLE pull_sessions ADD COLUMN charged_as integer`,
 ];
 
 /**

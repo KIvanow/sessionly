@@ -290,9 +290,10 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   setInterval(keepingOutcomes, 60 * 60_000).unref();
 
   // Pull requests' sessions kept before what their opening lines still there
-  // count as was, or before what each contributed and is charged was: weighed
-  // and charged now, beside the requests, so that no figure stays measured
-  // the old way. What failed is tried again later.
+  // count as was, or before what each contributed and is charged was, or
+  // charged another way than now: weighed and charged now, beside the
+  // requests, so that no figure stays measured the old way. What failed is
+  // tried again later.
   const weighing = () =>
     void (async () => {
       const orgs = await db.query<{ org_id: string }>(
