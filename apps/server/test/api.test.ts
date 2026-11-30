@@ -873,6 +873,8 @@ test("of the sessions charged before the way they were charged was kept, only th
   t.after(() => folder && rmSync(folder, { recursive: true, force: true }));
   const url = folder ? `file:${join(folder, "db")}` : fresh;
   const old = await openDb(url, { migrations: migrationAt("ALTER TABLE pull_sessions ADD COLUMN charged_as") });
+  let closed = false;
+  t.after(() => closed || old.close());
   const spent = (byBranch: unknown) => JSON.stringify({ session: { cost: { total_usd: 1, by_branch: byBranch } } });
   await old.query(
     `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, payload) VALUES
@@ -893,13 +895,18 @@ test("of the sessions charged before the way they were charged was kept, only th
      SELECT 'default', 'github.com/acme/web', 1, machine_id, source, session_id, 1, 1 FROM sessions
      UNION ALL SELECT 'default', 'github.com/acme/web', 1, 'm1', 'claude-code', 'gone', 1, 1`,
   );
+  await old.query(`UPDATE pull_sessions SET charged_usd = 0.5 WHERE session_id = 'whole'`);
   await old.close();
+  closed = true;
   const now = await openDb(url);
   t.after(() => now.close());
-  const rows = await now.query<{ session_id: string; charged_as: unknown }>(`SELECT session_id, charged_as FROM pull_sessions ORDER BY session_id`);
+  const rows = await now.query<{ session_id: string; charged_as: unknown; charged_as_usd: unknown }>(
+    `SELECT session_id, charged_as, charged_as_usd FROM pull_sessions ORDER BY session_id`,
+  );
+  const n = (value: unknown) => (value == null ? null : Number(value));
   assert.deepEqual(
-    rows.map((row) => [row.session_id, row.charged_as == null ? null : Number(row.charged_as)]),
-    [["gone", 2], ["named", null], ["odd", 2], ["unnamed", 2], ["whole", 2]],
+    rows.map((row) => [row.session_id, n(row.charged_as), n(row.charged_as_usd)]),
+    [["gone", 2, null], ["named", null, null], ["odd", 2, null], ["unnamed", 2, null], ["whole", 2, 0.5]],
   );
 });
 

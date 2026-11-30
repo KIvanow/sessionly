@@ -849,7 +849,8 @@ stored, and at **Match again** where its lines can be matched again. None of the
     under another one's branch (a worktree on its own branch, say, while the turns ran from
     the checkout of an earlier pull request's, so all they name is that one's). Such a pull
     request keeps its share by lines, and the others are brought down, by what their
-    branches say, to what is left. A turn run from such a worktree names its branch, and
+    branches say, to what is left (and with them what such a one was charged of its base
+    above its share). A turn run from such a worktree names its branch, and
     then that pull request is charged what its branches say: the names cannot tell how much
     of its work they missed. A server charges the sessions it holds again, as it starts,
     when this way of charging changes. A report from an Action too old to say what the pull

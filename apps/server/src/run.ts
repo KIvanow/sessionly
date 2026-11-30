@@ -292,9 +292,14 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   // Pull requests' sessions kept before what their opening lines still there
   // count as was, or before what each contributed and is charged was, or
   // charged another way than now: weighed and charged now, beside the
-  // requests, so that no figure stays measured the old way. What failed is
+  // requests, so that no figure stays measured the old way. And looked for
+  // again every hour: a server from before this, beside it while it is
+  // replaced or gone back to, charges sessions its own way. What failed is
   // tried again later.
-  const weighing = () =>
+  let weighingNow = false;
+  const weighing = () => {
+    if (weighingNow) return;
+    weighingNow = true;
     void (async () => {
       const orgs = await db.query<{ org_id: string }>(
         `SELECT DISTINCT s.org_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE ${UNWEIGHED}`,
@@ -312,11 +317,17 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
         }
       }
       if (failed) setTimeout(weighing, 10 * 60_000).unref();
-    })().catch((err) => {
-      console.error("weighing pull requests' surviving lines failed:", err);
-      setTimeout(weighing, 10 * 60_000).unref();
-    });
+    })()
+      .catch((err) => {
+        console.error("weighing pull requests' surviving lines failed:", err);
+        setTimeout(weighing, 10 * 60_000).unref();
+      })
+      .finally(() => {
+        weighingNow = false;
+      });
+  };
   weighing();
+  setInterval(weighing, 60 * 60_000).unref();
 
   // Pull requests whose reviewers and rounds by who asked are to be worked
   // out (stored before they were, or by an earlier rule): gone through now,

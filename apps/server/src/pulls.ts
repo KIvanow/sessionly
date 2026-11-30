@@ -465,8 +465,9 @@ const DEFAULT_BASES = ["main", "master"];
 
 /**
  * The way `charge` works now, kept with what each session is charged
- * (`pull_sessions.charged_as`): one more each time the way changes, so that
- * what was charged before is charged again (see `UNWEIGHED`). 2: one on
+ * (`pull_sessions.charged_as`, and what it came to, `charged_as_usd`): one
+ * more each time the way changes, so that what was charged before is
+ * charged again (see `UNWEIGHED`). 2: one on
  * whose own branch nothing was spent keeps its share by lines where all is
  * more than was spent, and the others are brought down.
  */
@@ -1812,7 +1813,7 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
   const rows = await db.query(
     `SELECT o.repo, o.number, o.machine_id, o.source, o.session_id, o.lines, o.weight, o.matched,
             o.opened_lines, o.opened_weight, o.opened_matched, o.opened_kept, o.opened_here, o.contributed, o.contributed_lines,
-            o.charged_usd, o.charged_as, r.state <> 'closed' AS live, r.first_event = 'opened' AS from_open, r.head_ref, r.base_ref
+            o.charged_usd, o.charged_as, o.charged_as_usd, r.state <> 'closed' AS live, r.first_event = 'opened' AS from_open, r.head_ref, r.base_ref
      FROM jsonb_to_recordset($2::jsonb) AS k(machine_id text, source text, session_id text)
      JOIN pull_sessions o ON o.org_id = $1 AND o.machine_id = k.machine_id AND o.source = k.source AND o.session_id = k.session_id
      JOIN pull_requests r ON r.org_id = o.org_id AND r.repo = o.repo AND r.number = o.number
@@ -1895,7 +1896,8 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
         unchanged(row.opened_here, here) &&
         row.contributed_lines != null &&
         unchanged(row.charged_usd, charged[i]!) &&
-        row.charged_as === CHARGED_AS
+        row.charged_as === CHARGED_AS &&
+        unchanged(row.charged_as_usd, charged[i]!)
       )
         return;
       changed.push({
@@ -1919,7 +1921,8 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
   await db.query(
     `UPDATE pull_sessions o SET weight = c.weight, opened_weight = c.opened_weight, opened_kept = c.opened_kept,
             opened_here = c.opened_here, contributed = coalesce(c.contributed, o.contributed),
-            contributed_lines = c.contributed_lines, charged_usd = c.charged_usd, charged_as = ${CHARGED_AS}
+            contributed_lines = c.contributed_lines, charged_usd = c.charged_usd,
+            charged_as = ${CHARGED_AS}, charged_as_usd = c.charged_usd
      FROM jsonb_to_recordset($2::jsonb)
        AS c(repo text, number integer, machine_id text, source text, session_id text, weight double precision,
             opened_weight double precision, opened_kept double precision, opened_here integer, contributed jsonb,
@@ -1952,10 +1955,11 @@ export async function chargeSession(db: OrgDb, key: SessionKey): Promise<void> {
  * A session of a pull request (`pull_sessions s`, of `pull_requests r`) kept
  * before something `weighAgain` works out was: what its opening lines still
  * there count as, or what it contributed and is charged, or charged another
- * way than `charge` has now (`CHARGED_AS`).
+ * way than `charge` has now (`CHARGED_AS`), or charged again since by a
+ * server from before (it left what this one came to as it was).
  */
 export const UNWEIGHED = `(r.first_event = 'opened' AND s.opened_matched IS NOT NULL AND s.opened_kept IS NULL) OR s.contributed_lines IS NULL
-  OR s.charged_as IS DISTINCT FROM ${CHARGED_AS}`;
+  OR s.charged_as IS DISTINCT FROM ${CHARGED_AS} OR s.charged_as_usd IS DISTINCT FROM s.charged_usd`;
 
 /** A session, as `weighKeptSome` goes through them in order. */
 export type SessionAt = { machine_id: string; source: string; session_id: string };

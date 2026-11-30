@@ -1057,18 +1057,19 @@ const MIGRATIONS: string[] = [
   // And pull requests by when they were matched again, for the same.
   `CREATE INDEX pull_requests_matched ON pull_requests (org_id, matched_at)`,
   // Which way of charging a session (`CHARGED_AS` in pulls.ts) its `charged_usd`
-  // was worked out by. Null from before the way was said: those are charged
-  // again as the server starts (run.ts), as is any charged a way that changed.
-  `ALTER TABLE pull_sessions ADD COLUMN charged_as integer`,
+  // was worked out by, and what it came to then (`charged_as_usd`): a server
+  // from before, beside this one while it is replaced or gone back to, charges
+  // it again its own way and leaves these as they were, and the two then
+  // differ. Null from before the way was said. Any of these is charged again
+  // (run.ts).
+  `ALTER TABLE pull_sessions ADD COLUMN charged_as integer, ADD COLUMN charged_as_usd double precision`,
   // Of a session that names no branch the second way charges as the first
   // did: it is not gone through again for that.
-  `UPDATE pull_sessions p SET charged_as = 2
+  `UPDATE pull_sessions p SET charged_as = 2, charged_as_usd = p.charged_usd
    WHERE NOT EXISTS (
-     SELECT 1 FROM sessions x,
-       jsonb_array_elements(CASE WHEN jsonb_typeof(x.payload #> '{session,cost,by_branch}') = 'array'
-                                 THEN x.payload #> '{session,cost,by_branch}' ELSE '[]'::jsonb END) AS e
+     SELECT 1 FROM sessions x
      WHERE x.org_id = p.org_id AND x.machine_id = p.machine_id AND x.source = p.source AND x.session_id = p.session_id
-       AND jsonb_typeof(e->'branch') = 'string')`,
+       AND jsonb_path_exists(x.payload, '$.session.cost.by_branch[*] ? (@.branch.type() == "string")'))`,
 ];
 
 /**

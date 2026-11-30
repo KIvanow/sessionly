@@ -1717,6 +1717,12 @@ test("a line opened in two pull requests survives once between them, wherever it
   assert.equal(await weighAll(), 0);
   const [again] = await db.query(`SELECT charged_usd, charged_as FROM pull_sessions WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
   assert.deepEqual([Number(again!.charged_usd), Number(again!.charged_as)], [Number(charged!.charged_usd), CHARGED_AS]);
+  // and one a server from before charged again its own way since: what it came to is not what this one's did
+  await db.query(`UPDATE pull_sessions SET charged_usd = 999 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
+  assert.equal(await weighAll(), 1);
+  assert.equal(await weighAll(), 0);
+  const [back] = await db.query(`SELECT charged_usd, charged_as_usd FROM pull_sessions WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
+  assert.deepEqual([Number(back!.charged_usd), Number(back!.charged_as_usd)], [Number(charged!.charged_usd), Number(charged!.charged_usd)]);
   // and all of a repository's charged the way before, the ones charged nothing too, are charged again once
   await db.query(`UPDATE pull_sessions SET charged_as = 1 WHERE repo = $1`, [repo]);
   assert.equal(await weighAll(), 1);
