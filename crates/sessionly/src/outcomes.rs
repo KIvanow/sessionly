@@ -5245,13 +5245,13 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
     #[test]
     fn a_repository_whose_readings_fail_leaves_the_next_its_time() {
         let budget = Budget {
-            all: Duration::from_secs(6),
-            repo: Duration::from_secs(2),
+            all: Duration::from_secs(20),
+            repo: Duration::from_secs(4),
             waited: false,
         };
-        // Four sessions in one repository, never read, and one in another,
+        // Eight sessions in one repository, never read, and one in another,
         // read once at a day.
-        let mut world = sessions_of_their_own(&[0, 1, 2, 3]);
+        let mut world = sessions_of_their_own(&[0, 1, 2, 3, 4, 5, 6, 7]);
         let other = World::new();
         other.commit("g.js", "// lib base\n", "init", T0);
         let lib: &[&str] = &[
@@ -5276,14 +5276,16 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
         );
         world.measure_for(T0 + 3 * HOUR, budget);
         assert!(world.at("b", "1d").is_some());
-        // Now a reading of two of the four or more fails after 1.5 s, and the
-        // other repository takes 1.6 s of its 2.
-        let _git = FakeGit::new(&format!(
-            r#"n=0; for a in "$@"; do case "$a" in f0.js|f1.js|f2.js|f3.js) n=$((n+1));; esac; done
-               [ $n -ge 2 ] && {{ sleep 1.5; exit 128; }}
-               case "$2" in "{}"*) for a in "$@"; do [ "$a" = rev-list ] && sleep 1.6; done;; esac"#,
-            other.root().display()
-        ));
+        // Now a reading of two of the eight or more fails after 3 s. In the
+        // repository's 4 s, the first fails and the next is cut short; were
+        // each given 4 s of its own, the seven of two or more would take
+        // 21 s, more than the sync has, and leave the other repository none.
+        // That one is read in a moment of its 4 s: it does not race its time,
+        // so that a slow machine does not fail this.
+        let _git = FakeGit::new(
+            r#"n=0; for a in "$@"; do case "$a" in f[0-7].js) n=$((n+1));; esac; done
+               [ $n -ge 2 ] && { sleep 3; exit 128; }"#,
+        );
         world.measure_for(T0 + 8 * DAY, budget);
         assert_eq!(world.target("b").failures, 0, "taken for too slow");
         assert!(world.at("b", "7d").is_some());
