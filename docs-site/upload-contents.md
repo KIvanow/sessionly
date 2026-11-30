@@ -46,9 +46,12 @@ Before a record leaves the machine:
   read-only tools were given, for sessions captured before this, and for OpenCode, whose
   capture names no files, so that an OpenCode session's worktrees are known only if a sync
   builds it while they exist. A worktree removed before then keeps its files' paths as
-  above, except one in the checkout's `.claude/worktrees`, which is known by its place. A session with no worktree of its own is sent as before. A
-  file edited in two worktrees is sent once, with what was done in each: its counts,
-  rewrite figures and line hashes add up both.
+    above, except one in the checkout's `.claude/worktrees`, which is known by its place. A
+  session none of whose paths, read, searched or written, was in a worktree other than its
+  repository's checkout is sent as before. A file edited in two worktrees is sent once,
+  with what was done in each: its counts and line hashes add up both. The rewrite
+  measurement is sent as before, each copy by its own path: a copy in a worktree removed
+  since is measured as gone, which says nothing of the repository's file.
 - **The content level is applied** and written into the record's `content` field:
 
 | Level | What is sent |
