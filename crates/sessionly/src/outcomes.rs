@@ -812,7 +812,7 @@ fn committed(
 /// `path` with `.` and `..` taken out as they are written, links not
 /// followed: a path into a repository and out of it again
 /// (`repo/../notes.md`) is not in it.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -1322,7 +1322,7 @@ fn note(
 }
 
 /// Lines as many times as either list has each.
-fn most_of(a: &[u64], b: &[u64]) -> Vec<u64> {
+pub(crate) fn most_of(a: &[u64], b: &[u64]) -> Vec<u64> {
     let mut counts: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
     for hash in a {
         counts.entry(*hash).or_default().0 += 1;
