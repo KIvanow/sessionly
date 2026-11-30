@@ -1800,8 +1800,35 @@ test("a session's cost is split between the pull requests it has lines in by wha
   assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3), 0, "develop"), row("renamed", lines("b.ts", 4, 5), 0, "develop")])), [6, 4]);
   // one of two lines in ten: a fifth of all it cost, and what was spent on main is still no one's
   assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3, 4, 5, 6, 7, 8), 0, "develop"), row("renamed", lines("b.ts", 9, 10), 0, "develop")])), [6, 2]);
-  // more than was spent between them: both are brought down alike (nine and four of ten)
-  assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3)), row("renamed", lines("b.ts", 4, 5), 0, "develop")])), [6.923077, 3.076923]);
+  // more than was spent between them (nine and four of ten): it is the names that are off, and the
+  // renamed one keeps its share by lines, two of five; the other has what is left
+  assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3)), row("renamed", lines("b.ts", 4, 5), 0, "develop")])), [6, 4]);
+  // one with what was spent on its base above its share is brought down with the others to that share
+  // and no further: three and a third kept, and the eight and a third over it brought to five
+  assert.deepEqual(
+    usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3), 0, "develop"), row("late", lines("b.ts", 4)), row("renamed", lines("c.ts", 5, 6), 0, "develop")])),
+    [4.090909, 2.575758, 3.333333],
+  );
+  // one session, eight pull requests, each from a worktree on its own branch while its turns ran from
+  // the checkout of the first: all they name is that one's branch, and main. Each is charged by its
+  // lines, as of a session that names none; before, the first was charged most of it
+  const checkout = { cost_usd: 790.09, by_branch: [{ branch: "outcome-linking", usd: 756.68 }, { branch: "main", usd: 33.41 }] };
+  const worktrees = [
+    row("outcome-linking", null, 4000, "main"),
+    row("outcome-linking-phase-2", null, 3134, "main"),
+    row("outcome-linking-phase-3", null, 2734, "main"),
+    row("outcome-linking-phase-4", null, 1000, "main"),
+    row("outcome-linking-phase-5", null, 800, "main"),
+    row("outcome-linking-phase-5-alerts", null, 1356, "main"),
+    row("release-0.10.0", null, 50, "main"),
+    row("demo-later-commits", null, 20, "main"),
+  ];
+  const cents = (charged: (number | null)[]) => charged.map((one) => one && Math.round(one * 100) / 100);
+  assert.deepEqual(cents(charge(checkout, worktrees)), [241.36, 189.11, 164.97, 60.34, 48.27, 81.82, 3.02, 1.21]);
+  assert.deepEqual(cents(charge(checkout, worktrees)), cents(charge({ cost_usd: 790.09, by_branch: null }, worktrees)));
+  // where what was spent on no pull request's branch can be the second's, nothing is over: the first
+  // keeps what was spent on its branch, and its share of main
+  assert.deepEqual(cents(charge({ cost_usd: 1390.09, by_branch: [...checkout.by_branch, { branch: "scratch", usd: 600 }] }, worktrees.slice(0, 2))), [775.41, 610.67]);
   // a report that does not say what it is based on is taken to be based on main
   assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1))])), [9]);
   assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1), 0, "develop")])), [6]);
@@ -1822,7 +1849,7 @@ test("a session's cost is split between the pull requests it has lines in by wha
   assert.deepEqual(usd(charge(again, [row("one", lines("a.ts", 1, 2)), row("two", lines("a.ts", 1, 2, 3))])), [8, 2]);
   // never more than it cost, whatever the turns add up to, or with one that names no branch beside them
   assert.deepEqual(usd(charge({ ...turns, cost_usd: 4 }, [row("feat", lines("a.ts", 1), 0, "develop")])), [4]);
-  assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1)), row(null, lines("b.ts", 2), 0, "develop")])), [6.428571, 3.571429]);
+  assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1)), row(null, lines("b.ts", 2), 0, "develop")])), [5, 5]);
   // turns that name no branch say no more than the session does
   assert.deepEqual(usd(charge({ cost_usd: 10, by_branch: [{ branch: null, usd: 10 }] }, [row("feat", lines("a.ts", 1))])), [10]);
   // and beside turns that name one, what they cost is shared out by lines: no name says nothing of where the work went

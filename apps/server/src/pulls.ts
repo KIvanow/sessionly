@@ -499,8 +499,14 @@ const DEFAULT_BASES = ["main", "master"];
  * lines are there. It is charged as of a session that names no branches,
  * its share of all the session cost by lines, or what was spent on its base
  * where that is more: a cent spent on `main` does not make the names say
- * what it cost. The others are charged what their branches say; where all
- * that comes to more than was spent, all are brought down alike. Null for a
+ * what it cost. The others are charged what their branches say. Where all
+ * that comes to more than was spent, it is the names that are off again,
+ * not the lines: the work of such a one was spent on a branch the names
+ * give to another (a worktree on its own branch, its turns run from the
+ * checkout of an earlier pull request's: all they name is that one's
+ * branch), so such ones keep their share by lines and what is left is
+ * shared by what the branches say between the others, and what such a one
+ * has of its base above its share. Never more than was spent. Null for a
  * session with no cost figure, or none.
  */
 export function charge(
@@ -556,10 +562,16 @@ export function charge(
   }
   byLines(unnamed, every, charged);
   // One with lines of the session's and nothing spent on its own branch: the branches do not say what it cost.
-  for (const i of every) if (rows[i]!.head_ref == null || !named.has(rows[i]!.head_ref!)) charged[i] = Math.max(charged[i]!, whole[i]!);
-  // Never more than was spent, whatever the turns add up to, or with such a one beside them.
+  const kept = rows.map(() => 0);
+  for (const i of every) if (rows[i]!.head_ref == null || !named.has(rows[i]!.head_ref!)) charged[i] = Math.max(charged[i]!, (kept[i] = whole[i]!));
+  // Never more than was spent, whatever the turns add up to, or with such a one beside them: such a
+  // one keeps its share by lines (its work was spent under another's name), and what the branches
+  // say is brought down to what is left. (Its share by lines is of the cost, so never more than it.)
   const total = charged.reduce((sum, one) => sum + one, 0);
-  return total > cost && total > 0 ? charged.map((one) => (one * cost) / total) : charged;
+  if (total <= cost || total <= 0) return charged;
+  const floor = kept.reduce((sum, one) => sum + one, 0);
+  const left = total > floor ? Math.max(0, (cost - floor) / (total - floor)) : 0;
+  return charged.map((one, i) => kept[i]! + (one - kept[i]!) * left);
 }
 
 const FEEDBACK_KINDS = ["review", "inline", "conversation"];
