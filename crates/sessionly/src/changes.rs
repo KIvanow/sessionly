@@ -117,6 +117,12 @@ struct State {
     too_slow: Vec<String>,
     /// Files the agent's file tools are changing or changed lately.
     edited: Vec<Edited>,
+    /// How many looks were taken: their order, which the clock, read before
+    /// waiting for the lock, may not give.
+    looks: u64,
+    /// As one written before each repository was kept on its own has it.
+    #[serde(flatten, skip_serializing)]
+    before: Before,
 }
 
 /// What is known of one repository's working tree, and the shell commands at work in it.
@@ -143,6 +149,8 @@ struct Seen {
     head: Option<String>,
     /// When, in milliseconds.
     at: u64,
+    /// Its place among the session's looks.
+    seq: u64,
 }
 
 /// What changed between two looks, answered for by a command's end.
@@ -159,6 +167,7 @@ struct Told {
 struct Open {
     /// What its start and end both name it by: the tool call's id, or its text.
     id: String,
+    /// Its text, where what is counted goes by it.
     command: String,
     seen: Seen,
 }
@@ -524,17 +533,16 @@ fn others_at_work(dir: &Path, root: &Path, since: u64, now: u64) -> bool {
             if other.path() == dir {
                 return false;
             }
-            let Some(text) = fs::read_to_string(other.path().join("state.json")).ok() else {
-                return false;
-            };
-            let Ok(state) = serde_json::from_str::<State>(&text) else {
+            let Some(state) = fs::read_to_string(other.path().join("state.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<State>(&text).ok())
+            else {
                 return false;
             };
             let command = state.roots.iter().any(|(there, look)| {
                 (look.seen_at >= since || look.running(now)) && real(Path::new(there)) == *root
             });
-            // As one written before each repository was kept on its own says it.
-            let before = serde_json::from_str::<Before>(&text).unwrap_or_default();
+            let before = &state.before;
             let lately = now.saturating_sub(before.at) < COMMAND_LASTS_MS;
             let command = command
                 || (!before.root.is_empty()
@@ -659,6 +667,9 @@ fn step(dir: &Path, event: Event, now: u64, began: Instant) -> Option<Value> {
 /// one whose end was missed must not stay for good.
 const MOST_OPEN: usize = 32;
 
+/// The most stretches kept as answered for in one repository.
+const MOST_TOLD: usize = 1000;
+
 impl Look {
     /// Whether a shell command is at work there: one heard to begin and not
     /// to end, not so long ago that it surely has.
@@ -701,21 +712,23 @@ fn shell(
     state
         .edited
         .retain(|edited| now.saturating_sub(edited.at) < 10 * EDIT_LASTS_MS);
-    let root_text = root.to_string_lossy().into_owned();
-    if state.too_slow.contains(&root_text) {
-        return None;
-    }
-    let look = state.roots.entry(root_text.clone()).or_default();
+    // By the name the file system knows it by: two agents may name one
+    // worktree two ways, through a link.
+    let key = real(root).to_string_lossy().into_owned();
     // Only what changed while a shell command ran is the command's: without
     // its start having been seen, the last look may be from before an edit a
-    // file tool made.
+    // file tool made. Of two starts under one name, the later is its.
     let mine = match ended {
         true => {
-            let at = look.open.iter().position(|open| open.id == command.id)?;
+            let look = state.roots.get_mut(&key)?;
+            let at = look.open.iter().rposition(|open| open.id == command.id)?;
             Some(look.open.remove(at))
         }
         false => None,
     };
+    if state.too_slow.contains(&key) {
+        return None;
+    }
     let mut git = Git {
         root,
         dir,
@@ -739,22 +752,29 @@ fn shell(
         Ok(read) => read,
         Err(stop) => {
             if stop == Stop::TimedOut {
-                state.too_slow.push(root_text);
+                state.too_slow.push(key);
             }
             return ended
                 .then(|| json!({ "changes_skipped": "the working tree could not be read" }));
         }
     };
+    state.looks += 1;
     let seen = Seen {
         tree,
         head,
         at: now,
+        seq: state.looks,
     };
+    let look = state.roots.entry(key).or_default();
     look.seen_at = now;
     let Some(mine) = mine else {
         look.open.push(Open {
             id: command.id.to_string(),
-            command: command.text.to_string(),
+            command: if command.sure {
+                command.text.to_string()
+            } else {
+                String::new()
+            },
             seen,
         });
         if look.open.len() > MOST_OPEN {
@@ -767,10 +787,10 @@ fn shell(
     let mut pieces: Vec<Told> = Vec::new();
     let mut from = &mine.seen;
     for told in &look.told {
-        if told.to.at <= from.at {
+        if told.to.seq <= from.seq {
             continue;
         }
-        if told.from.at > from.at {
+        if told.from.seq > from.seq {
             pieces.push(Told {
                 from: from.clone(),
                 to: told.from.clone(),
@@ -783,13 +803,13 @@ fn shell(
         to: seen,
     });
     look.told.extend(pieces.iter().cloned());
-    look.told.sort_by_key(|told| told.from.at);
+    look.told.sort_by_key(|told| told.from.seq);
     // Only commands still at work need to know what was answered for.
-    let oldest = look.open.iter().map(|open| open.seen.at).min();
+    let oldest = look.open.iter().map(|open| open.seen.seq).min();
     look.told
-        .retain(|told| oldest.is_some_and(|oldest| told.to.at > oldest));
-    if look.told.len() > 2 * MOST_OPEN {
-        look.told.drain(..look.told.len() - 2 * MOST_OPEN);
+        .retain(|told| oldest.is_some_and(|oldest| told.to.seq > oldest));
+    if look.told.len() > MOST_TOLD {
+        look.told.drain(..look.told.len() - MOST_TOLD);
     }
     pieces.retain(|piece| piece.from.tree != piece.to.tree);
     let first = pieces.first().map(|piece| piece.from.at)?;
@@ -797,16 +817,21 @@ fn shell(
     let texts: Vec<&str> = look
         .open
         .iter()
+        .filter(|open| now.saturating_sub(open.seen.at) < COMMAND_LASTS_MS)
         .map(|open| open.command.as_str())
         .chain([mine.command.as_str()])
         .collect();
     let texts = texts.join("\n");
     let since = mine.seen.at / 1000;
     let mut files: Vec<Value> = Vec::new();
+    let mut moved = false;
     for Told { from, to } in &pieces {
+        // A stretch in which the commit checked out changed to one the
+        // command did not make is left out; the others still count.
         if from.head != to.head && !git.made_since(from.head.as_deref(), to.head.as_deref(), since)
         {
-            return Some(json!({ "changes_skipped": "the commit checked out changed" }));
+            moved = true;
+            continue;
         }
         let mut part = match git.diff(&from.tree, &to.tree) {
             Ok(part) => part,
@@ -823,18 +848,14 @@ fn shell(
                         || (edited.open && now.saturating_sub(edited.at) < EDIT_LASTS_MS))
             })
         });
-        // A file changed in two pieces is one file of the answer.
-        for file in part {
-            match files.iter_mut().find(|had| had["path"] == file["path"]) {
-                Some(had) => {
-                    let more = file["lines"].as_array().cloned().unwrap_or_default();
-                    if let Some(lines) = had["lines"].as_array_mut() {
-                        lines.extend(more);
-                    }
-                }
-                None => files.push(file),
-            }
-        }
+        files = if files.is_empty() {
+            part
+        } else {
+            joined(files, part)
+        };
+    }
+    if files.is_empty() && moved {
+        return Some(json!({ "changes_skipped": "the commit checked out changed" }));
     }
     // Where others work too, a command that took a while, or ran beside
     // another session, changed for sure only what its text says.
@@ -848,6 +869,37 @@ fn shell(
         }
     }
     (!files.is_empty()).then(|| json!({ "changes": files }))
+}
+
+/// The files of two stretches one after the other as one answer: a file of
+/// both has the lines of both, and is new if it was not there before the
+/// first and is there after the second.
+fn joined(mut files: Vec<Value>, later: Vec<Value>) -> Vec<Value> {
+    let mut at: HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, file)| (file["path"].as_str().unwrap_or("").to_string(), i))
+        .collect();
+    for file in later {
+        let path = file["path"].as_str().unwrap_or("").to_string();
+        let Some(&i) = at.get(&path) else {
+            at.insert(path, files.len());
+            files.push(file);
+            continue;
+        };
+        let had = &mut files[i];
+        let status = match (had["status"].as_str(), file["status"].as_str()) {
+            (_, Some("D")) => "D",
+            (Some("A"), _) => "A",
+            _ => "M",
+        };
+        had["status"] = json!(status);
+        let more = file["lines"].as_array().cloned().unwrap_or_default();
+        if let Some(lines) = had["lines"].as_array_mut() {
+            lines.extend(more);
+        }
+    }
+    files
 }
 
 /// Git, run in a repository with an index and an object directory of our own.
@@ -2054,6 +2106,128 @@ mod tests {
         later(1000);
         let said = at("pull", true).expect("nothing was said");
         assert_eq!(said["changes_skipped"], "the commit checked out changed");
+    }
+
+    /// A shell command's start or end in `root`, at `now`, named `id`.
+    fn shell_at(repo: &Repo, root: &Path, id: &str, ended: bool, now: u64) -> Option<Value> {
+        let event = Event::Shell {
+            root,
+            ended,
+            id,
+            command: "make",
+            sure: false,
+        };
+        step(&repo.dir, event, now)
+    }
+
+    #[test]
+    fn ends_heard_in_another_order_than_their_clocks_tell_nothing_twice() {
+        let repo = Repo::new();
+        let at = |id: &str, ended: bool, now: u64| shell_at(&repo, &repo.root, id, ended, now);
+        assert_eq!(at("x", false, 1000), None);
+        assert_eq!(at("b", false, 2000), None);
+        assert_eq!(at("c", false, 3000), None);
+        repo.write("a.txt", "one\n");
+        // Its clock was read later, and it got to look first.
+        assert_eq!(
+            repo.changes(at("c", true, 5001)),
+            [file("a.txt", "A", &["+one"])]
+        );
+        repo.write("b.txt", "two\n");
+        assert_eq!(
+            repo.changes(at("b", true, 5000)),
+            [file("b.txt", "A", &["+two"])]
+        );
+        repo.write("c.txt", "three\n");
+        assert_eq!(
+            repo.changes(at("x", true, 6000)),
+            [file("c.txt", "A", &["+three"])]
+        );
+    }
+
+    #[test]
+    fn many_commands_beside_a_long_one_tell_nothing_twice() {
+        let repo = Repo::new();
+        let at = |id: &str, ended: bool, now: u64| shell_at(&repo, &repo.root, id, ended, now);
+        assert_eq!(at("long", false, 1000), None);
+        repo.write("first.txt", "first\n");
+        let mut text = String::new();
+        for i in 0..70u64 {
+            let id = format!("short-{i}");
+            assert_eq!(at(&id, false, 2000 + 10 * i), None);
+            text.push_str(&format!("line {i}\n"));
+            repo.write("s.txt", &text);
+            assert!(at(&id, true, 2005 + 10 * i).is_some());
+        }
+        assert_eq!(
+            repo.changes(at("long", true, 5000)),
+            [file("first.txt", "A", &["+first"])]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_worktree_named_two_ways_is_one() {
+        let repo = Repo::new();
+        let link = repo.root.with_file_name("link");
+        std::os::unix::fs::symlink(&repo.root, &link).unwrap();
+        assert_eq!(shell_at(&repo, &link, "a", false, 1000), None);
+        assert_eq!(shell_at(&repo, &repo.root, "b", false, 2000), None);
+        repo.write("a.txt", "one\n");
+        let said = shell_at(&repo, &repo.root, "b", true, 3000);
+        assert_eq!(repo.changes(said), [file("a.txt", "A", &["+one"])]);
+        assert_eq!(shell_at(&repo, &link, "a", true, 4000), None);
+    }
+
+    #[test]
+    fn of_two_starts_under_one_name_the_end_is_the_later_ones() {
+        let repo = Repo::new();
+        let at = |ended: bool, now: u64| shell_at(&repo, &repo.root, "make", ended, now);
+        // A start whose end was lost.
+        assert_eq!(at(false, 1000), None);
+        repo.write("hello.py", "changed between commands\n");
+        assert_eq!(at(false, 2000), None);
+        repo.write("old.txt", "one\n");
+        assert_eq!(
+            repo.changes(at(true, 3000)),
+            [file("old.txt", "M", &["-two"])]
+        );
+    }
+
+    #[test]
+    fn a_file_changed_in_two_stretches_is_told_as_it_ends() {
+        let repo = Repo::new();
+        let at = |id: &str, ended: bool, now: u64| shell_at(&repo, &repo.root, id, ended, now);
+        assert_eq!(at("x", false, 1000), None);
+        repo.write("old.txt", "one\ntwo\nthree\n");
+        assert_eq!(at("y", false, 2000), None);
+        assert_eq!(at("y", true, 3000), None);
+        fs::remove_file(repo.root.join("old.txt")).unwrap();
+        assert_eq!(
+            repo.changes(at("x", true, 4000)),
+            [file("old.txt", "D", &["+three", "-one", "-two", "-three"])]
+        );
+    }
+
+    #[test]
+    fn a_commit_checked_out_in_one_stretch_leaves_the_others_counted() {
+        let repo = Repo::new();
+        repo.git(&["branch", "older"]);
+        repo.write("hello.py", "def greet():\n    pass\n");
+        repo.commit("second");
+        let at = |id: &str, ended: bool, now: u64| shell_at(&repo, &repo.root, id, ended, now);
+        let later = repo.now.get() / 1000 * 1000 + 100_000;
+        assert_eq!(at("a", false, later), None);
+        repo.write("a.txt", "mine\n");
+        assert_eq!(at("b", false, later + 1000), None);
+        assert_eq!(at("b", true, later + 2000), None);
+        // Another agent checks out a commit made long before, and is still at it.
+        assert_eq!(at("c", false, later + 3000), None);
+        repo.git(&["checkout", "--quiet", "older"]);
+        assert_eq!(
+            repo.changes(at("a", true, later + 4000)),
+            [file("a.txt", "A", &["+mine"])]
+        );
     }
 
     /// Git that sleeps for 6s the first time it is run, then is git again.

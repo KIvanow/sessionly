@@ -59,9 +59,9 @@ works in (a git worktree of its own, say).
   not looked at there.
 - Agents of one session running commands side by side, in one worktree or in several, are
   each counted. Where two run at once in the same worktree, what changes while both run is
-  told once, with whichever ends first, and on your own machine its lines count when either
-  one's text spells them out. A command whose end is never heard of is not counted, and
-  does not hold up the others.
+  told once, with whichever ends first. On your own machine, where that one took longer than
+  two seconds, its lines count when either one's text spells them out. A command whose end
+  is never heard of is not counted, and does not hold up the others.
 - A home directory that is itself a git repository is not looked at on your own machine:
   that would be every file you have.
 - It applies to sessions captured by hooks. Sessions already recorded are not changed, and
