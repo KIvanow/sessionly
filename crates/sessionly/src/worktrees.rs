@@ -124,7 +124,7 @@ pub fn capture(data_dir: &Path, record: &Value) {
 /// it (see the module's doc): as `involved` keeps them, for where it
 /// ran and every path it names. None when where it ran on this machine is
 /// not there now (a drive away, a worktree removed): nothing can be said yet.
-pub fn tops(session: &Session, kept: &BTreeSet<Top>) -> Option<BTreeSet<Top>> {
+pub fn tops(session: &Session) -> Option<BTreeSet<Top>> {
     let Some(ran_in) = session
         .repo
         .as_ref()
@@ -155,14 +155,6 @@ pub fn tops(session: &Session, kept: &BTreeSet<Top>) -> Option<BTreeSet<Top>> {
                 in_folder(path)
             }
         }));
-    // What is in a worktree kept already, other than a checkout (which
-    // others may be inside of), says nothing new.
-    let known: Vec<PathBuf> = kept
-        .iter()
-        .filter_map(|(top, _)| absolute(top))
-        .filter(|top| linked(top))
-        .collect();
-    let dirs = dirs.filter(|dir| !known.iter().any(|top| dir.starts_with(top)));
     Some(involved(&mut Looker::default(), &ran_in, dirs))
 }
 
@@ -402,34 +394,28 @@ mod tests {
         let want: BTreeSet<Top> = [&main, &scratch, &nested, &w, &w2]
             .map(|top| (name(top), mine.clone()))
             .into();
-        assert_eq!(tops(&from_main, &BTreeSet::new()), Some(want.clone()));
+        assert_eq!(tops(&from_main), Some(want.clone()));
         // From one of Claude Code's, the same.
-        assert_eq!(
-            tops(&session(&w, &all), &BTreeSet::new()),
-            Some(want.clone())
-        );
+        assert_eq!(tops(&session(&w, &all)), Some(want.clone()));
         // Where it ran not there: nothing can be said yet.
-        assert_eq!(
-            tops(&session(&dir.path().join("none"), &all), &BTreeSet::new()),
-            None
-        );
+        assert_eq!(tops(&session(&dir.path().join("none"), &all)), None);
         let away = Session {
             repo: None,
             cwd: Some(name(&dir.path().join("none"))),
             ..session(&main, &all)
         };
-        assert_eq!(tops(&away, &BTreeSet::new()), None);
+        assert_eq!(tops(&away), None);
         // There, and in no repository: none.
         let nowhere = Session {
             repo: None,
             cwd: Some(name(&loose)),
             ..session(&main, &all)
         };
-        assert_eq!(tops(&nowhere, &BTreeSet::new()), Some(BTreeSet::new()));
+        assert_eq!(tops(&nowhere), Some(BTreeSet::new()));
         // Only one of Claude Code's removed since: known by its place.
         let removed_only = session(&main, &[main.clone(), w2.clone()]);
         let both: BTreeSet<Top> = [(name(&main), mine.clone()), (name(&w2), mine.clone())].into();
-        assert_eq!(tops(&removed_only, &BTreeSet::new()), Some(both));
+        assert_eq!(tops(&removed_only), Some(both));
         // A search's path is a folder, a worktree's top among them; any
         // other tool's is a file, looked for in its folder.
         let call = |tool: &str, path: &Path| ToolCall {
@@ -443,24 +429,29 @@ mod tests {
         };
         let main_and_scratch: BTreeSet<Top> =
             [(name(&main), mine.clone()), (name(&scratch), mine.clone())].into();
-        assert_eq!(
-            tops(&searched, &BTreeSet::new()),
-            Some(main_and_scratch.clone())
-        );
+        assert_eq!(tops(&searched), Some(main_and_scratch.clone()));
         let read = Session {
             tool_calls: vec![call("Read", &scratch.join("src").join("a.rs"))],
             ..session(&main, &[])
         };
-        assert_eq!(tops(&read, &BTreeSet::new()), Some(main_and_scratch));
+        assert_eq!(tops(&read), Some(main_and_scratch));
         let edited_top = Session {
             tool_calls: vec![call("Edit", &scratch)],
             ..session(&main, &[])
         };
-        assert_eq!(tops(&edited_top, &BTreeSet::new()), Some(BTreeSet::new()));
-        // What is in a worktree kept already says nothing new.
-        let in_wt = session(&main, std::slice::from_ref(&scratch));
-        let kept_wt: BTreeSet<Top> = [(name(&scratch), mine.clone())].into();
-        assert_eq!(tops(&in_wt, &kept_wt), Some(BTreeSet::new()));
+        assert_eq!(tops(&edited_top), Some(BTreeSet::new()));
+        // One inside a worktree that is not the checkout: its own.
+        let inner = scratch.join(".worktrees").join("inner");
+        git(
+            &main,
+            &["worktree", "add", "--quiet", inner.to_str().unwrap()],
+        );
+        std::fs::create_dir_all(inner.join("src")).unwrap();
+        let in_inner = session(&scratch, std::slice::from_ref(&inner));
+        let three: BTreeSet<Top> = [&main, &scratch, &inner]
+            .map(|top| (name(top), mine.clone()))
+            .into();
+        assert_eq!(tops(&in_inner), Some(three));
         // Run in one of Claude Code's removed since: that one.
         let mut look = Looker::default();
         let found = involved(&mut look, &w2, [scratch.join("src").join("a.rs")]);
@@ -470,10 +461,7 @@ mod tests {
         assert_eq!(found, want_w2);
         // In the checkout only, with no worktree of its own: nothing kept.
         assert_eq!(
-            tops(
-                &session(&main, &[main.clone(), other.clone()]),
-                &BTreeSet::new()
-            ),
+            tops(&session(&main, &[main.clone(), other.clone()])),
             Some(BTreeSet::new())
         );
     }

@@ -49,9 +49,9 @@ Before a record leaves the machine:
     above, except one in the checkout's `.claude/worktrees`, which is known by its place. A
   session none of whose paths, read, searched or written, was in a worktree other than its
   repository's checkout is sent as before. A file edited in two worktrees is sent once,
-  with what was done in each: its counts and line hashes add up both. The rewrite
-  measurement is sent as before, each copy by its own path: a copy in a worktree removed
-  since is measured as gone, which says nothing of the repository's file.
+    with what was done in each: its counts, line hashes and rewrite figures add up both. A
+  copy in a worktree removed since is measured as gone, which says nothing of the
+  repository's file: its rewrite figures keep the path it had.
 - **The content level is applied** and written into the record's `content` field:
 
 | Level | What is sent |

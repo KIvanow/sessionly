@@ -265,13 +265,36 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
 fn rewrite_measurement(
     ledger: &Ledger,
     session: &Session,
-    home: Option<&str>,
+    paths: &Paths,
 ) -> Result<Option<RewriteMeasurement>> {
     let (rows, measured_at) = ledger.rewrite_of(&session.session_id)?;
     if rows.is_empty() {
         return Ok(None);
     }
     let root = session.repo.as_ref().map(|r| r.root.as_str());
+    // A copy that is there is the repository's file, as the session's files
+    // are, and copies of one file in two worktrees are one. One that is gone
+    // (its worktree removed since) is measured as gone, which under the
+    // repository's path would say the repository's file is: it keeps its own.
+    let files = rows.iter().map(|r| RewriteFile {
+        path: if r.file_exists {
+            paths.of(&r.path)
+        } else {
+            relative_path(&r.path, root, paths.home)
+        },
+        lines_added: r.added,
+        lines_surviving: r.surviving,
+        exists: r.file_exists,
+    });
+    let files = paths.merged(
+        files,
+        |file| file.path.clone(),
+        |one, file| {
+            one.lines_added += file.lines_added;
+            one.lines_surviving += file.lines_surviving;
+            one.exists |= file.exists;
+        },
+    );
     let rewritten =
         |added: u64, surviving: u64| (surviving as f64) < REWRITTEN_BELOW * added as f64;
     Ok(Some(RewriteMeasurement {
@@ -280,30 +303,22 @@ fn rewrite_measurement(
             .map(|t| t.with_timezone(&Utc)),
         branch: rows.iter().find_map(|r| r.branch.clone()),
         head: rows.iter().find_map(|r| r.head.clone()),
-        files_measured: rows.len() as u64,
-        files_rewritten: rows
+        files_measured: files.len() as u64,
+        files_rewritten: files
             .iter()
-            .filter(|r| rewritten(r.added, r.surviving))
+            .filter(|f| rewritten(f.lines_added, f.lines_surviving))
             .count() as u64,
-        lines_added: rows.iter().map(|r| r.added).sum(),
-        lines_surviving: rows.iter().map(|r| r.surviving).sum(),
-        files: rows
-            .iter()
-            .map(|r| RewriteFile {
-                path: relative_path(&r.path, root, home),
-                lines_added: r.added,
-                lines_surviving: r.surviving,
-                exists: r.file_exists,
-            })
-            .collect(),
+        lines_added: files.iter().map(|f| f.lines_added).sum(),
+        lines_surviving: files.iter().map(|f| f.lines_surviving).sum(),
+        files,
     }))
 }
 
 /// The lines the session's agent added, as hashes, with paths as in the
 /// uploaded record: those of one model in one file together, whichever
 /// worktree they were written in: a line added in each is listed in each,
-/// as `AddedLines` says, and as the files' counts add up what was done in
-/// each.
+/// as `AddedLines` says, and as the files' and the rewrite measurement's
+/// counts add up what was done in each.
 fn added_lines(ledger: &Ledger, session: &Session, paths: &Paths) -> Result<Vec<AddedLines>> {
     let lines = ledger
         .lines_of(&session.session_id)?
@@ -348,10 +363,7 @@ pub fn build(
     Ok(Upload {
         schema_version: SCHEMA_VERSION,
         session: redact(session, content, &paths),
-        // As before worktrees were mapped: a copy in a worktree removed since
-        // is measured as gone, which under the repository's path would say
-        // the repository's file is.
-        rewrite: rewrite_measurement(ledger, session, home.as_deref())?,
+        rewrite: rewrite_measurement(ledger, session, &paths)?,
         lines: if line_hashes && content != Content::Local {
             added_lines(ledger, session, &paths)?
         } else {
@@ -1676,6 +1688,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             noted(main, "/r/main/.git"),
             noted(wt, "/r/main/.git"),
             noted(nested, "/r/main/.git"),
+            noted(Path::new("/r/scratch/gone"), "/r/main/.git"),
             noted(Path::new("/r/other"), "/r/other/.git"),
             noted(elsewhere, "/r/other/.git"),
             // a path that was a worktree of each, in turn
@@ -1686,18 +1699,22 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         ledger
             .upsert_with(&session, &built_from, &lines, &kept)
             .unwrap();
-        // Measured in the checkout and in a worktree.
+        // Measured in the checkout and in a worktree, and in one removed since.
+        let gone = Path::new("/r/scratch/gone");
         let measured = |root: &Path| crate::ledger::RewriteRow {
             session_id: "s".into(),
             path: at(root),
             added: 2,
-            surviving: 1,
-            file_exists: true,
+            surviving: if root == gone { 0 } else { 1 },
+            file_exists: root != gone,
             branch: None,
             head: None,
         };
         ledger
-            .store_rewrite(&[measured(main), measured(wt)], chrono::Utc::now())
+            .store_rewrite(
+                &[measured(main), measured(wt), measured(gone)],
+                chrono::Utc::now(),
+            )
             .unwrap();
 
         let upload = build(&ledger, &session, Content::Metadata, true, false).unwrap();
@@ -1748,12 +1765,28 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             .iter()
             .map(|f| (f.path.clone(), f.lines_added))
             .collect();
-        // The rewrite measurement as before: each copy by its own path, a
-        // removed worktree's copy never sent as the repository's file.
+        // The copies that are there as one file of the repository; one gone
+        // with its worktree by its own path, never as the repository's file.
         assert_eq!(
             measured,
-            [(as_before(&at(main)), 2), (as_before(&at(wt)), 2)]
+            [("src/a.rs".to_string(), 4), (as_before(&at(gone)), 2)]
         );
+        assert_eq!((rewrite.files_measured, rewrite.lines_added), (2, 6));
+        // With none kept, as it always was: each copy by its own path.
+        let unmapped = Paths::new(&session, home.as_deref(), &[]);
+        let as_was = rewrite_measurement(&ledger, &session, &unmapped)
+            .unwrap()
+            .unwrap();
+        let paths: Vec<_> = as_was.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                as_before(&at(main)),
+                as_before(&at(gone)),
+                as_before(&at(wt))
+            ]
+        );
+        assert_eq!((as_was.files_measured, as_was.files_rewritten), (3, 1));
         let kept: Vec<_> = kept.into_iter().collect();
         let paths = Paths::new(&session, home.as_deref(), &kept);
         assert_eq!(paths.of(&at(elsewhere)), as_before(&at(elsewhere)));
@@ -1766,7 +1799,14 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             .iter()
             .map(|f| f.path.clone())
             .collect();
-        assert_eq!(measured, [as_before(&at(main)), as_before(&at(wt))]);
+        assert_eq!(
+            measured,
+            [
+                as_before(&at(main)),
+                as_before(&at(gone)),
+                as_before(&at(wt))
+            ]
+        );
 
         // Rebuilt once its checkout was gone (no repository is found for
         // it): where it ran, and what was kept, say the same.

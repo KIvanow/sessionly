@@ -376,7 +376,7 @@ impl Pass<'_> {
                 found.extend(kept(&file(&self.dirs.worktrees, &sub.to_string_lossy())));
             }
         }
-        if let Some(now) = tops(session, &found) {
+        if let Some(now) = tops(session) {
             if let Err(err) = keep(&own, &now) {
                 // Kept in the ledger now, and looked at again on the next rebuild.
                 let line = format!("{} worktrees: {err:#}\n", chrono::Utc::now().to_rfc3339());
