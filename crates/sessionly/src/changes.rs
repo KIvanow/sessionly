@@ -175,7 +175,6 @@ pub fn observe(data_dir: &Path, record: &Value, at: Where) -> Option<Value> {
     // Codex's file tool names its files in the patch it applies, and there
     // may be several: each is noted as a file tool's work.
     if tool == PATCH_TOOL {
-        p["tool_input"]["command"].as_str()?;
         let dir = data_dir
             .join("snapshots")
             .join(crate::capture::file_stem(record["session_id"].as_str()));

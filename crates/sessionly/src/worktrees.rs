@@ -1,22 +1,26 @@
-//! Which other worktrees of its repository a session's paths are in.
+//! Which worktrees of its repository a session's paths are in.
 //!
 //! An agent given a worktree of its own (in its scratch directory, in the
 //! checkout's `.claude/worktrees/<name>`, anywhere) edits the repository's
 //! files there, and a pull request names them by their paths in the
 //! repository. Which repository a worktree belongs to can only be read
-//! while it is there, so it is read when it surely is: as each hook event
-//! is captured (`capture`). What is found is kept beside the capture, in
-//! `worktrees/<agent>/<session>.jsonl` under the data directory, and the
-//! ledger is built from it as from the capture: a rebuilt ledger has it.
-//! Upload reads it from the ledger and nothing on the disk, so what is sent
-//! of a session does not change once a worktree is removed.
+//! while it is there, so it is read when it surely is: as each tool's hook
+//! event is captured (`capture`), from the files the tool names and those a
+//! shell command changed (as `changes` saw them). Where one of the
+//! worktrees involved is not the repository's own checkout, they are kept
+//! with that checkout beside the capture, in `worktrees/<agent>/<session>.jsonl`
+//! under the data directory, and the ledger is built from it as from the
+//! capture: a rebuilt ledger has it. Upload reads it from the ledger and
+//! nothing on the disk, so what is sent of a session does not change once a
+//! worktree is removed; rewrite measurement reads what was written in a
+//! worktree removed since in the checkout (`read_where`).
 //!
-//! A session captured before this was kept, or a path no hook event named
-//! (one a shell command changed), is looked for once, when a sync first
-//! builds the session (`tops`), and that it was is kept in the same file.
-//! One whose checkout is not there then is looked for when it is next
+//! A session captured before this was kept is looked at once, when a sync
+//! first builds the session (`tops`), and that it was is kept in the same
+//! file. One whose checkout is not there then is looked at when it is next
 //! rebuilt. A worktree removed before either is not known, and its files
-//! keep their paths.
+//! keep their paths. Nothing bounds that look in time: a path on a mount
+//! that does not answer holds it up.
 //!
 //! What a worktree is is what outcomes takes it to be (`read_in`): the
 //! nearest directory with a `.git` above a path, or a worktree in a
@@ -79,74 +83,63 @@ pub fn keep(file: &Path, tops: &BTreeSet<Top>, looked: bool) -> anyhow::Result<(
     crate::capture::append(file, lines.as_bytes())
 }
 
-/// As a hook event is captured: the worktrees of the repository it runs in
-/// that it runs in and that the files its tool names are in (as `changes`
-/// reads them, for every agent), kept where one of them is a worktree
-/// other than the repository's own checkout: the agent was given one.
-/// `record` is the stored envelope.
+/// As a hook event is captured, once its tool is done: the worktrees that
+/// it runs in and that the files its tool names (as `changes` reads them,
+/// for every agent) or a shell command changed are in, as `involved` keeps
+/// them. `record` is the stored envelope, with what `changes` saw.
 pub fn capture(data_dir: &Path, record: &Value) {
-    let (cwd, named) = crate::changes::named_in(&record["payload"]);
-    let Some(cwd) = cwd.and_then(|cwd| absolute(&cwd.to_string_lossy())) else {
-        return;
-    };
-    if named.is_empty() {
-        return;
-    }
-    let mut look = Looker::default();
-    let Some((here, mine)) = look.worktree_of(&cwd) else {
-        return;
-    };
-    let tops: BTreeSet<(PathBuf, PathBuf)> = named
-        .iter()
-        .map(|path| crate::outcomes::lexical(path))
-        .filter_map(|path| look.worktree_of(&path))
-        .chain([(here, mine.clone())])
-        .filter(|(_, repo)| *repo == mine)
-        .collect();
-    // A linked worktree's `.git` is a file; the checkout's is a directory.
-    if !tops.iter().any(|(top, _)| top.join(".git").is_file()) {
+    let done = ["posttooluse", "posttoolusefailure", "afterfileedit"];
+    let hook = record["hook"].as_str().unwrap_or_default().to_lowercase();
+    if !done.contains(&hook.as_str()) {
         return;
     }
     let (Some(source), Some(id)) = (record["source"].as_str(), record["session_id"].as_str())
     else {
         return;
     };
-    let tops = tops
+    let (cwd, named) = crate::changes::named_in(&record["payload"]);
+    let Some(cwd) = cwd.and_then(|cwd| absolute(&cwd.to_string_lossy())) else {
+        return;
+    };
+    let changed = crate::changes::of(record).filter_map(|(path, _, _)| absolute(path));
+    let paths: Vec<PathBuf> = named
         .iter()
-        .map(|(top, repo)| (name(top), name(repo)))
+        .map(|path| crate::outcomes::lexical(path))
+        .chain(changed)
         .collect();
+    if paths.is_empty() {
+        return;
+    }
+    let tops = involved(&mut Looker::default(), &cwd, paths);
+    if tops.is_empty() {
+        return;
+    }
     let dir = data_dir.join("worktrees").join(source);
-    let _ = keep(
-        &file(&dir, &crate::capture::file_stem(Some(id))),
-        &tops,
-        false,
-    );
+    let at = file(&dir, &crate::capture::file_stem(Some(id)));
+    if let Err(err) = keep(&at, &tops, false) {
+        // As a capture that failed is: this is all that says whose it was.
+        let line = format!("{} worktrees: {err:#}\n", chrono::Utc::now().to_rfc3339());
+        let _ = crate::capture::append(&data_dir.join("raw").join("_errors.log"), line.as_bytes());
+    }
 }
 
-/// The worktrees of the session's repository its paths are in as the disk
-/// is now, its own checkout among them. None when where it ran on this
-/// machine is not there now (a drive away, a worktree removed): nothing can
-/// be said yet.
+/// What a sync that looks at a session itself finds, the first time it
+/// builds it (see the module's doc): as `involved` keeps them, for where it
+/// ran and every path it names. None when where it ran on this machine is
+/// not there now (a drive away, a worktree removed): nothing can be said yet.
 pub fn tops(session: &Session) -> Option<BTreeSet<Top>> {
-    // A cloud session's paths are the cloud's.
-    if session.runtime.is_some() {
-        return Some(BTreeSet::new());
-    }
-    let ran_in = session
+    let Some(ran_in) = session
         .repo
         .as_ref()
         .and_then(|r| absolute(&r.root))
-        .or_else(|| session.cwd.as_deref().and_then(absolute));
-    if ran_in.as_ref().is_some_and(|dir| !dir.exists()) {
-        return None;
-    }
-    let mut look = Looker::default();
-    // Its repository: the one it ran in. In none, there is nothing to keep.
-    let Some((_, mine)) = ran_in.as_deref().and_then(|dir| look.worktree_of(dir)) else {
+        .or_else(|| session.cwd.as_deref().and_then(absolute))
+    else {
         return Some(BTreeSet::new());
     };
-    // Each once: a file is read and edited many times over.
-    let paths: BTreeSet<PathBuf> = session
+    if !ran_in.exists() {
+        return None;
+    }
+    let paths = session
         .files
         .iter()
         .map(|f| f.path.as_str())
@@ -157,21 +150,69 @@ pub fn tops(session: &Session) -> Option<BTreeSet<Top>> {
                 .filter_map(|c| c.file_path.as_deref()),
         )
         .chain(session.instruction_files.iter().map(String::as_str))
-        .filter_map(absolute)
-        .chain(ran_in)
+        .filter_map(absolute);
+    Some(involved(&mut Looker::default(), &ran_in, paths))
+}
+
+/// The worktrees of the repository `at` is in that `at` and `paths` are in,
+/// with the repository's own checkout, where one of them is a worktree
+/// other than that checkout: an agent was given one. Empty otherwise: a
+/// session's paths are as they always were.
+fn involved(
+    look: &mut Looker,
+    at: &Path,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> BTreeSet<Top> {
+    let Some((here, mine)) = look.worktree_of(at) else {
+        return BTreeSet::new();
+    };
+    // Each once: a file is read and edited many times over.
+    let paths: BTreeSet<PathBuf> = paths.into_iter().collect();
+    let mut tops: BTreeSet<PathBuf> = paths
+        .iter()
+        .filter_map(|path| look.worktree_of(path))
+        .filter(|(_, repo)| *repo == mine)
+        .map(|(top, _)| top)
         .collect();
-    Some(
-        paths
-            .iter()
-            .filter_map(|path| look.worktree_of(path))
-            .filter(|(_, repo)| *repo == mine)
-            .map(|(top, repo)| (name(&top), name(&repo)))
-            .collect(),
-    )
+    tops.insert(here);
+    // A linked worktree's `.git` is a file; the checkout's is a directory.
+    if !tops.iter().any(|top| top.join(".git").is_file()) {
+        return BTreeSet::new();
+    }
+    // The checkout is where a session that began there ran, and where
+    // what was written in a worktree removed since is read (see `rewrite`).
+    tops.extend(checkout_of(&mine));
+    tops.iter().map(|top| (name(top), name(&mine))).collect()
+}
+
+/// Where a file a session wrote in a kept worktree that is gone now is read:
+/// at the same path in its repository's checkout, as outcomes reads it. None
+/// for one that is there, or of no worktree removed.
+pub fn read_where(path: &Path, tops: &[Top]) -> Option<PathBuf> {
+    let path = crate::outcomes::lexical(path);
+    if path.exists() {
+        return None;
+    }
+    let (top, repo) = tops
+        .iter()
+        .map(|(top, repo)| (crate::outcomes::lexical(Path::new(top)), repo))
+        .filter(|(top, _)| path.starts_with(top))
+        .max_by_key(|(top, _)| top.components().count())?;
+    if top.exists() {
+        return None;
+    }
+    let checkout = checkout_of(Path::new(repo)).filter(|dir| dir.is_dir())?;
+    Some(checkout.join(path.strip_prefix(&top).ok()?))
+}
+
+/// A repository's own checkout, by its common git directory: the directory
+/// that directory is the `.git` of. None for a bare one.
+fn checkout_of(common: &Path) -> Option<PathBuf> {
+    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
 }
 
 /// `path` as it is written out, where it is absolute.
-fn absolute(path: &str) -> Option<PathBuf> {
+pub(crate) fn absolute(path: &str) -> Option<PathBuf> {
     Some(Path::new(path))
         .filter(|p| p.is_absolute())
         .map(crate::outcomes::lexical)
@@ -330,12 +371,19 @@ mod tests {
             ..session(&main, &all)
         };
         assert_eq!(tops(&nowhere), Some(BTreeSet::new()));
-        // In the cloud: none of this machine's.
-        let cloud = Session {
-            runtime: Some(Default::default()),
-            ..session(&dir.path().join("none"), &all)
-        };
-        assert_eq!(tops(&cloud), Some(BTreeSet::new()));
+        // In the checkout only, with no worktree of its own: nothing kept.
+        assert_eq!(
+            tops(&session(&main, &[main.clone(), other.clone()])),
+            Some(BTreeSet::new())
+        );
+        // Removed since, its file is read in the checkout.
+        let kept: Vec<Top> = want.iter().cloned().collect();
+        let removed = w2.join("src").join("a.rs");
+        assert_eq!(
+            read_where(&removed, &kept),
+            Some(main.join("src").join("a.rs"))
+        );
+        assert_eq!(read_where(&scratch.join("src").join("a.rs"), &kept), None);
     }
 
     #[test]
@@ -348,12 +396,11 @@ mod tests {
         git(&other, &["init", "--quiet"]);
         let mine = repo(&main);
         let both: BTreeSet<Top> = [(name(&main), mine.clone()), (name(&wt), mine.clone())].into();
-        let only_wt: BTreeSet<Top> = [(name(&wt), mine.clone())].into();
         let at = |data: &Path| file(&data.join("worktrees").join("codex"), "s1");
         // Each as a payload of its own, kept in a data directory of its own.
         let captured = |payload: Value| {
             let data = tempfile::tempdir_in(dir.path()).unwrap().keep();
-            let record = json!({ "source": "codex", "session_id": "s/1", "payload": payload });
+            let record = json!({ "source": "codex", "session_id": "s/1", "hook": "PostToolUse", "payload": payload });
             capture(&data, &record);
             kept(&at(&data))
         };
@@ -364,8 +411,23 @@ mod tests {
         assert_eq!(captured(edit(&main, &a_rs(&other))), Kept::default());
         // In a worktree of its own: that one, and the one it runs in.
         assert_eq!(captured(edit(&main, &a_rs(&wt))).tops, both);
-        // Running in the worktree it was given, at work there.
-        assert_eq!(captured(edit(&wt, &a_rs(&wt))).tops, only_wt);
+        // Running in the worktree it was given, at work there: that one, and
+        // the checkout, where a session that began there ran.
+        assert_eq!(captured(edit(&wt, &a_rs(&wt))).tops, both);
+        // Before its tool ran: nothing yet.
+        let data = dir.path().join("before");
+        let record = json!({ "source": "codex", "session_id": "s/1", "hook": "PreToolUse",
+                             "payload": edit(&main, &a_rs(&wt)) });
+        capture(&data, &record);
+        assert_eq!(kept(&at(&data)), Kept::default());
+        // What a shell command changed there, as `changes` saw it.
+        let data = dir.path().join("shell");
+        let record = json!({ "source": "codex", "session_id": "s/1", "hook": "PostToolUse",
+                             "payload": { "cwd": name(&main), "tool_name": "Bash",
+                                          "tool_input": { "command": "cd ../wt && sed -i s/a/b/ src/a.rs" } },
+                             "changes": [{ "path": name(&a_rs(&wt)), "status": "M", "lines": [] }] });
+        capture(&data, &record);
+        assert_eq!(kept(&at(&data)).tops, both);
         // A search of one from the other side.
         let searched = json!({ "cwd": name(&wt), "tool_name": "Grep",
                                "tool_input": { "pattern": "x", "path": name(&main) } });
@@ -385,7 +447,8 @@ mod tests {
         // Again: kept once.
         let data = dir.path().join("again");
         for _ in 0..2 {
-            let record = json!({ "source": "codex", "session_id": "s/1", "payload": edit(&main, &a_rs(&wt)) });
+            let record = json!({ "source": "codex", "session_id": "s/1", "hook": "PostToolUse",
+                                 "payload": edit(&main, &a_rs(&wt)) });
             capture(&data, &record);
         }
         let lines = std::fs::read_to_string(at(&data)).unwrap();

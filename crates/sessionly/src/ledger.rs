@@ -988,7 +988,6 @@ impl Ledger {
             tx.execute(&format!("DELETE FROM {table} WHERE {gone}"), [])?;
         }
         tx.execute(&format!("DELETE FROM uploads WHERE {gone}"), [])?;
-
         let removed = tx.execute(&format!("DELETE FROM sessions WHERE {gone}"), [])?;
         tx.execute_batch("DROP TABLE keep")?;
         tx.commit()?;
@@ -1536,6 +1535,23 @@ impl Ledger {
                 .position(|(name, _)| *name == c.checkpoint)
         });
         Ok(rows)
+    }
+
+    /// The worktrees kept for each session that has any.
+    pub fn all_worktrees(
+        &self,
+    ) -> Result<std::collections::HashMap<String, Vec<crate::worktrees::Top>>> {
+        let mut all: std::collections::HashMap<String, Vec<crate::worktrees::Top>> =
+            Default::default();
+        let mut query = self
+            .conn
+            .prepare("SELECT session_id, top, repo FROM session_worktrees ORDER BY top, repo")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        for row in rows {
+            let (id, top, repo): (String, String, String) = row?;
+            all.entry(id).or_default().push((top, repo));
+        }
+        Ok(all)
     }
 
     /// The other worktrees of its repository the session's paths are in.

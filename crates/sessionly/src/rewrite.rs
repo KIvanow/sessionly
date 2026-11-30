@@ -252,11 +252,17 @@ pub fn measure(ledger: &mut Ledger, now: DateTime<Utc>) -> Result<Report> {
     // Sessions with a file that could not be measured now.
     let mut partly: std::collections::HashSet<String> = Default::default();
 
+    let worktrees = ledger.all_worktrees()?;
     for target in ledger.rewrite_targets()? {
         let path = match &target.base {
             Some(base) => Path::new(base).join(&target.path),
             None => Path::new(&target.path).to_path_buf(),
         };
+        // A file written in a worktree removed since is where its repository has it.
+        let path = worktrees
+            .get(&target.session_id)
+            .and_then(|tops| crate::worktrees::read_where(&path, tops))
+            .unwrap_or(path);
         let key = path.to_string_lossy().into_owned();
         let lines = current.entry(key).or_insert_with(|| {
             let size = fs::metadata(&path).ok().filter(|m| m.is_file())?.len();
@@ -492,6 +498,52 @@ mod tests {
         };
         ledger.upsert(&session, &built_from, &lines).unwrap();
         (dir, ledger, file)
+    }
+
+    #[test]
+    fn a_file_written_in_a_worktree_removed_since_is_measured_in_the_checkout() {
+        use crate::ledger::Fingerprint;
+        use crate::session::{FileTouched, Session};
+        let (dir, mut ledger, _) = one_session(Utc::now());
+        // Written in a worktree of the repository, at the same path, and the
+        // worktree removed since: what was merged is in the checkout.
+        let wt = dir.path().join("wt");
+        let session = ledger.get("s1").unwrap().unwrap();
+        let written = wt.join("a.rs").to_string_lossy().into_owned();
+        let moved = Session {
+            files: vec![FileTouched {
+                path: written.clone(),
+                writes: 1,
+                ..Default::default()
+            }],
+            ..session
+        };
+        let lines = [FileLines {
+            path: written,
+            by_model: vec![(None, hashes(&["one();", "two();", "three();"]))],
+        }];
+        let built_from = Fingerprint {
+            built_with: "test".into(),
+            raw_bytes: 1,
+            transcript_path: None,
+            transcript_bytes: 0,
+        };
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let name = |p: &Path| p.to_string_lossy().into_owned();
+        let repo = name(&dir.path().join(".git"));
+        let kept = [(name(dir.path()), repo.clone()), (name(&wt), repo)].into();
+        ledger
+            .upsert_with(&moved, &built_from, &lines, &kept)
+            .unwrap();
+        measure(&mut ledger, Utc::now()).unwrap();
+        let (rows, _) = ledger.rewrite_of("s1").unwrap();
+        let row = (rows[0].file_exists, rows[0].surviving);
+        assert_eq!(row, (true, 3));
+        // Not known as a worktree: gone, as it always was.
+        ledger.upsert(&moved, &built_from, &lines).unwrap();
+        measure(&mut ledger, Utc::now()).unwrap();
+        let (rows, _) = ledger.rewrite_of("s1").unwrap();
+        assert_eq!((rows[0].file_exists, rows[0].surviving), (false, 0));
     }
 
     /// The checkpoints of the session as (age, surviving, days old when taken).
