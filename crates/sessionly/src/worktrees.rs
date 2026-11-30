@@ -225,7 +225,14 @@ pub fn read_where(path: &Path, tops: &[Top]) -> Option<PathBuf> {
     if top.exists() {
         return None;
     }
-    let checkout = checkout_of(Path::new(repo)).filter(|dir| dir.is_dir())?;
+    // The checkout as kept, named as the paths name it; else as its
+    // repository has it.
+    let checkout = tops
+        .iter()
+        .filter(|(_, of)| of == repo)
+        .map(|(kept, _)| PathBuf::from(kept))
+        .find(|kept| kept.join(".git").is_dir())
+        .or_else(|| checkout_of(Path::new(repo)).filter(|dir| dir.is_dir()))?;
     Some(checkout.join(path.strip_prefix(&top).ok()?))
 }
 
