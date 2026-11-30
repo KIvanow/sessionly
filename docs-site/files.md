@@ -16,6 +16,7 @@ Files and folders there are created readable only by you (0600 and 0700).
 | `raw/_errors.log` | What went wrong in a capture, which never shows in the agent. |
 | `imported/<tool>/<session>.jsonl` | Sessions rebuilt by `sessionly import`. See [Past sessions](past-sessions.md). |
 | `transcript-facts/<tool>/<session>.json` | Cost, usage, models and branch kept from a transcript, which the agent may delete. |
+| `worktrees/<tool>/<session>.jsonl` | The other worktrees of its repository a session's files were in, and the repository, noted while they were there. See [What an upload contains](upload-contents.md). |
 | `ledger.db` | The ledger (SQLite): one record a session. See [The session record](session-record.md). |
 | `snapshots/<session>/` | The comparison of the working tree around shell commands, while a session runs. See [Shell edits](shell-edits.md). |
 | `auto.log`, `auto.log.old` | A line for each [automatic sync](cli.md#automatic-sync). |
@@ -31,6 +32,12 @@ Files and folders there are created readable only by you (0600 and 0700).
 - **`raw/`, `imported/` and `transcript-facts/` are the source.** A session whose files there
   are deleted is gone from the ledger at the next `sync --force`. Nothing removes them by
   itself: there is no retention limit yet.
+- **`worktrees/` is a source too, of one thing:** which other worktrees of its repository a
+  session's files were in, noted while they were there. Deleting a session's file there
+  keeps the session, and the ledger keeps what it had until the session is next rebuilt; a
+  rebuild while the worktrees are there notes them again. Once they are removed, a rebuild
+  without the file uploads their files by the paths they have on the disk, and they no
+  longer match its pull requests.
 - **`config.json` holds the machine's id and the token.** Without it the machine gets a new
   id, and sessions uploaded again are new sessions to the server, beside the old ones.
 

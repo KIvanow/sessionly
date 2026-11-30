@@ -77,7 +77,7 @@ const MAX_NEW_FILES: usize = 2000;
 const LOCK_WAIT: Duration = Duration::from_secs(3);
 
 /// Tools that only read: the file they name is not being changed.
-const READ_ONLY: &[&str] = &["Read", "Grep", "Glob", "LS"];
+pub(crate) const READ_ONLY: &[&str] = &["Read", "Grep", "Glob", "LS"];
 
 /// A file tool seen to start and never to end is taken to be at work this long.
 const EDIT_LASTS_MS: u64 = 60_000;
@@ -170,12 +170,7 @@ pub fn observe(data_dir: &Path, record: &Value, at: Where) -> Option<Value> {
         "posttooluse" | "posttoolusefailure" | "afterfileedit" => true,
         _ => return None,
     };
-    fn text(v: &Value) -> Option<&Path> {
-        v.as_str().filter(|text| !text.is_empty()).map(Path::new)
-    }
-    let cwd = [&p["cwd"], &p["workspace_roots"][0]]
-        .into_iter()
-        .find_map(text);
+    let (cwd, named) = named_in(p);
     let tool = p["tool_name"].as_str().unwrap_or_default();
     // Codex's file tool names its files in the patch it applies, and there
     // may be several: each is noted as a file tool's work.
@@ -183,7 +178,7 @@ pub fn observe(data_dir: &Path, record: &Value, at: Where) -> Option<Value> {
         let dir = data_dir
             .join("snapshots")
             .join(crate::capture::file_stem(record["session_id"].as_str()));
-        for path in patched(p["tool_input"]["command"].as_str()?, cwd) {
+        for path in named {
             step(&dir, Event::Edit { path, ended }, now, began);
         }
         return None;
@@ -215,25 +210,51 @@ pub fn observe(data_dir: &Path, record: &Value, at: Where) -> Option<Value> {
     } else if READ_ONLY.contains(&tool) {
         return None;
     } else {
-        let input = &p["tool_input"];
-        let named = [
-            &p["file_path"],
-            &input["file_path"],
-            &input["notebook_path"],
-            &input["path"],
-            &input["target_file"],
-        ]
-        .into_iter()
-        .find_map(text)?;
-        let path = if named.is_absolute() {
-            named.to_path_buf()
-        } else {
-            cwd?.join(named)
-        };
-        Event::Edit { path, ended }
+        Event::Edit {
+            path: named.into_iter().next()?,
+            ended,
+        }
     };
     let stem = crate::capture::file_stem(record["session_id"].as_str());
     step(&data_dir.join("snapshots").join(stem), event, now, began)
+}
+
+fn text(v: &Value) -> Option<&Path> {
+    v.as_str().filter(|text| !text.is_empty()).map(Path::new)
+}
+
+/// Where a hook event's tool ran (`p` is its payload), as each agent says
+/// it, and the files it names: those a Codex patch adds, updates, deletes
+/// or moves to, or the one a file tool is given, a relative one taken from
+/// where it ran.
+pub(crate) fn named_in(p: &Value) -> (Option<&Path>, Vec<PathBuf>) {
+    let cwd = [&p["cwd"], &p["workspace_roots"][0]]
+        .into_iter()
+        .find_map(text);
+    let input = &p["tool_input"];
+    if p["tool_name"].as_str() == Some(PATCH_TOOL) {
+        let named = input["command"]
+            .as_str()
+            .map_or_else(Vec::new, |patch| patched(patch, cwd));
+        return (cwd, named);
+    }
+    let named = [
+        &p["file_path"],
+        &input["file_path"],
+        &input["notebook_path"],
+        &input["path"],
+        &input["target_file"],
+    ]
+    .into_iter()
+    .find_map(text)
+    .and_then(|named| {
+        if named.is_absolute() {
+            Some(named.to_path_buf())
+        } else {
+            cwd.map(|cwd| cwd.join(named))
+        }
+    });
+    (cwd, named.into_iter().collect())
 }
 
 /// Where an event was captured, for what of a shell command's changes may be

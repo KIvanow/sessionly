@@ -44,6 +44,8 @@ pub struct SourceDirs {
     pub imported: PathBuf,
     /// Cost, usage and timing last read for each session.
     pub facts: PathBuf,
+    /// The other worktrees of its repository each session's paths are in (see `worktrees`).
+    pub worktrees: PathBuf,
 }
 
 impl SourceDirs {
@@ -53,6 +55,7 @@ impl SourceDirs {
             raw: data_dir.join("raw").join(source),
             imported: data_dir.join("imported").join(source),
             facts: data_dir.join("transcript-facts").join(source),
+            worktrees: data_dir.join("worktrees").join(source),
         }
     }
 }
@@ -355,6 +358,37 @@ impl Pass<'_> {
         transcript.map_or(0, transcript::tree_size)
     }
 
+    /// The worktrees of its repository a session's paths are in, as kept
+    /// beside its capture and its subagents' (see `worktrees`), and as it is
+    /// looked at now, kept too for a rebuild once they are removed: where it
+    /// ran is not there now, it is looked at when it is next rebuilt.
+    fn worktrees(
+        &self,
+        stem: &str,
+        subagent_raw: &[PathBuf],
+        session: &crate::session::Session,
+    ) -> BTreeSet<crate::worktrees::Top> {
+        use crate::worktrees::{file, keep, kept, tops};
+        let own = file(&self.dirs.worktrees, stem);
+        let mut found = kept(&own);
+        for raw in subagent_raw {
+            if let Some(sub) = raw.file_stem() {
+                found.extend(kept(&file(&self.dirs.worktrees, &sub.to_string_lossy())));
+            }
+        }
+        if let Some(now) = tops(session) {
+            if let Err(err) = keep(&own, &now) {
+                // Kept in the ledger now, and looked at again on the next rebuild.
+                let line = format!("{} worktrees: {err:#}\n", chrono::Utc::now().to_rfc3339());
+                if let Some(raw_root) = self.dirs.raw.parent() {
+                    let _ = crate::capture::append(&raw_root.join("_errors.log"), line.as_bytes());
+                }
+            }
+            found.extend(now);
+        }
+        found
+    }
+
     /// Bring one session up to date. `subagent_raw` are the captures of
     /// subagents that are part of it.
     fn stem(&self, ledger: &mut Ledger, stem: &str, subagent_raw: &[PathBuf]) -> Result<Outcome> {
@@ -393,7 +427,8 @@ impl Pass<'_> {
                         .transcript_path
                         .map(|p| p.to_string_lossy().into_owned()),
                 };
-                ledger.upsert(&built.session, &fingerprint, &built.added_lines)?;
+                let worktrees = self.worktrees(stem, subagent_raw, &built.session);
+                ledger.upsert_with(&built.session, &fingerprint, &built.added_lines, &worktrees)?;
                 Outcome::Synced(built.session.session_id, stem.to_string())
             }
             Ok(None) => Outcome::Empty,
@@ -496,6 +531,7 @@ mod tests {
                 raw: self.raw.clone(),
                 imported: self.raw.with_file_name("imported"),
                 facts: self.facts.clone(),
+                worktrees: self.raw.with_file_name("worktrees"),
             };
             run(&[dirs], &mut self.ledger, "machine-1", force).unwrap()
         }
@@ -562,6 +598,7 @@ mod tests {
             raw: env.raw.clone(),
             imported: env.raw.with_file_name("imported"),
             facts: env.facts.clone(),
+            worktrees: env.raw.with_file_name("worktrees"),
         };
         // until its parent is known, the subagent's thread is a session
         capture("sub", &child, "UserPromptSubmit");
@@ -631,6 +668,7 @@ mod tests {
             raw: env.raw.clone(),
             imported: imports,
             facts: env.facts.clone(),
+            worktrees: env.raw.with_file_name("worktrees"),
         };
         let report = run(&[dirs], &mut env.ledger, "machine-1", false).unwrap();
         assert_eq!((report.synced, report.empty), (1, 1));
@@ -671,6 +709,26 @@ mod tests {
         assert_eq!(env.sync(true).removed, 1);
         assert!(env.ledger.get("s2").unwrap().is_none());
         assert!(env.ledger.get("s1").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_worktrees_kept_beside_a_capture_are_in_the_ledger_and_in_a_rebuilt_one() {
+        let mut env = env();
+        env.capture("s1", 1);
+        let dir = env.raw.with_file_name("worktrees");
+        let at = crate::worktrees::file(&dir, "s1");
+        let top = ("/r/scratch/wt".to_string(), "/r/main/.git".to_string());
+        crate::worktrees::keep(&at, &[top.clone()].into()).unwrap();
+        env.sync(false);
+        assert_eq!(
+            env.ledger.worktrees_of("s1").unwrap(),
+            std::slice::from_ref(&top)
+        );
+
+        // The ledger deleted and rebuilt: the same.
+        env.ledger = Ledger::open(&env.raw.with_file_name("rebuilt.db")).unwrap();
+        env.sync(true);
+        assert_eq!(env.ledger.worktrees_of("s1").unwrap(), [top]);
     }
 
     #[test]

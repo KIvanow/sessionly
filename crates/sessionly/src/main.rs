@@ -36,6 +36,7 @@ mod turn;
 mod update;
 mod upload;
 mod watch;
+mod worktrees;
 
 #[derive(Parser)]
 #[command(

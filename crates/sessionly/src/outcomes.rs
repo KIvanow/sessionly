@@ -732,7 +732,7 @@ type Found = Result<(Vec<OutcomeEvent>, &'static str), Stop>;
 /// made in the repository, removed since, in the repository, with the paths
 /// as they were in the worktree. None in no repository, or when `dir` is
 /// not there now: what is there now says nothing of what was written in it.
-fn read_in(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn read_in(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let root = crate::git::repo_root(dir)?;
     match claude_worktree(dir) {
         Some((top, of)) if of == root => Some((top, of)),
@@ -812,7 +812,7 @@ fn committed(
 /// `path` with `.` and `..` taken out as they are written, links not
 /// followed: a path into a repository and out of it again
 /// (`repo/../notes.md`) is not in it.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

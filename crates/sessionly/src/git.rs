@@ -298,14 +298,7 @@ pub fn named_common_dir(root: &Path) -> Option<PathBuf> {
     let git_dir = if std::fs::metadata(&dot).ok()?.is_dir() {
         dot
     } else {
-        // `gitdir: ` and the path, to the end of the file less its line's end.
-        let text = small_file(&dot)?;
-        let named = text.strip_prefix("gitdir: ")?;
-        if named.is_empty() {
-            return None;
-        }
-        // Relative to where the file is.
-        root.join(named)
+        named_git_dir(root)?
     };
     let commondir = git_dir.join("commondir");
     let common = if std::fs::metadata(&commondir).is_ok() {
@@ -317,6 +310,16 @@ pub fn named_common_dir(root: &Path) -> Option<PathBuf> {
         git_dir
     };
     common.canonicalize().ok().filter(|dir| dir.is_dir())
+}
+
+/// The git directory a worktree's or a submodule's `.git` file names, read
+/// as git reads it: `gitdir: ` and the path, relative to where the file is.
+/// None for a `.git` that is no such file.
+pub fn named_git_dir(root: &Path) -> Option<PathBuf> {
+    // To the end of the file, less its line's end.
+    let text = small_file(&root.join(".git"))?;
+    let named = text.strip_prefix("gitdir: ")?;
+    (!named.is_empty()).then(|| root.join(named))
 }
 
 /// A small file as git reads `.git` and `commondir`: less the line ends it

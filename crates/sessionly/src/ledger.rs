@@ -5,6 +5,7 @@
 //! it can be deleted and rebuilt with `sessionly sync --force` from the raw
 //! capture and the saved transcript facts.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -149,6 +150,20 @@ CREATE TABLE IF NOT EXISTS rewrite_checkpoints (
 CREATE TABLE IF NOT EXISTS checkpoints_since (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
     since    TEXT NOT NULL
+);
+";
+
+/// The other worktrees of its repository each session's paths are in (see
+/// `worktrees`), built from what was kept beside its capture: by the
+/// worktree's top, as its paths name it, and the repository's common git
+/// directory: a path may have been a worktree of more than one. A
+/// session's go with it.
+const WORKTREE_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS session_worktrees (
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    top        TEXT NOT NULL,
+    repo       TEXT NOT NULL,
+    PRIMARY KEY (session_id, top, repo)
 );
 ";
 
@@ -635,6 +650,7 @@ impl Ledger {
         }
         tx.execute_batch(CHECKPOINT_TABLES)?;
         tx.execute_batch(OUTCOME_TABLES)?;
+        tx.execute_batch(WORKTREE_TABLES)?;
         // A build from before the agent of a later commit was noted.
         for (table, column, kind) in [
             ("outcome_events", "by_session", "TEXT"),
@@ -687,11 +703,24 @@ impl Ledger {
 
     /// Insert or replace a session, its file rows, and the hashes of the lines
     /// the agent added to each file.
+    #[cfg(test)]
     pub fn upsert(
         &mut self,
         s: &Session,
         built_from: &Fingerprint,
         added_lines: &[FileLines],
+    ) -> Result<()> {
+        self.upsert_with(s, built_from, added_lines, &BTreeSet::new())
+    }
+
+    /// `upsert`, with the other worktrees of its repository its paths are
+    /// in (see `worktrees`).
+    pub fn upsert_with(
+        &mut self,
+        s: &Session,
+        built_from: &Fingerprint,
+        added_lines: &[FileLines],
+        worktrees: &BTreeSet<crate::worktrees::Top>,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -779,6 +808,13 @@ impl Ledger {
                     hashes,
                     models
                 ])?;
+            }
+        }
+        {
+            let mut insert =
+                tx.prepare("INSERT OR IGNORE INTO session_worktrees VALUES (?1, ?2, ?3)")?;
+            for (top, repo) in worktrees {
+                insert.execute(params![s.session_id, top, repo])?;
             }
         }
         // Measurements of files this session no longer lists are stale.
@@ -1499,6 +1535,15 @@ impl Ledger {
                 .position(|(name, _)| *name == c.checkpoint)
         });
         Ok(rows)
+    }
+
+    /// The other worktrees of its repository the session's paths are in.
+    pub fn worktrees_of(&self, session_id: &str) -> Result<Vec<crate::worktrees::Top>> {
+        Ok(self
+            .conn
+            .prepare("SELECT top, repo FROM session_worktrees WHERE session_id = ?1 ORDER BY top")?
+            .query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// The repository each worktree sessions ran in is of, as noted while

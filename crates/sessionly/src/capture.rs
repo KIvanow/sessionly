@@ -172,18 +172,26 @@ pub fn capture(
     Ok((path, hook))
 }
 
+/// What the place a capture runs in adds to a record (see `around`), and
+/// beside it, which worktrees its tool's files are in, while they surely
+/// are there (see `worktrees`).
+fn where_it_runs(record: &mut Value) {
+    let Ok(data_dir) = crate::paths::data_dir() else {
+        return;
+    };
+    around(&data_dir, record);
+    crate::worktrees::capture(&data_dir, record);
+}
+
 /// What a cloud agent's sandbox adds to a record: under `runtime`, what the
 /// platform says about the session (see `runtime`), and for a shell command
 /// what it changed in the working tree (see `changes`). On a person's own
 /// machine only the second, and as much of it as the `shell_edits` setting
 /// says: there the agent is not the only one at work.
-fn where_it_runs(record: &mut Value) {
+fn around(data_dir: &Path, record: &mut Value) {
     use crate::changes::Where;
     use crate::config::ShellEdits;
     let text = |key: &str| record[key].as_str().unwrap_or_default().to_string();
-    let Ok(data_dir) = crate::paths::data_dir() else {
-        return;
-    };
     let at = match crate::runtime::describe(&text("source"), &text("hook")) {
         Some(said) => {
             record["runtime"] = said;
@@ -191,7 +199,7 @@ fn where_it_runs(record: &mut Value) {
         }
         None => {
             if text("hook") == "SessionEnd" {
-                crate::changes::forget(&data_dir, record);
+                crate::changes::forget(data_dir, record);
             }
             // Only tool events are looked at: the setting is not read for the rest.
             if !record["payload"]["tool_name"].is_string() {
@@ -207,7 +215,7 @@ fn where_it_runs(record: &mut Value) {
             }
         }
     };
-    if let Some(Value::Object(seen)) = crate::changes::observe(&data_dir, record, at) {
+    if let Some(Value::Object(seen)) = crate::changes::observe(data_dir, record, at) {
         for (key, value) in seen {
             record[key] = value;
         }
@@ -263,7 +271,7 @@ pub fn store(payload: &Value) {
 /// Append `bytes` in one write, under an exclusive lock so parallel hook calls
 /// never interleave. If the lock can't be had in time we write anyway: a hook
 /// must not stall the session.
-fn append(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn append(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         crate::paths::create_private_dir(dir)?;
     }
