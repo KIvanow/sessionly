@@ -52,84 +52,57 @@ pub fn relative_path(path: &str, repo_root: Option<&str>, home: Option<&str>) ->
     path.to_string()
 }
 
-/// The worktrees noted while they were there (see `worktrees`): by each
-/// top, as paths name it written out, its name and its repository's
-/// common git directory.
-#[derive(Default)]
-pub struct Tops(HashMap<PathBuf, (String, String)>);
-
-impl Tops {
-    pub fn load(ledger: &Ledger) -> Result<Self> {
-        Ok(Tops(
-            ledger
-                .outcome_repos()?
-                .into_iter()
-                .filter_map(|(top, noted)| {
-                    let lexical = crate::outcomes::lexical(Path::new(&top));
-                    let name = lexical.to_string_lossy().into_owned();
-                    Some((lexical, (name, noted.common_dir?)))
-                })
-                .filter(|(top, _)| top.is_absolute())
-                .collect(),
-        ))
-    }
-
-    /// The nearest top at or above `path` that `which` accepts.
-    fn above<'t>(
-        &'t self,
-        path: &Path,
-        which: impl Fn(&str) -> bool,
-    ) -> Option<&'t (String, String)> {
-        path.ancestors()
-            .filter_map(|up| self.0.get(up))
-            .find(|(_, repo)| which(repo))
-    }
-}
-
 /// A session's paths as uploaded: as `relative_path` has them, but a file in
-/// a worktree of the session's repository relative to that worktree's top,
-/// where it is the repository's file all the same: an agent given a
-/// worktree of its own edits there, and a pull request names the file by
-/// its path in the repository. The worktrees are those noted (`Tops`) of
-/// the repository its checkout was noted as: nothing on the disk is looked
-/// at, so what is sent does not change once one is removed. A session whose
-/// checkout was not noted is sent as it always was.
+/// another worktree of the session's repository relative to that
+/// worktree's top, where it is the repository's file all the same: an agent
+/// given a worktree of its own edits there, and a pull request names the
+/// file by its path in the repository. The worktrees are those kept for the
+/// session (see `worktrees`): nothing on the disk is looked at, so what is
+/// sent does not change once one is removed. A session with none kept is
+/// sent as it always was.
 pub struct Paths<'a> {
     root: Option<&'a str>,
     home: Option<&'a str>,
-    tops: &'a Tops,
-    /// The repository the session ran in, where its checkout was noted.
-    repo: Option<String>,
+    /// Its worktrees' tops and its checkout's, written out, with their names.
+    tops: Vec<(PathBuf, String)>,
 }
 
 impl<'a> Paths<'a> {
-    pub fn new(session: &'a Session, home: Option<&'a str>, tops: &'a Tops) -> Self {
+    pub fn new(
+        session: &'a Session,
+        home: Option<&'a str>,
+        worktrees: &[crate::worktrees::Top],
+    ) -> Self {
         let root = session.repo.as_ref().map(|r| r.root.as_str());
-        let checkout = root
-            .map(|root| crate::outcomes::lexical(Path::new(root)))
-            .filter(|root| root.is_absolute());
-        let repo = match checkout {
-            // Its checkout, as noted: not one it is inside of.
-            Some(checkout) => tops.0.get(&checkout).map(|(_, repo)| repo.clone()),
-            // Rebuilt once its checkout was gone, so no repository was found:
-            // the one where it ran is in.
-            None => crate::worktrees::ran_in(None, session.cwd.as_deref())
-                .and_then(|cwd| tops.above(&cwd, |_| true))
-                .map(|(_, repo)| repo.clone()),
+        let tops = if worktrees.is_empty() {
+            Vec::new()
+        } else {
+            worktrees
+                .iter()
+                .map(|(top, _)| top.as_str())
+                .chain(root)
+                .map(|top| crate::outcomes::lexical(Path::new(top)))
+                .filter(|top| top.is_absolute())
+                .map(|top| {
+                    let name = top.to_string_lossy().into_owned();
+                    (top, name)
+                })
+                .collect()
         };
-        Paths {
-            root,
-            home,
-            tops,
-            repo,
-        }
+        Paths { root, home, tops }
     }
 
     pub fn of(&self, path: &str) -> String {
         let written = Path::new(path);
-        if let Some(repo) = self.repo.as_ref().filter(|_| written.is_absolute()) {
+        if !self.tops.is_empty() && written.is_absolute() {
             let lexical = crate::outcomes::lexical(written);
-            if let Some((name, _)) = self.tops.above(&lexical, |of| of == repo) {
+            // The nearest: a worktree inside another's directory is its own.
+            let top = self
+                .tops
+                .iter()
+                .filter(|(top, _)| lexical.starts_with(top))
+                .max_by_key(|(top, _)| top.components().count());
+            if let Some((_, name)) = top {
                 return relative_path(&lexical.to_string_lossy(), Some(name), self.home);
             }
         }
@@ -304,17 +277,16 @@ fn added_lines(ledger: &Ledger, session: &Session, paths: &Paths) -> Result<Vec<
 
 /// Everything a server gets for one session. `line_hashes` adds the hashes
 /// of the lines the agent wrote; `outcomes` what later commits did to them.
-/// `tops` are the worktrees noted, loaded once for every session built.
 pub fn build(
     ledger: &Ledger,
     session: &Session,
     content: Content,
     line_hashes: bool,
     outcomes: bool,
-    tops: &Tops,
 ) -> Result<Upload> {
     let home = crate::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
-    let paths = Paths::new(session, home.as_deref(), tops);
+    let worktrees = ledger.worktrees_of(&session.session_id)?;
+    let paths = Paths::new(session, home.as_deref(), &worktrees);
     Ok(Upload {
         schema_version: SCHEMA_VERSION,
         session: redact(session, content, &paths),
@@ -380,7 +352,7 @@ mod tests {
         redact(
             session,
             content,
-            &Paths::new(session, Some("/home/ann"), &Tops::default()),
+            &Paths::new(session, Some("/home/ann"), &[]),
         )
     }
 
@@ -1179,7 +1151,6 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
     }
     // The sessions the server has as they are now.
     let mut there: HashSet<String> = HashSet::new();
-    let tops = Tops::load(ledger)?;
     for id in ledger.session_ids()? {
         let Some(session) = ledger.get(&id)? else {
             continue;
@@ -1191,7 +1162,6 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
                 config.upload_content,
                 config.upload_line_hashes,
                 true,
-                &tops,
             )?,
             config.outcomes,
         );
@@ -1454,15 +1424,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         ledger.upsert(&session, &built_from, &lines).unwrap();
         let day = chrono::Duration::days(1);
         let hash = |ledger: &Ledger| {
-            let upload = build(
-                ledger,
-                &session,
-                Content::Metadata,
-                false,
-                true,
-                &Tops::default(),
-            )
-            .unwrap();
+            let upload = build(ledger, &session, Content::Metadata, false, true).unwrap();
             (payload_hash(&upload), upload)
         };
 
@@ -1549,27 +1511,11 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         };
         ledger.upsert(&session, &built_from, &lines).unwrap();
 
-        let off = build(
-            &ledger,
-            &session,
-            Content::Metadata,
-            false,
-            true,
-            &Tops::default(),
-        )
-        .unwrap();
+        let off = build(&ledger, &session, Content::Metadata, false, true).unwrap();
         assert!(off.lines.is_empty());
         assert!(!serde_json::to_string(&off).unwrap().contains("\"lines\""));
 
-        let on = build(
-            &ledger,
-            &session,
-            Content::Metadata,
-            true,
-            true,
-            &Tops::default(),
-        )
-        .unwrap();
+        let on = build(&ledger, &session, Content::Metadata, true, true).unwrap();
         let sent: Vec<_> = on
             .lines
             .iter()
@@ -1591,17 +1537,10 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         );
         assert_ne!(payload_hash(&on), payload_hash(&off));
         // a record that stays on the machine carries none
-        assert!(build(
-            &ledger,
-            &session,
-            Content::Local,
-            true,
-            true,
-            &Tops::default()
-        )
-        .unwrap()
-        .lines
-        .is_empty());
+        assert!(build(&ledger, &session, Content::Local, true, true)
+            .unwrap()
+            .lines
+            .is_empty());
     }
 
     #[test]
@@ -1613,12 +1552,9 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         let main = Path::new("/r/main");
         let wt = Path::new("/r/scratch/wt");
         let nested = Path::new("/r/main/.worktrees/feat");
-        let unnoted = Path::new("/r/scratch/unnoted");
-        // Another repository's, beside it and inside the checkout.
-        let other = Path::new("/r/other");
-        let vendored = Path::new("/r/main/vendor/sub");
+        let unkept = Path::new("/r/scratch/unkept");
         let at = |root: &Path| root.join("src").join("a.rs").to_string_lossy().into_owned();
-        let roots = [main, wt, nested, unnoted, other, vendored];
+        let roots = [main, wt, nested, unkept];
         let dir = tempfile::tempdir().unwrap();
         let mut ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
         let session = Session {
@@ -1639,7 +1575,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
                 })
                 .collect(),
             counts: Counts {
-                files_changed: 7,
+                files_changed: 5,
                 ..Default::default()
             },
             tool_calls: [
@@ -1671,19 +1607,19 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             transcript_path: None,
             transcript_bytes: 0,
         };
-        ledger.upsert(&session, &built_from, &lines).unwrap();
-        let noted = |top: &Path, repo: &str| (top.to_string_lossy().into_owned(), repo.to_string());
-        let tops = [
-            noted(main, "/r/main/.git"),
-            noted(wt, "/r/main/.git"),
-            noted(nested, "/r/main/.git"),
-            noted(other, "/r/other/.git"),
-            noted(vendored, "/r/other/.git"),
-        ];
-        ledger.note_worktrees("s", &tops).unwrap();
-        let tops = Tops::load(&ledger).unwrap();
+        let kept: std::collections::BTreeSet<crate::worktrees::Top> = [main, wt, nested]
+            .map(|top| {
+                (
+                    top.to_string_lossy().into_owned(),
+                    "/r/main/.git".to_string(),
+                )
+            })
+            .into();
+        ledger
+            .upsert_with(&session, &built_from, &lines, &kept)
+            .unwrap();
 
-        let upload = build(&ledger, &session, Content::Metadata, true, false, &tops).unwrap();
+        let upload = build(&ledger, &session, Content::Metadata, true, false).unwrap();
         let home = crate::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
         let as_before = |path: &str| relative_path(path, Some("/r/main"), home.as_deref());
         let sent: Vec<_> = upload
@@ -1694,7 +1630,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         // the checkout's and the worktrees', one file of the repository, with what each had
         assert_eq!(
             sent,
-            [("src/a.rs".to_string(), 4), (as_before(&at(unnoted)), 1)]
+            [("src/a.rs".to_string(), 4), (as_before(&at(unkept)), 1)]
         );
         let files: Vec<_> = upload
             .session
@@ -1706,16 +1642,13 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             files,
             [
                 ("src/a.rs".to_string(), 3),
-                (as_before(&at(unnoted)), 1),
-                // another repository's is none of these
-                (as_before(&at(other)), 1),
-                ("vendor/sub/src/a.rs".to_string(), 1),
+                (as_before(&at(unkept)), 1),
                 // the checkout's, taken as written out
                 ("src/b.rs".to_string(), 1),
             ]
         );
         // counted as the files are now
-        assert_eq!(upload.session.counts.files_changed, 5);
+        assert_eq!(upload.session.counts.files_changed, 3);
         let called: Vec<_> = upload
             .session
             .tool_calls
@@ -1730,39 +1663,21 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         assert_eq!(upload.session.instruction_files, ["CLAUDE.md"]);
 
         // Rebuilt once its checkout was gone (no repository is found for
-        // it): where it ran says the same.
+        // it): what was kept says the same.
         let rebuilt = Session {
             repo: None,
-            cwd: Some("/r/main".into()),
             ..session.clone()
         };
-        let paths = Paths::new(&rebuilt, home.as_deref(), &tops);
+        let kept: Vec<_> = kept.into_iter().collect();
+        let paths = Paths::new(&rebuilt, home.as_deref(), &kept);
         assert_eq!(paths.of(&at(main)), "src/a.rs");
         assert_eq!(paths.of(&at(wt)), "src/a.rs");
-        assert_eq!(paths.of("/r/main/./src/b.rs"), "src/b.rs");
-        // Nothing noted of where it ran: as it always was.
-        let unknown = Tops::default();
-        let paths = Paths::new(&session, home.as_deref(), &unknown);
+        // None kept: as it always was.
+        let paths = Paths::new(&session, home.as_deref(), &[]);
         assert_eq!(paths.of(&at(wt)), as_before(&at(wt)));
-        // Its checkout not noted, inside one that is (a worktree in the
-        // checkout's own folder, not looked at yet): as it always was, not
-        // as a folder of the other.
-        let inside = Session {
-            repo: Some(Repo {
-                root: "/r/main/.claude/worktrees/w".into(),
-                ..Default::default()
-            }),
-            ..session.clone()
-        };
-        let paths = Paths::new(&inside, home.as_deref(), &tops);
-        assert_eq!(paths.of("/r/main/.claude/worktrees/w/src/a.rs"), "src/a.rs");
         assert_eq!(
-            paths.of(&at(wt)),
-            relative_path(
-                &at(wt),
-                Some("/r/main/.claude/worktrees/w"),
-                home.as_deref()
-            )
+            paths.of("/r/main/./src/b.rs"),
+            as_before("/r/main/./src/b.rs")
         );
     }
 

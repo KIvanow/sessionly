@@ -282,7 +282,7 @@ fn root_there(there: &Path, own: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The files a Codex patch names: those it adds, updates, deletes or moves to.
-fn patched(patch: &str, cwd: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn patched(patch: &str, cwd: Option<&Path>) -> Vec<PathBuf> {
     const NAMES: [&str; 4] = [
         "*** Add File: ",
         "*** Update File: ",

@@ -184,6 +184,8 @@ fn where_it_runs(record: &mut Value) {
     let Ok(data_dir) = crate::paths::data_dir() else {
         return;
     };
+    // Which worktrees its tool's paths are in, while they are surely there.
+    crate::worktrees::capture(&data_dir, record);
     let at = match crate::runtime::describe(&text("source"), &text("hook")) {
         Some(said) => {
             record["runtime"] = said;
@@ -263,7 +265,7 @@ pub fn store(payload: &Value) {
 /// Append `bytes` in one write, under an exclusive lock so parallel hook calls
 /// never interleave. If the lock can't be had in time we write anyway: a hook
 /// must not stall the session.
-fn append(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn append(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         crate::paths::create_private_dir(dir)?;
     }

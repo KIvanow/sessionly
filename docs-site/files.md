@@ -16,6 +16,7 @@ Files and folders there are created readable only by you (0600 and 0700).
 | `raw/_errors.log` | What went wrong in a capture, which never shows in the agent. |
 | `imported/<tool>/<session>.jsonl` | Sessions rebuilt by `sessionly import`. See [Past sessions](past-sessions.md). |
 | `transcript-facts/<tool>/<session>.json` | Cost, usage, models and branch kept from a transcript, which the agent may delete. |
+| `worktrees/<tool>/<session>.jsonl` | The other worktrees of its repository a session's files were in, and the repository, noted while they were there. See [What an upload contains](upload-contents.md). |
 | `ledger.db` | The ledger (SQLite): one record a session. See [The session record](session-record.md). |
 | `snapshots/<session>/` | The comparison of the working tree around shell commands, while a session runs. See [Shell edits](shell-edits.md). |
 | `auto.log`, `auto.log.old` | A line for each [automatic sync](cli.md#automatic-sync). |
@@ -26,14 +27,9 @@ Files and folders there are created readable only by you (0600 and 0700).
 
 ## What can be deleted
 
-- **`ledger.db` is derived,** but for one thing. Delete it and `sessionly sync --force`
-  rebuilds it from the raw capture, the imported sessions and the saved transcript facts. What
-  it can't rebuild is the record of which repository each worktree belonged to
-  (`outcome_repos`), which is only readable while the worktree exists. After deleting the
-  ledger, files in worktrees removed since are uploaded with their paths as they are on the
-  disk, and no longer match their pull requests (see
-  [What an upload contains](upload-contents.md)). `sync --force` keeps that record.
-- **`raw/`, `imported/` and `transcript-facts/` are the source.** A session whose files there
+- **`ledger.db` is derived.** Delete it and `sessionly sync --force` rebuilds it from the raw
+  capture, the imported sessions and the saved transcript facts.
+- **`raw/`, `imported/`, `transcript-facts/` and `worktrees/` are the source.** A session whose files there
   are deleted is gone from the ledger at the next `sync --force`. Nothing removes them by
   itself: there is no retention limit yet.
 - **`config.json` holds the machine's id and the token.** Without it the machine gets a new

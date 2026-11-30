@@ -848,14 +848,12 @@ fn run(command: Command) -> Result<()> {
             let record = ledger
                 .get(&session)?
                 .with_context(|| format!("no session matching \"{session}\" in the ledger"))?;
-            let tops = upload::Tops::load(&ledger)?;
             let payload = upload::build(
                 &ledger,
                 &record,
                 content.unwrap_or(config.upload_content),
                 config.upload_line_hashes,
                 config.outcomes,
-                &tops,
             )?;
             println!("{}", serde_json::to_string_pretty(&payload)?);
         }
@@ -913,9 +911,6 @@ fn sync_ledger_for(
     let (report, rewrite) = sync::sync_all(ledger, &config, force, outcomes_for)?;
     for (path, err) in &report.failed {
         eprintln!("warning: could not sync {}: {err}", path.display());
-    }
-    if let Some(err) = &report.worktrees_failed {
-        eprintln!("warning: could not note the worktrees of every session: {err}");
     }
     Ok((report, rewrite))
 }

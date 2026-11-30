@@ -279,9 +279,6 @@ fn once() -> (String, Option<Config>) {
             synced.unchanged,
             synced.failed.len()
         );
-        if let Some(err) = &synced.worktrees_failed {
-            outcome.push_str(&format!("; worktrees not noted: {err}"));
-        }
         if config.server.is_some() {
             let uploaded = crate::upload::run(&mut ledger, &config, false)?;
             outcome.push_str(&format!("; {}", uploaded.summary()));

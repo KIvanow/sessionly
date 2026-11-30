@@ -13,9 +13,8 @@ branch). Records are stored in `~/.sessionly/ledger.db` (SQLite).
 Claude Code deletes old transcripts, so after each read Sessionly saves what it needs from one
 (cost, usage, models, branch) under `~/.sessionly/transcript-facts/`. The ledger itself is
 derived data: delete it and `sessionly sync --force` rebuilds it from the raw capture and those
-saved facts, except the record of which repository each worktree belonged to (see
-[Files](files.md)). A normal sync never removes a session; `--force` also drops sessions whose
-raw capture has been deleted. (The one exception: the thread of a Codex subagent that was first
+saved facts. A normal sync never removes a session; `--force` also drops sessions whose raw
+capture has been deleted. (The one exception: the thread of a Codex subagent that was first
 taken for a session of its own goes once it is part of the session that started it.) An agent
 that was opened and closed again, with nothing asked, no tool run and no cost, is not a
 session and is left out. A session is rebuilt when its capture, its transcript or a subagent
