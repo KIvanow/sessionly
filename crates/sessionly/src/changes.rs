@@ -28,9 +28,15 @@
 //! What is kept for a session is removed when the session ends. A home
 //! directory that is itself a repository is not looked at there.
 //!
-//! A command that begins `cd <somewhere> &&` is looked at where it goes, if
-//! that is another worktree of the session's repository: an agent given a
-//! worktree of its own often works that way. Other repositories are left alone.
+//! A command that begins `cd <somewhere> &&` (or `W=<somewhere>; cd $W &&`)
+//! is looked at where it goes, if that is another worktree of the session's
+//! repository, or the repository the session's own is kept inside of: an
+//! agent given a worktree of its own often works that way. Other
+//! repositories are left alone.
+//!
+//! A session's agents may run commands side by side, in several worktrees:
+//! each repository is looked at on its own, and commands that overlap in one
+//! are answered for together (see `shell`).
 //!
 //! Deliberate limits:
 //! - A command that moves HEAD to commits it did not make itself (`git pull`,
@@ -42,7 +48,7 @@
 //!   call returned.
 //! - Files git ignores are not looked at. New files over 1 MB are left out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -103,22 +109,37 @@ const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
-    /// The repository this is about.
-    root: String,
-    /// The working tree as last seen, as a git tree.
-    tree: Option<String>,
-    /// The commit that was checked out then.
-    head: Option<String>,
-    /// When it was last seen, in milliseconds.
-    seen_at: u64,
-    /// When a shell command last began, in milliseconds.
-    at: u64,
-    /// Shell commands that have begun and not ended.
-    open: u32,
+    /// Each repository the session's shell commands were at work in, by
+    /// its root: a session's agents may work in several worktrees side by
+    /// side, and a command in one is no reason to lose the look at another.
+    roots: BTreeMap<String, Look>,
     /// Repositories a look could not be finished for, twice: there it is not tried again.
     too_slow: Vec<String>,
     /// Files the agent's file tools are changing or changed lately.
     edited: Vec<Edited>,
+}
+
+/// One repository's working tree as last seen, and the shell commands at work in it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Look {
+    /// The working tree, as a git tree.
+    tree: Option<String>,
+    /// The commit that was checked out then.
+    head: Option<String>,
+    /// When it was seen, in milliseconds.
+    seen_at: u64,
+    /// Shell commands that have begun there and not ended.
+    open: Vec<Open>,
+}
+
+/// A shell command seen to begin.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Open {
+    command: String,
+    /// When it began, in milliseconds.
+    at: u64,
 }
 
 /// A file one of the agent's file tools was seen at work on.
@@ -291,15 +312,28 @@ fn common_dir(root: &Path) -> Option<PathBuf> {
 /// The repository a command went to, given where it said it goes (`there`)
 /// and the repository the session is in (`own`). Only the session's own
 /// repository is looked at: a directory inside it, under the name the session
-/// knows it by, or another worktree of it. A command that goes anywhere else
-/// is none of this session's work on its repository.
+/// knows it by, or another worktree of it. So is one `own` is kept inside of
+/// (a repository of notes in a folder of the checkout, say): an agent there
+/// is in that one's folder too, and goes back to it. A command that goes
+/// anywhere else is none of this session's work on its repository.
 fn root_there(there: &Path, own: Option<&Path>) -> Option<PathBuf> {
     let own = own?;
     let root = crate::git::repo_root(&fs::canonicalize(there).ok()?)?;
     if root == real(own) {
         return Some(own.to_path_buf());
     }
-    (common_dir(&root)? == common_dir(own)?).then_some(root)
+    let common = common_dir(&root)?;
+    let mut mine = Some(own.to_path_buf());
+    while let Some(repo) = mine {
+        if real(&repo) == root {
+            return Some(repo);
+        }
+        if common_dir(&repo).as_ref() == Some(&common) {
+            return Some(root);
+        }
+        mine = repo.parent().and_then(crate::git::repo_root);
+    }
+    None
 }
 
 /// The files a Codex patch names: those it adds, updates, deletes or moves to.
@@ -339,22 +373,90 @@ pub fn forget(data_dir: &Path, record: &Value) {
 }
 
 /// Where a command says it goes before anything else: the `<somewhere>` of
-/// `cd <somewhere> && …`, from `cwd`. None when it does not begin that way,
-/// or names the place in a way only a shell can work out.
+/// `cd <somewhere> && …`, from `cwd`. Names it sets plainly first are put
+/// in (`W=/tmp/tree; cd $W && …`, as agents often write it). None when it
+/// does not begin that way, or names the place in a way only a shell can
+/// work out.
 fn goes_to(command: &str, cwd: &Path) -> Option<PathBuf> {
-    let rest = command.trim_start().strip_prefix("cd ")?.trim_start();
-    let (place, then) = match rest.chars().next()? {
-        quote @ ('"' | '\'') => {
-            let end = rest[1..].find(quote)? + 1;
-            (&rest[1..end], &rest[end + 1..])
-        }
-        _ => rest.split_at(rest.find([' ', '\t', '\n', ';', '&']).unwrap_or(rest.len())),
-    };
+    let mut rest = command.trim_start();
+    let mut set = HashMap::new();
+    while let Some((name, value, after)) = assignment(rest) {
+        set.insert(name, value);
+        rest = after;
+    }
+    let rest = rest.strip_prefix("cd ")?.trim_start();
+    let (place, then) = word(rest)?;
     let then = then.trim_start_matches([' ', '\t']);
     let goes_on = then.starts_with("&&") || then.starts_with([';', '\n']);
+    // In single quotes a shell puts nothing in.
+    let place = if rest.starts_with('\'') {
+        place.to_string()
+    } else {
+        with_names(place, &set)?
+    };
     let plain =
         !place.is_empty() && !place.starts_with('~') && !place.contains(['$', '`', '\\', '*', '?']);
     (goes_on && plain).then(|| cwd.join(place))
+}
+
+/// The first word of `text`, unquoted, and what follows it. A word in
+/// quotes is taken as it stands; None for one whose quote does not end.
+fn word(text: &str) -> Option<(&str, &str)> {
+    Some(match text.chars().next()? {
+        quote @ ('"' | '\'') => {
+            let end = text[1..].find(quote)? + 1;
+            (&text[1..end], &text[end + 1..])
+        }
+        _ => text.split_at(text.find([' ', '\t', '\n', ';', '&']).unwrap_or(text.len())),
+    })
+}
+
+/// `NAME=value` at the start of `text`, followed by `;`, `&&` or a new
+/// line: the name, the value and what comes after. Only a value a shell
+/// takes as it is: nothing in it to expand.
+fn assignment(text: &str) -> Option<(&str, &str, &str)> {
+    let (name, rest) = text.split_once('=')?;
+    let named = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !named {
+        return None;
+    }
+    let (value, then) = word(rest).unwrap_or(("", rest));
+    if value.contains(['$', '`', '\\', '*', '?', '~', '"', '\'']) {
+        return None;
+    }
+    let then = then.trim_start_matches([' ', '\t']);
+    let after = ["&&", ";", "\n"]
+        .iter()
+        .find_map(|sep| then.strip_prefix(sep))?;
+    Some((name, value, after.trim_start()))
+}
+
+/// `place` with each `$NAME` and `${NAME}` of `set` put in. None when it
+/// names one that is not there.
+fn with_names(place: &str, set: &HashMap<&str, &str>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = place;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let (name, tail) = match after.strip_prefix('{') {
+            Some(braced) => {
+                let end = braced.find('}')?;
+                (&braced[..end], &braced[end + 1..])
+            }
+            None => {
+                let end = after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(after.len());
+                (&after[..end], &after[end..])
+            }
+        };
+        out.push_str(set.get(name)?);
+        rest = tail;
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// Whether another session was seen at work in the repository at `root`
@@ -380,10 +482,9 @@ fn others_at_work(dir: &Path, root: &Path, since: u64, now: u64) -> bool {
             else {
                 return false;
             };
-            let here = !state.root.is_empty() && real(Path::new(&state.root)) == *root;
-            let command = here
-                && (state.seen_at >= since
-                    || (state.open > 0 && now.saturating_sub(state.at) < COMMAND_LASTS_MS));
+            let command = state.roots.iter().any(|(there, look)| {
+                (look.seen_at >= since || look.running(now)) && real(Path::new(there)) == *root
+            });
             let edit = state.edited.iter().any(|edited| {
                 Path::new(&edited.path).starts_with(root)
                     && (edited.at >= since
@@ -483,10 +584,7 @@ fn step(dir: &Path, event: Event, now: u64, began: Instant) -> Option<Value> {
             ended,
             command,
             sure,
-        } => {
-            let sure = sure.then_some(command);
-            shell(dir, &mut state, root, ended, sure, now, began)
-        }
+        } => shell(dir, &mut state, root, ended, command, sure, now, began),
     };
     if let Ok(text) = serde_json::to_string(&state) {
         let _ = fs::write(&state_path, text);
@@ -494,40 +592,71 @@ fn step(dir: &Path, event: Event, now: u64, began: Instant) -> Option<Value> {
     said
 }
 
+impl Look {
+    /// Whether a shell command is at work there: one heard to begin and not
+    /// to end, not so long ago that it surely has.
+    fn running(&self, now: u64) -> bool {
+        self.open
+            .iter()
+            .any(|open| now.saturating_sub(open.at) < COMMAND_LASTS_MS)
+    }
+}
+
 /// A shell command's start or end: look at the working tree, and at its end
-/// answer what changed since the last look. With `sure`, the command's text,
-/// only what is sure to be the command's.
+/// answer what changed since the last look. With `sure`, only what is sure
+/// to be the command's, going by its text.
+///
+/// The session's agents may run commands side by side. One that begins
+/// while another is at work in the same repository leaves the look as it
+/// was: what changes from then on may be the other's, and the first of
+/// them to end answers for both, by both their texts.
+#[allow(clippy::too_many_arguments)]
 fn shell(
     dir: &Path,
     state: &mut State,
     root: &Path,
     ended: bool,
-    sure: Option<&str>,
+    command: &str,
+    sure: bool,
     now: u64,
     began: Instant,
 ) -> Option<Value> {
-    let root_text = root.to_string_lossy();
-    if state.too_slow.iter().any(|slow| *slow == root_text) {
+    let root_text = root.to_string_lossy().into_owned();
+    if state.too_slow.contains(&root_text) {
         return None;
     }
-    if state.root != root_text {
-        // Another repository than last time: start over there. Each has an
-        // index of its own, so coming back to one is not a first look again.
-        *state = State {
-            root: root_text.into_owned(),
-            edited: std::mem::take(&mut state.edited),
-            too_slow: std::mem::take(&mut state.too_slow),
-            ..State::default()
-        };
+    // Each repository has an index of its own, so coming back to one is not
+    // a first look again.
+    let look = state.roots.entry(root_text.clone()).or_default();
+    look.open
+        .retain(|open| now.saturating_sub(open.at) < COMMAND_LASTS_MS);
+    if !ended && look.tree.is_some() && look.running(now) {
+        look.open.push(Open {
+            command: command.to_string(),
+            at: now,
+        });
+        return None;
+    }
+    // Only what changed while a shell command ran is the command's: without
+    // its start having been seen, the last look may be from before an edit a
+    // file tool made. Those still at work when it ends may have changed some
+    // of it too.
+    let mine = look.open.iter().position(|open| open.command == command);
+    let since = look.open.iter().map(|open| open.at).min().unwrap_or(now) / 1000;
+    let texts: Vec<&str> = look.open.iter().map(|open| open.command.as_str()).collect();
+    let texts = texts.join("\n");
+    let seen_start = ended && mine.is_some();
+    if let (true, Some(at)) = (ended, mine) {
+        look.open.remove(at);
     }
     let mut git = Git {
         root,
         dir,
         deadline: Instant::now() + BUDGET,
     };
-    let before = state.tree.take();
-    let head_before = state.head.take();
-    let seen_before = state.seen_at;
+    let before = look.tree.take();
+    let head_before = look.head.take();
+    let seen_before = look.seen_at;
     let mut said = None;
     // One look that runs out of time is tried again. Git killed at the
     // deadline leaves its index lock, and a busy machine is not a
@@ -544,12 +673,8 @@ fn shell(
     };
     match read {
         Ok((tree, head)) => {
-            // Only what changed while a shell command ran is the command's:
-            // without its start having been seen, the last look may be from
-            // before an edit a file tool made.
-            if let Some(from) = before.filter(|from| ended && state.open > 0 && *from != tree) {
+            if let Some(from) = before.filter(|from| seen_start && *from != tree) {
                 let moved = head_before != head;
-                let since = state.at / 1000;
                 said = Some(
                     if moved && !git.made_since(head_before.as_deref(), head.as_deref(), since) {
                         json!({ "changes_skipped": "the commit checked out changed" })
@@ -572,7 +697,7 @@ fn shell(
                                 // Where others work too, a command that took
                                 // a while, or ran beside another session,
                                 // changed for sure only what its text says.
-                                if let Some(command) = sure {
+                                if sure {
                                     // From when the look before began to
                                     // the end of this one: a file saved
                                     // while either was under way is in it.
@@ -581,7 +706,7 @@ fn shell(
                                     let alone = took <= QUICK_MS
                                         && !others_at_work(dir, root, seen_before, now);
                                     if !alone {
-                                        files = spelled_out(files, command);
+                                        files = spelled_out(files, &texts);
                                     }
                                 }
                                 if files.is_empty() {
@@ -596,20 +721,23 @@ fn shell(
                     },
                 );
             }
-            state.tree = Some(tree);
-            state.head = head;
-            state.seen_at = now;
-            if ended {
-                state.open = state.open.saturating_sub(1);
-            } else {
-                state.open += 1;
-                state.at = now;
+            let look = state.roots.entry(root_text).or_default();
+            look.tree = Some(tree);
+            look.head = head;
+            look.seen_at = now;
+            if !ended {
+                look.open.push(Open {
+                    command: command.to_string(),
+                    at: now,
+                });
             }
         }
         Err(stop) => {
-            state.open = 0;
+            if let Some(look) = state.roots.get_mut(&root_text) {
+                look.open.clear();
+            }
             if stop == Stop::TimedOut {
-                state.too_slow.push(state.root.clone());
+                state.too_slow.push(root_text);
             }
             if ended {
                 said = Some(json!({ "changes_skipped": "the working tree could not be read" }));
@@ -1504,6 +1632,166 @@ mod tests {
         assert_eq!(said["changes"].as_array().unwrap().len(), 1);
     }
 
+    #[test]
+    fn a_place_set_by_name_first_is_where_a_command_goes() {
+        let cwd = Path::new("/work/app");
+        let to = |command: &str| goes_to(command, cwd);
+        assert_eq!(to("W=/tmp/tree; cd $W && make"), Some("/tmp/tree".into()));
+        assert_eq!(
+            to("W=/tmp/tree && cd \"$W/apps/web\" && make"),
+            Some("/tmp/tree/apps/web".into())
+        );
+        assert_eq!(
+            to("A=/tmp/a\nB=tree; cd ${A}/$B\nmake"),
+            Some("/tmp/a/tree".into())
+        );
+        assert_eq!(
+            to("W='/tmp/my tree'; cd \"$W\" && make"),
+            Some("/tmp/my tree".into())
+        );
+        assert_eq!(
+            to("W=packages; cd $W/web && ls"),
+            Some("/work/app/packages/web".into())
+        );
+        // A name not set first, a value only a shell knows, or a name a
+        // shell would not put in.
+        for command in [
+            "cd $W && make",
+            "V=/tmp/tree; cd $W && make",
+            "W=$HOME/tree; cd $W && make",
+            "W=`pwd`/tree; cd $W && make",
+            "W=~/tree; cd $W && make",
+            "W=/tmp/tree make; cd $W && make",
+            "W=/tmp/tree; cd '$W' && make",
+            "W=/tmp/tree; cd $W",
+            "W=/tmp/tree; make && cd $W && make",
+        ] {
+            assert_eq!(to(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_side_by_side_in_two_worktrees_are_each_told() {
+        let repo = Repo::new();
+        let tree = repo.root.with_file_name("tree");
+        let name = tree.to_str().unwrap();
+        repo.git(&["worktree", "add", "--quiet", name, "-b", "side"]);
+        let at = |root: &Path, ended: bool| {
+            let event = Event::Shell {
+                root,
+                ended,
+                command: "make",
+                sure: false,
+            };
+            step(&repo.dir, event, repo.now.get())
+        };
+        repo.now.set(repo.now.get() + 100_000);
+        assert_eq!(at(&repo.root, false), None);
+        assert_eq!(at(&tree, false), None);
+        repo.write("old.txt", "one\n");
+        fs::write(tree.join("old.txt"), "one\ntwo\nthree\n").unwrap();
+        // The one in the worktree ends first: the look at the checkout stays.
+        repo.now.set(repo.now.get() + 1000);
+        let said = at(&tree, true).expect("nothing was said");
+        assert_eq!(said["changes"][0]["path"], json!(tree.join("old.txt")));
+        assert_eq!(said["changes"][0]["lines"], json!(["+three"]));
+        let said = at(&repo.root, true);
+        assert_eq!(repo.changes(said), [file("old.txt", "M", &["-two"])]);
+    }
+
+    #[test]
+    fn commands_side_by_side_in_one_repository_are_told_whole() {
+        let repo = Repo::new();
+        let first = "cat > a.txt <<'EOF'\nthe line the first command writes\nEOF\nmake test";
+        let second = "cat > b.txt <<'EOF'\nthe line the second command writes\nEOF\nmake test";
+        let at = |command: &str, ended: bool| {
+            let event = Event::Shell {
+                root: &repo.root,
+                ended,
+                command,
+                sure: true,
+            };
+            step(&repo.dir, event, repo.now.get())
+        };
+        let later = |ms: u64| repo.now.set(repo.now.get() + ms);
+        later(100_000);
+        assert_eq!(at(first, false), None);
+        later(30_000);
+        repo.write("a.txt", "the line the first command writes\n");
+        // Another agent's command begins while the first is at work.
+        assert_eq!(at(second, false), None);
+        later(30_000);
+        repo.write("b.txt", "the line the second command writes\n");
+        repo.write("hello.py", "typed by hand meanwhile\n");
+        // The first to end answers for what both did, by both their texts.
+        let said = at(second, true);
+        assert_eq!(
+            repo.changes(said),
+            [
+                file("a.txt", "A", &["+the line the first command writes"]),
+                file("b.txt", "A", &["+the line the second command writes"]),
+            ]
+        );
+        // Nothing changed since, and the first has nothing more to say.
+        later(30_000);
+        assert_eq!(at(first, true), None);
+        // Each is seen again on its own afterwards.
+        later(100_000);
+        assert_eq!(at(first, false), None);
+        repo.write("a.txt", "");
+        later(1000);
+        assert_eq!(
+            repo.changes(at(first, true)),
+            [file("a.txt", "M", &["-the line the first command writes"])]
+        );
+    }
+
+    #[test]
+    fn a_command_from_a_repository_kept_inside_the_checkout_goes_back_to_it() {
+        let repo = Repo::new();
+        // A repository of notes in a folder of the checkout, where git leaves it alone.
+        let notes = repo.root.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        let init = Command::new("git")
+            .arg("-C")
+            .arg(&notes)
+            .args(["init", "--quiet"])
+            .output();
+        assert!(init.unwrap().status.success());
+        repo.write(".gitignore", "target/\nnotes/\n");
+        repo.commit("notes");
+        let tree = repo.root.with_file_name("tree");
+        let name = tree.to_str().unwrap();
+        repo.git(&["worktree", "add", "--quiet", name, "-b", "side"]);
+        let data = repo.dir.parent().unwrap().parent().unwrap();
+        let local = Where::Machine { sure: true };
+        let at = |hook: &str, command: &str| {
+            let event = json!({ "hook": hook, "session_id": "s1",
+                "payload": { "tool_name": "Bash", "cwd": notes, "tool_input": { "command": command } } });
+            observe(data, &event, local)
+        };
+        // To the checkout, and to a worktree of it.
+        for (root, line) in [
+            (&repo.root, "said in the checkout"),
+            (&tree, "said in the worktree"),
+        ] {
+            let command = format!("cd {} && echo '{line}' >> old.txt", root.display());
+            assert_eq!(at("PreToolUse", &command), None);
+            let mut text = fs::read_to_string(root.join("old.txt")).unwrap();
+            text.push_str(line);
+            text.push('\n');
+            fs::write(root.join("old.txt"), text).unwrap();
+            let said = at("PostToolUse", &command).expect("nothing was said");
+            let path = said["changes"][0]["path"].as_str().unwrap().to_string();
+            assert!(path.ends_with("old.txt"), "{said}");
+            assert_eq!(
+                fs::canonicalize(path).unwrap(),
+                fs::canonicalize(root.join("old.txt")).unwrap()
+            );
+            assert_eq!(said["changes"][0]["lines"], json!([format!("+{line}")]));
+        }
+    }
+
     /// Git that sleeps for 6s the first time it is run, then is git again.
     /// Dropped at the end of the test, so later tests on this thread run git.
     #[cfg(unix)]
@@ -1555,24 +1843,21 @@ mod tests {
         let repo = Repo::new();
         let slow = repo.root.with_file_name("slow");
         let mut state = State {
-            root: repo.root.to_string_lossy().into_owned(),
             too_slow: vec![slow.to_string_lossy().into_owned()],
             ..State::default()
         };
         let began = Instant::now();
-        assert_eq!(
-            shell(&repo.dir, &mut state, &slow, false, None, 1, began),
-            None
-        );
-        // Nothing was looked at, and what is known of the other stays.
-        assert_eq!(state.root, repo.root.to_string_lossy());
+        let mut shell = |root: &Path, ended: bool, now: u64| {
+            shell(&repo.dir, &mut state, root, ended, "", false, now, began)
+        };
+        assert_eq!(shell(&slow, false, 1), None);
         fs::create_dir_all(&repo.dir).unwrap();
-        assert_eq!(
-            shell(&repo.dir, &mut state, &repo.root, false, None, 2, began),
-            None
-        );
+        assert_eq!(shell(&repo.root, false, 2), None);
+        // Nothing is looked at there, and what is known of the other stays.
+        assert_eq!(shell(&slow, false, 3), None);
         repo.write("old.txt", "one\n");
-        let said = shell(&repo.dir, &mut state, &repo.root, true, None, 3, began);
+        let said = shell(&repo.root, true, 4);
+        assert!(!state.roots.contains_key(&*slow.to_string_lossy()));
         assert_eq!(repo.changes(said), [file("old.txt", "M", &["-two"])]);
         assert_eq!(state.too_slow.len(), 1);
     }

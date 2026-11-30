@@ -53,7 +53,14 @@ works in (a git worktree of its own, say).
 
 - A command that begins `cd <somewhere> &&` is looked at where it goes when that is another
   worktree of the session's repository, so an agent working in a worktree somewhere else is
-  counted there. A command that goes to some other repository is not looked at there.
+  counted there. So is one that sets the place by name first (`W=/tmp/tree; cd $W && …`),
+  and one that goes back to the checkout from a repository kept inside it (a folder of notes
+  with a git repository of its own, say). A command that goes to some other repository is
+  not looked at there.
+- Agents of one session running commands side by side, in one worktree or in several, are
+  each counted. Where two run at once in the same worktree, the first to end is told what
+  both changed until then, and on your own machine the lines count when either one's text
+  spells them out.
 - A home directory that is itself a git repository is not looked at on your own machine:
   that would be every file you have.
 - It applies to sessions captured by hooks. Sessions already recorded are not changed, and
