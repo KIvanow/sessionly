@@ -133,11 +133,19 @@ impl<'a> Paths<'a> {
         {
             let tops = self.tops.iter().map(|top| (top.as_path(), ()));
             if let Some((top, _)) = nearest(tops, &lexical).first() {
-                return relative_path(
-                    &lexical.to_string_lossy(),
-                    Some(&top.to_string_lossy()),
-                    self.home,
-                );
+                // As a pull request names it, with `/` whatever this machine
+                // writes: `src/a.rs`, not `src\a.rs`.
+                let rest: Vec<String> = lexical
+                    .strip_prefix(top)
+                    .unwrap_or(&lexical)
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                return if rest.is_empty() {
+                    ".".into()
+                } else {
+                    rest.join("/")
+                };
             }
         }
         relative_path(path, self.root, self.home)

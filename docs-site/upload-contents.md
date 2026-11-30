@@ -37,15 +37,16 @@ Before a record leaves the machine:
   absolute path under your home directory is sent.
 - **A file in another worktree of the repository is the repository's file:** one an agent
   edited in a worktree of its own (in a scratch directory, `.claude/worktrees/<name>`,
-  anywhere) is sent by its path in the repository, as a pull request names it. Which
+    anywhere) is sent by its path in the repository, as a pull request names it. Which
   worktree a file is in, and of which repository, is noted as each tool's hook event is
-  captured, while the worktree surely exists, for the files the tool names and those a
+  captured, while the worktree surely exists, for the files the tool writes and those a
   shell command changed, and kept in `worktrees/` beside the capture (see
   [Files](files.md)). A session is then sent the same once its worktrees are removed, and
-  after the ledger is rebuilt. Each time a sync builds a session it looks too, for sessions
-  captured before this and agents whose capture names no files; a worktree removed before
-  then keeps its files' paths as above, except one in the checkout's `.claude/worktrees`,
-  which is known by its place. A session with no worktree of its own is sent as before. A
+  after the ledger is rebuilt. Each time a sync builds a session it looks too: for what
+  read-only tools were given, for sessions captured before this, and for OpenCode, whose
+  capture names no files, so that an OpenCode session's worktrees are known only if a sync
+  builds it while they exist. A worktree removed before then keeps its files' paths as
+  above, except one in the checkout's `.claude/worktrees`, which is known by its place. A session with no worktree of its own is sent as before. A
   file edited in two worktrees is sent once, with what was done in each: its counts,
   rewrite figures and line hashes add up both.
 - **The content level is applied** and written into the record's `content` field:

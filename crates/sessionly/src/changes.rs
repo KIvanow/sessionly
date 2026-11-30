@@ -77,7 +77,7 @@ const MAX_NEW_FILES: usize = 2000;
 const LOCK_WAIT: Duration = Duration::from_secs(3);
 
 /// Tools that only read: the file they name is not being changed.
-const READ_ONLY: &[&str] = &["Read", "Grep", "Glob", "LS"];
+pub(crate) const READ_ONLY: &[&str] = &["Read", "Grep", "Glob", "LS"];
 
 /// A file tool seen to start and never to end is taken to be at work this long.
 const EDIT_LASTS_MS: u64 = 60_000;

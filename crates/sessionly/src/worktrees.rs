@@ -6,7 +6,9 @@
 //! repository. Which repository a worktree belongs to can only be read
 //! while it is there, so it is read when it surely is: as each tool's hook
 //! event is captured (`capture`), from the files the tool names and those a
-//! shell command changed (as `changes` saw them). Where one of the
+//! shell command changed (as `changes` saw them), but for a tool that only
+//! reads. That look is in the hook, and has no time of its own: a file on a
+//! mount that does not answer holds up the tool that wrote it. Where one of the
 //! worktrees involved is not the repository's own checkout, they are kept
 //! with that checkout beside the capture, in `worktrees/<agent>/<session>.jsonl`
 //! under the data directory, and the ledger is built from it as from the
@@ -14,13 +16,15 @@
 //! nothing on the disk, so what is sent of a session does not change once a
 //! worktree is removed.
 //!
-//! A sync looks too, each time it builds a session (`tops`), for one
-//! captured before this was kept and for an agent whose capture names no
-//! files: what it finds is kept in the same file. One whose checkout is not
-//! there then is looked at when it is next rebuilt. A worktree removed
-//! before either is not known, and its files keep their paths. Nothing
-//! bounds that look in time: a path on a mount that does not answer holds
-//! it up.
+//! A sync looks too, each time it builds a session (`tops`), at every
+//! folder its paths are in, for one captured before this was kept, for an
+//! agent whose capture names no files (OpenCode, whose plugin sends no tool
+//! events) and for what read-only tools were given: what it finds is kept
+//! in the same file. One whose checkout is not there then is looked at when
+//! it is next rebuilt. A worktree removed before either is not known, and
+//! its files keep their paths. Nothing bounds that look in time but that
+//! each folder is looked at once: a path on a mount that does not answer
+//! holds up the sync.
 //!
 //! What a worktree is is what outcomes takes it to be (`read_in`): the
 //! nearest directory with a `.git` above a path, or a worktree in a
@@ -29,7 +33,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -79,6 +82,12 @@ pub fn capture(data_dir: &Path, record: &Value) {
     if !done.contains(&hook.as_str()) {
         return;
     }
+    // A tool that only reads changes nothing, and is not looked at in the
+    // hook, which a path on a mount that does not answer would hold up.
+    let tool = record["payload"]["tool_name"].as_str().unwrap_or_default();
+    if crate::changes::READ_ONLY.contains(&tool) {
+        return;
+    }
     let (Some(source), Some(id)) = (record["source"].as_str(), record["session_id"].as_str())
     else {
         return;
@@ -87,16 +96,18 @@ pub fn capture(data_dir: &Path, record: &Value) {
     let Some(cwd) = cwd.and_then(|cwd| absolute(&cwd.to_string_lossy())) else {
         return;
     };
+    // Files, each looked for in its folder.
     let changed = crate::changes::of(record).filter_map(|(path, _, _)| absolute(path));
-    let paths: Vec<PathBuf> = named
+    let dirs: Vec<PathBuf> = named
         .iter()
         .map(|path| crate::outcomes::lexical(path))
         .chain(changed)
+        .filter_map(|path| path.parent().map(Path::to_path_buf))
         .collect();
-    if paths.is_empty() {
+    if dirs.is_empty() {
         return;
     }
-    let tops = involved(&mut Looker::default(), &cwd, paths);
+    let tops = involved(&mut Looker::default(), &cwd, dirs);
     if tops.is_empty() {
         return;
     }
@@ -125,18 +136,25 @@ pub fn tops(session: &Session, kept: &BTreeSet<Top>) -> Option<BTreeSet<Top>> {
     if !ran_in.exists() {
         return None;
     }
-    let paths = session
+    // Each looked for in its folder, but what a search was given, which
+    // may be a folder, a worktree's top among them.
+    let in_folder = |path: PathBuf| path.parent().map(Path::to_path_buf);
+    let searched = |tool: &str| SEARCHES.contains(&tool);
+    let dirs = session
         .files
         .iter()
         .map(|f| f.path.as_str())
-        .chain(
-            session
-                .tool_calls
-                .iter()
-                .filter_map(|c| c.file_path.as_deref()),
-        )
         .chain(session.instruction_files.iter().map(String::as_str))
-        .filter_map(absolute);
+        .filter_map(absolute)
+        .filter_map(in_folder)
+        .chain(session.tool_calls.iter().filter_map(|c| {
+            let path = absolute(c.file_path.as_deref()?)?;
+            if searched(&c.tool) {
+                Some(path)
+            } else {
+                in_folder(path)
+            }
+        }));
     // What is in a worktree kept already, other than a checkout (which
     // others may be inside of), says nothing new.
     let known: Vec<PathBuf> = kept
@@ -144,35 +162,31 @@ pub fn tops(session: &Session, kept: &BTreeSet<Top>) -> Option<BTreeSet<Top>> {
         .filter_map(|(top, _)| absolute(top))
         .filter(|top| linked(top))
         .collect();
-    let paths = paths.filter(|path| !known.iter().any(|top| path.starts_with(top)));
-    let mut look = Looker {
-        until: Some(Instant::now() + LOOKING),
-        ..Default::default()
-    };
-    Some(involved(&mut look, &ran_in, paths))
+    let dirs = dirs.filter(|dir| !known.iter().any(|top| dir.starts_with(top)));
+    Some(involved(&mut Looker::default(), &ran_in, dirs))
 }
 
-/// How long a sync looks at one session's paths: what is not looked at is
-/// on the next rebuild of it.
-const LOOKING: Duration = Duration::from_secs(1);
+/// The tools whose path may be a folder: what they search.
+const SEARCHES: &[&str] = &["Grep", "Glob", "LS"];
 
-/// The worktrees of the repository `at` is in that `at` and `paths` are in,
+/// The worktrees of the repository `at` is in that `at` and the folders
+/// `dirs` are in,
 /// with the repository's own checkout, where one of them is a worktree
 /// other than that checkout: an agent was given one. Empty otherwise: a
 /// session's paths are as they always were.
 fn involved(
     look: &mut Looker,
     at: &Path,
-    paths: impl IntoIterator<Item = PathBuf>,
+    dirs: impl IntoIterator<Item = PathBuf>,
 ) -> BTreeSet<Top> {
     let Some((here, mine)) = look.worktree_of(at) else {
         return BTreeSet::new();
     };
-    // Each once: a file is read and edited many times over.
-    let paths: BTreeSet<PathBuf> = paths.into_iter().collect();
-    let mut tops: BTreeSet<PathBuf> = paths
+    // Each once: many files are in one folder.
+    let dirs: BTreeSet<PathBuf> = dirs.into_iter().collect();
+    let mut tops: BTreeSet<PathBuf> = dirs
         .iter()
-        .filter_map(|path| look.worktree_of(path))
+        .filter_map(|dir| look.worktree_of(dir))
         .filter(|(_, repo)| *repo == mine)
         .map(|(top, _)| top)
         .collect();
@@ -261,33 +275,22 @@ fn name(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// What each directory looked at is in, and each repository's common git
-/// directory; and until when it looks, where it is given a time.
+/// What each directory looked at is in, and each repository's common git directory.
 #[derive(Default)]
 struct Looker {
     read: HashMap<PathBuf, Option<(PathBuf, PathBuf)>>,
     commons: HashMap<PathBuf, Option<PathBuf>>,
-    until: Option<Instant>,
 }
 
 impl Looker {
-    /// The top of the worktree `path` is in, and its repository's common
-    /// git directory. A path that is a worktree's top (a search in it) is in
-    /// it; one that is gone is looked for as itself first, for a worktree
-    /// gone with it. None, too, once its time is up.
-    fn worktree_of(&mut self, path: &Path) -> Option<(PathBuf, PathBuf)> {
-        if self.until.is_some_and(|until| Instant::now() >= until) {
-            return None;
-        }
-        let dir = if path.is_dir() || !path.exists() {
-            path.to_path_buf()
-        } else {
-            path.parent()?.to_path_buf()
-        };
+    /// The top of the worktree the folder `dir` is in, and its repository's
+    /// common git directory: a worktree's top is in itself, and a folder
+    /// gone since is looked for as itself, for a worktree gone with it.
+    fn worktree_of(&mut self, dir: &Path) -> Option<(PathBuf, PathBuf)> {
         let (top, of) = self
             .read
-            .entry(dir.clone())
-            .or_insert_with(|| in_worktree(&dir))
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| in_worktree(dir))
             .clone()?;
         let common = self
             .commons
@@ -427,6 +430,33 @@ mod tests {
         let removed_only = session(&main, &[main.clone(), w2.clone()]);
         let both: BTreeSet<Top> = [(name(&main), mine.clone()), (name(&w2), mine.clone())].into();
         assert_eq!(tops(&removed_only, &BTreeSet::new()), Some(both));
+        // A search's path is a folder, a worktree's top among them; any
+        // other tool's is a file, looked for in its folder.
+        let call = |tool: &str, path: &Path| ToolCall {
+            tool: tool.into(),
+            file_path: Some(name(path)),
+            ..Default::default()
+        };
+        let searched = Session {
+            tool_calls: vec![call("Grep", &scratch)],
+            ..session(&main, &[])
+        };
+        let main_and_scratch: BTreeSet<Top> =
+            [(name(&main), mine.clone()), (name(&scratch), mine.clone())].into();
+        assert_eq!(
+            tops(&searched, &BTreeSet::new()),
+            Some(main_and_scratch.clone())
+        );
+        let read = Session {
+            tool_calls: vec![call("Read", &scratch.join("src").join("a.rs"))],
+            ..session(&main, &[])
+        };
+        assert_eq!(tops(&read, &BTreeSet::new()), Some(main_and_scratch));
+        let edited_top = Session {
+            tool_calls: vec![call("Edit", &scratch)],
+            ..session(&main, &[])
+        };
+        assert_eq!(tops(&edited_top, &BTreeSet::new()), Some(BTreeSet::new()));
         // What is in a worktree kept already says nothing new.
         let in_wt = session(&main, std::slice::from_ref(&scratch));
         let kept_wt: BTreeSet<Top> = [(name(&scratch), mine.clone())].into();
@@ -490,10 +520,11 @@ mod tests {
                              "changes": [{ "path": name(&a_rs(&wt)), "status": "M", "lines": [] }] });
         capture(&data, &record);
         assert_eq!(kept(&at(&data)), both);
-        // A search of one from the other side.
+        // A tool that only reads is not looked at in the hook: a sync's look
+        // has its paths.
         let searched = json!({ "cwd": name(&wt), "tool_name": "Grep",
                                "tool_input": { "pattern": "x", "path": name(&main) } });
-        assert_eq!(captured(searched), both);
+        assert_eq!(captured(searched), BTreeSet::new());
         // Codex's patch, its files relative to where it runs.
         let patch = "*** Begin Patch\n*** Update File: ../wt/src/a.rs\n*** End Patch";
         let patched = json!({ "cwd": name(&main), "tool_name": "apply_patch",
