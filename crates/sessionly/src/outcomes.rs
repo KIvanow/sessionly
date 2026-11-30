@@ -5274,18 +5274,20 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
             T0 - DAY + 2 * HOUR,
             &[(g.to_str().unwrap(), lib)],
         );
-        world.measure_for(T0 + 3 * HOUR, budget);
+        world.measure(T0 + 3 * HOUR);
         assert!(world.at("b", "1d").is_some());
         // Now a reading of two of the eight or more fails after 2 s. In the
         // repository's 4 s, the first fails and the next is cut short; were
         // each given 4 s of its own, the seven of two or more would take
         // 14 s, near twice the sync's 8, and leave the other repository none.
-        // That one is read in a moment of its 4 s: it does not race its time,
-        // so that a slow machine does not fail this.
-        let _git = FakeGit::new(
-            r#"n=0; for a in "$@"; do case "$a" in f*.js) n=$((n+1));; esac; done
-               [ $n -ge 2 ] && { sleep 2; exit 128; }"#,
-        );
+        // That one takes 1 s of its 4: more than a sliver of its time, with
+        // room to spare for a slow machine.
+        let _git = FakeGit::new(&format!(
+            r#"n=0; for a in "$@"; do case "$a" in f[0-9].js) n=$((n+1));; esac; done
+               [ $n -ge 2 ] && {{ sleep 2; exit 128; }}
+               case "$2" in "{}"*) for a in "$@"; do [ "$a" = rev-list ] && sleep 1; done;; esac"#,
+            other.root().display()
+        ));
         world.measure_for(T0 + 8 * DAY, budget);
         assert_eq!(world.target("b").failures, 0, "taken for too slow");
         assert!(world.at("b", "7d").is_some(), "left no time");
