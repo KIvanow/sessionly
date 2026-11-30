@@ -1322,7 +1322,7 @@ fn note(
 }
 
 /// Lines as many times as either list has each.
-fn most_of(a: &[u64], b: &[u64]) -> Vec<u64> {
+pub(crate) fn most_of(a: &[u64], b: &[u64]) -> Vec<u64> {
     let mut counts: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
     for hash in a {
         counts.entry(*hash).or_default().0 += 1;

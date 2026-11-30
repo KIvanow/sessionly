@@ -153,20 +153,11 @@ CREATE TABLE IF NOT EXISTS checkpoints_since (
 );
 ";
 
-/// What later commits did to each session's lines (see `outcomes`). Kept
-/// apart from the tables above, like the checkpoints: history is read again
-/// only when an age needs it. `outcome_events` are the commits that touched a
-/// session, for this machine only (their SHAs and subjects are never
-/// uploaded); `outcome_checkpoints` the counts at fixed ages, written once;
-/// `outcome_scans` how far each session's history has been read, counted
-/// from the end it had then; `outcome_repos` the repository each worktree a
-/// session ran in is of, noted while it is there, so that the history can be
-/// read from another worktree of it once it is removed (or when git could
-/// not say, so that it is not asked again on every sync).
 /// The other worktrees of its repository each session's paths were in, as
 /// read when it was synced (see `worktrees`), and which sessions were looked
 /// at. Kept through a rebuild of the sessions: once a worktree is removed,
-/// what it was can not be read again.
+/// what it was can not be read again. A session removed from the ledger
+/// takes its rows with it; a subagent's go to the session it is part of.
 const WORKTREE_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS session_worktrees (
     session_id TEXT NOT NULL,
@@ -179,6 +170,16 @@ CREATE TABLE IF NOT EXISTS worktrees_read (
 );
 ";
 
+/// What later commits did to each session's lines (see `outcomes`). Kept
+/// apart from the tables above, like the checkpoints: history is read again
+/// only when an age needs it. `outcome_events` are the commits that touched a
+/// session, for this machine only (their SHAs and subjects are never
+/// uploaded); `outcome_checkpoints` the counts at fixed ages, written once;
+/// `outcome_scans` how far each session's history has been read, counted
+/// from the end it had then; `outcome_repos` the repository each worktree a
+/// session ran in is of, noted while it is there, so that the history can be
+/// read from another worktree of it once it is removed (or when git could
+/// not say, so that it is not asked again on every sync).
 const OUTCOME_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS outcome_events (
     session_id  TEXT NOT NULL,
@@ -266,6 +267,23 @@ pub enum OutcomeRepo {
 pub struct NotedRepo {
     pub common_dir: Option<String>,
     pub failed: Option<(DateTime<Utc>, bool)>,
+}
+
+/// `Ledger::keep_worktrees`, in a transaction already open.
+fn keep_worktrees_in(
+    tx: &rusqlite::Transaction,
+    session_id: &str,
+    tops: &BTreeSet<String>,
+) -> Result<()> {
+    let mut keep = tx.prepare("INSERT OR IGNORE INTO session_worktrees VALUES (?1, ?2)")?;
+    for top in tops {
+        keep.execute(params![session_id, top])?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO worktrees_read VALUES (?1)",
+        [session_id],
+    )?;
+    Ok(())
 }
 
 /// A session whose lines later commits may have touched.
@@ -705,13 +723,29 @@ impl Ledger {
 
     /// Insert or replace a session, its file rows, and the hashes of the lines
     /// the agent added to each file.
+    #[cfg(test)]
     pub fn upsert(
         &mut self,
         s: &Session,
         built_from: &Fingerprint,
         added_lines: &[FileLines],
     ) -> Result<()> {
+        self.upsert_with(s, built_from, added_lines, None)
+    }
+
+    /// `upsert`, with the worktrees its paths are in as read now, kept
+    /// beside those kept before (`keep_worktrees`), in the same transaction.
+    pub fn upsert_with(
+        &mut self,
+        s: &Session,
+        built_from: &Fingerprint,
+        added_lines: &[FileLines],
+        worktrees: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        if let Some(tops) = worktrees {
+            keep_worktrees_in(&tx, &s.session_id, tops)?;
+        }
         tx.execute(
             "DELETE FROM sessions WHERE session_id = ?1",
             [&s.session_id],
@@ -970,6 +1004,9 @@ impl Ledger {
             tx.execute(&format!("DELETE FROM {table} WHERE {gone}"), [])?;
         }
         tx.execute(&format!("DELETE FROM uploads WHERE {gone}"), [])?;
+        for table in ["session_worktrees", "worktrees_read"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE {gone}"), [])?;
+        }
         let removed = tx.execute(&format!("DELETE FROM sessions WHERE {gone}"), [])?;
         tx.execute_batch("DROP TABLE keep")?;
         tx.commit()?;
@@ -1001,6 +1038,18 @@ impl Ledger {
             )?;
         }
         tx.execute("DELETE FROM uploads WHERE session_id = ?1", [session_id])?;
+        // The worktrees its paths are in are the session's it is part of now.
+        tx.execute(
+            "INSERT OR IGNORE INTO session_worktrees
+             SELECT ?2, top FROM session_worktrees WHERE session_id = ?1",
+            [session_id, part_of],
+        )?;
+        for table in ["session_worktrees", "worktrees_read"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE session_id = ?1"),
+                [session_id],
+            )?;
+        }
         let removed = tx.execute("DELETE FROM sessions WHERE session_id = ?1", [session_id])?;
         tx.commit()?;
         Ok(removed > 0)
@@ -1523,16 +1572,7 @@ impl Ledger {
     /// those kept before, and the session as looked at.
     pub fn keep_worktrees(&mut self, session_id: &str, tops: &BTreeSet<String>) -> Result<()> {
         let tx = self.conn.transaction()?;
-        {
-            let mut keep = tx.prepare("INSERT OR IGNORE INTO session_worktrees VALUES (?1, ?2)")?;
-            for top in tops {
-                keep.execute(params![session_id, top])?;
-            }
-        }
-        tx.execute(
-            "INSERT OR IGNORE INTO worktrees_read VALUES (?1)",
-            [session_id],
-        )?;
+        keep_worktrees_in(&tx, session_id, tops)?;
         tx.commit()?;
         Ok(())
     }
@@ -1546,16 +1586,17 @@ impl Ledger {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The sessions whose worktrees were never looked at.
-    pub fn worktrees_unread(&self) -> Result<Vec<String>> {
+    /// The sessions whose worktrees were never looked at, each with the
+    /// root of its repository, if it has one.
+    pub fn worktrees_unread(&self) -> Result<Vec<(String, Option<String>)>> {
         Ok(self
             .conn
             .prepare(
-                "SELECT session_id FROM sessions
+                "SELECT session_id, repo_root FROM sessions
                  WHERE session_id NOT IN (SELECT session_id FROM worktrees_read)
                  ORDER BY session_id",
             )?
-            .query_map([], |r| r.get(0))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
 

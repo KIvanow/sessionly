@@ -35,6 +35,15 @@ Before a record leaves the machine:
   directory (`~/…`). The working directory and the repository's folder are only shortened to
   `~/…`, so outside the home directory (`/srv/…`, `/workspace`) they are sent as they are. No
   absolute path under your home directory is sent.
+- **A file in another worktree of the repository is the repository's file:** one an agent
+  edited in a worktree of its own (in a scratch directory, `.claude/worktrees/<name>`,
+  anywhere) is sent by its path in the repository, as a pull request names it. Which
+  worktrees a session's paths are in is read when the session is synced, while they are
+  there, and kept on your machine (`session_worktrees` in the ledger), so a session is sent
+  the same once they are removed. One removed before the session was ever synced keeps its
+  path as above. A file edited in two worktrees is sent once: its counts and rewrite figures
+  add up what was done in each, and its line hashes list a line as many times as the most
+  of them has it, so the same edit made in two is one edit.
 - **The content level is applied** and written into the record's `content` field:
 
 | Level | What is sent |

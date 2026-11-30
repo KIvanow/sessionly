@@ -7,6 +7,7 @@
 //! the default level, `metadata`, every piece of text taken from prompts,
 //! commands and output is removed as well.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -16,8 +17,7 @@ use chrono::{DateTime, Utc};
 use crate::ledger::Ledger;
 use crate::rewrite::REWRITTEN_BELOW;
 use crate::session::{
-    AddedLines, Content, FileTouched, RewriteFile, RewriteMeasurement, Session, Upload,
-    SCHEMA_VERSION,
+    AddedLines, Content, RewriteFile, RewriteMeasurement, Session, Upload, SCHEMA_VERSION,
 };
 
 /// `path` without the machine-specific part: relative to the repository if it
@@ -114,30 +114,25 @@ impl<'a> Paths<'a> {
     }
 }
 
-/// The files a record touched, those under one path made one: a file
-/// edited in two worktrees is one file of the repository. Whether any was.
-fn merge_files(files: &mut Vec<FileTouched>) -> bool {
-    let before = files.len();
-    let mut merged: Vec<FileTouched> = Vec::with_capacity(before);
+/// `items` with those of one key made one by `add`, in the order each key
+/// was first seen: what two worktrees have of one file of the repository.
+fn merged<T, K: std::hash::Hash + Eq>(
+    items: impl IntoIterator<Item = T>,
+    key: impl Fn(&T) -> K,
+    add: impl Fn(&mut T, T),
+) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
     let mut at = HashMap::new();
-    for file in files.drain(..) {
-        match at.get(&file.path) {
-            Some(&i) => {
-                let one: &mut FileTouched = &mut merged[i];
-                one.reads += file.reads;
-                one.writes += file.writes;
-                one.created |= file.created;
-                one.lines_added += file.lines_added;
-                one.lines_removed += file.lines_removed;
-            }
-            None => {
-                at.insert(file.path.clone(), merged.len());
-                merged.push(file);
+    for item in items {
+        match at.entry(key(&item)) {
+            Entry::Occupied(i) => add(&mut out[*i.get()], item),
+            Entry::Vacant(slot) => {
+                slot.insert(out.len());
+                out.push(item);
             }
         }
     }
-    *files = merged;
-    files.len() < before
+    out
 }
 
 /// The record as it may be uploaded at the given content level, with paths
@@ -149,10 +144,24 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
     let mut s = session.clone();
     s.content = content;
 
-    for file in &mut s.files {
+    let before = s.files.len();
+    let files = std::mem::take(&mut s.files).into_iter().map(|mut file| {
         file.path = paths.of(&file.path);
-    }
-    if merge_files(&mut s.files) {
+        file
+    });
+    // A file edited in two worktrees is one file of the repository.
+    s.files = merged(
+        files,
+        |file| file.path.clone(),
+        |one, file| {
+            one.reads += file.reads;
+            one.writes += file.writes;
+            one.created |= file.created;
+            one.lines_added += file.lines_added;
+            one.lines_removed += file.lines_removed;
+        },
+    );
+    if s.files.len() < before {
         // As `normalize` counts them, of the files as they are now.
         s.counts.files_read = s.files.iter().filter(|f| f.reads > 0).count() as u64;
         s.counts.files_changed = s.files.iter().filter(|f| f.writes > 0).count() as u64;
@@ -193,6 +202,21 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
     s
 }
 
+/// What two copies of one file of the repository, in two worktrees, were
+/// measured as: the lines of both, one rewritten in one and kept in the
+/// other being as much of the repository's file as is left. A copy that is
+/// gone (its worktree removed) says nothing of one that is there.
+fn add_measured(one: &mut RewriteFile, other: RewriteFile) {
+    match (one.exists, other.exists) {
+        (true, false) => {}
+        (false, true) => *one = other,
+        _ => {
+            one.lines_added += other.lines_added;
+            one.lines_surviving += other.lines_surviving;
+        }
+    }
+}
+
 /// The latest rewrite measurement of a session, with paths as in the
 /// uploaded record. `None` if nothing was measured.
 fn rewrite_measurement(
@@ -204,31 +228,14 @@ fn rewrite_measurement(
     if rows.is_empty() {
         return Ok(None);
     }
-    // A file measured in two worktrees is one file of the repository, with
-    // the lines of both: one rewritten in one and kept in the other is as
-    // much of the repository's file as is left.
-    let mut files: Vec<RewriteFile> = Vec::with_capacity(rows.len());
-    let mut at = HashMap::new();
-    for r in &rows {
-        let path = paths.of(&r.path);
-        match at.get(&path) {
-            Some(&i) => {
-                let one: &mut RewriteFile = &mut files[i];
-                one.lines_added += r.added;
-                one.lines_surviving += r.surviving;
-                one.exists |= r.file_exists;
-            }
-            None => {
-                at.insert(path.clone(), files.len());
-                files.push(RewriteFile {
-                    path,
-                    lines_added: r.added,
-                    lines_surviving: r.surviving,
-                    exists: r.file_exists,
-                });
-            }
-        }
-    }
+    // A file measured in two worktrees is one file of the repository.
+    let files = rows.iter().map(|r| RewriteFile {
+        path: paths.of(&r.path),
+        lines_added: r.added,
+        lines_surviving: r.surviving,
+        exists: r.file_exists,
+    });
+    let files = merged(files, |file| file.path.clone(), add_measured);
     let rewritten =
         |added: u64, surviving: u64| (surviving as f64) < REWRITTEN_BELOW * added as f64;
     Ok(Some(RewriteMeasurement {
@@ -250,25 +257,26 @@ fn rewrite_measurement(
 
 /// The lines the session's agent added, as hashes, with paths as in the
 /// uploaded record: those of one model in one file together, whichever
-/// worktree they were written in: what was added in each, as the files'
-/// and the rewrite measurement's counts have it too.
+/// worktree they were written in, each line as many times as the most of
+/// them has it. The same edit made in two is one edit of the repository's
+/// file, as outcomes counts it: a server credits the agent with a line as
+/// many times as it is listed. The files' and the rewrite measurement's
+/// counts add up what was done in each.
 fn added_lines(ledger: &Ledger, session: &Session, paths: &Paths) -> Result<Vec<AddedLines>> {
-    let mut lines: Vec<(String, Option<String>, Vec<u64>)> = Vec::new();
-    // Where each path's are, a few models at most.
-    let mut at: HashMap<String, Vec<usize>> = HashMap::new();
-    for file in ledger.lines_of(&session.session_id)? {
-        let path = paths.of(&file.path);
-        for (model, hashes) in file.by_model {
-            let here = at.entry(path.clone()).or_default();
-            match here.iter().find(|&&i| lines[i].1 == model) {
-                Some(&i) => lines[i].2.extend(hashes),
-                None => {
-                    here.push(lines.len());
-                    lines.push((path.clone(), model, hashes));
-                }
-            }
-        }
-    }
+    let lines = ledger
+        .lines_of(&session.session_id)?
+        .into_iter()
+        .flat_map(|file| {
+            let path = paths.of(&file.path);
+            file.by_model
+                .into_iter()
+                .map(move |(model, hashes)| (path.clone(), model, hashes))
+        });
+    let lines = merged(
+        lines,
+        |(path, model, _)| (path.clone(), model.clone()),
+        |one, (_, _, hashes)| one.2 = crate::outcomes::most_of(&one.2, &hashes),
+    );
     Ok(lines
         .into_iter()
         .map(|(path, model, hashes)| AddedLines {
@@ -1592,10 +1600,16 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             instruction_files: vec!["/r/main/CLAUDE.md".into(), "/r/scratch/wt/CLAUDE.md".into()],
             ..Default::default()
         };
-        let lines = roots.map(|r| FileLines {
-            path: at(r),
-            by_model: vec![(None, vec![r.components().count() as u64])],
-        });
+        // The same edit in the checkout and in a worktree (1), and one of each's own.
+        let hashes = [vec![1], vec![1, 2], vec![3], vec![4]];
+        let lines: Vec<FileLines> = roots
+            .iter()
+            .zip(hashes)
+            .map(|(r, hashes)| FileLines {
+                path: at(r),
+                by_model: vec![(None, hashes)],
+            })
+            .collect();
         let built_from = Fingerprint {
             built_with: "test".into(),
             raw_bytes: 1,
@@ -1614,7 +1628,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             .iter()
             .map(|l| (l.path.clone(), l.hashes.len()))
             .collect();
-        // the checkout's and the worktrees', one file of the repository, with what each had
+        // the checkout's and the worktrees', one file of the repository, the edit made in two once
         let home = crate::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
         let unkept_path = relative_path(&at(unkept), Some("/r/main"), home.as_deref());
         assert_eq!(
@@ -1640,6 +1654,38 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         let out = relative_path("/r/scratch/wt/../notes.md", None, home.as_deref());
         assert_eq!(called, [".".to_string(), out]);
         assert_eq!(upload.session.instruction_files, ["CLAUDE.md"]);
+
+        // Rebuilt once its checkout was gone (a worktree removed, so no
+        // repository is found for it): the checkout, as kept, says the same.
+        let rebuilt = Session {
+            repo: None,
+            ..session.clone()
+        };
+        let kept = ["/r/main".to_string()];
+        let paths = Paths::new(&rebuilt, home.as_deref(), &kept);
+        assert_eq!(paths.of(&at(main)), "src/a.rs");
+    }
+
+    #[test]
+    fn a_copy_of_a_file_that_is_gone_says_nothing_of_one_that_is_there() {
+        let file = |added, surviving, exists| RewriteFile {
+            path: "src/a.rs".into(),
+            lines_added: added,
+            lines_surviving: surviving,
+            exists,
+        };
+        let add = |one: RewriteFile, other: RewriteFile| {
+            let mut one = one;
+            add_measured(&mut one, other);
+            (one.lines_added, one.lines_surviving, one.exists)
+        };
+        // kept in one worktree, rewritten in the other: what is left of both
+        assert_eq!(add(file(10, 10, true), file(10, 0, true)), (20, 10, true));
+        // gone with its worktree, either way round
+        assert_eq!(add(file(10, 10, true), file(30, 0, false)), (10, 10, true));
+        assert_eq!(add(file(30, 0, false), file(10, 10, true)), (10, 10, true));
+        // gone in both
+        assert_eq!(add(file(10, 0, false), file(5, 0, false)), (15, 0, false));
     }
 
     #[test]
