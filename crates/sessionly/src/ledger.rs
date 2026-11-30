@@ -163,7 +163,7 @@ CREATE TABLE IF NOT EXISTS session_worktrees (
     session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
     top        TEXT NOT NULL,
     repo       TEXT NOT NULL,
-        PRIMARY KEY (session_id, top, repo)
+    PRIMARY KEY (session_id, top, repo)
 );
 ";
 
@@ -1535,23 +1535,6 @@ impl Ledger {
                 .position(|(name, _)| *name == c.checkpoint)
         });
         Ok(rows)
-    }
-
-    /// The worktrees kept for each session that has any.
-    pub fn all_worktrees(
-        &self,
-    ) -> Result<std::collections::HashMap<String, Vec<crate::worktrees::Top>>> {
-        let mut all: std::collections::HashMap<String, Vec<crate::worktrees::Top>> =
-            Default::default();
-        let mut query = self
-            .conn
-            .prepare("SELECT session_id, top, repo FROM session_worktrees ORDER BY top, repo")?;
-        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        for row in rows {
-            let (id, top, repo): (String, String, String) = row?;
-            all.entry(id).or_default().push((top, repo));
-        }
-        Ok(all)
     }
 
     /// The other worktrees of its repository the session's paths are in.

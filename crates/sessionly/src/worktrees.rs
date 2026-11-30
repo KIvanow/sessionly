@@ -12,8 +12,7 @@
 //! under the data directory, and the ledger is built from it as from the
 //! capture: a rebuilt ledger has it. Upload reads it from the ledger and
 //! nothing on the disk, so what is sent of a session does not change once a
-//! worktree is removed; rewrite measurement reads what was written in a
-//! worktree removed since in the checkout (`read_where`).
+//! worktree is removed.
 //!
 //! A sync looks too, each time it builds a session (`tops`), for one
 //! captured before this was kept and for an agent whose capture names no
@@ -30,6 +29,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -113,7 +113,7 @@ pub fn capture(data_dir: &Path, record: &Value) {
 /// it (see the module's doc): as `involved` keeps them, for where it
 /// ran and every path it names. None when where it ran on this machine is
 /// not there now (a drive away, a worktree removed): nothing can be said yet.
-pub fn tops(session: &Session) -> Option<BTreeSet<Top>> {
+pub fn tops(session: &Session, kept: &BTreeSet<Top>) -> Option<BTreeSet<Top>> {
     let Some(ran_in) = session
         .repo
         .as_ref()
@@ -137,8 +137,24 @@ pub fn tops(session: &Session) -> Option<BTreeSet<Top>> {
         )
         .chain(session.instruction_files.iter().map(String::as_str))
         .filter_map(absolute);
-    Some(involved(&mut Looker::default(), &ran_in, paths))
+    // What is in a worktree kept already, other than a checkout (which
+    // others may be inside of), says nothing new.
+    let known: Vec<PathBuf> = kept
+        .iter()
+        .filter_map(|(top, _)| absolute(top))
+        .filter(|top| linked(top))
+        .collect();
+    let paths = paths.filter(|path| !known.iter().any(|top| path.starts_with(top)));
+    let mut look = Looker {
+        until: Some(Instant::now() + LOOKING),
+        ..Default::default()
+    };
+    Some(involved(&mut look, &ran_in, paths))
 }
+
+/// How long a sync looks at one session's paths: what is not looked at is
+/// on the next rebuild of it.
+const LOOKING: Duration = Duration::from_secs(1);
 
 /// The worktrees of the repository `at` is in that `at` and `paths` are in,
 /// with the repository's own checkout, where one of them is a worktree
@@ -164,9 +180,8 @@ fn involved(
     if !tops.iter().any(|top| linked(top)) {
         return BTreeSet::new();
     }
-    // The checkout is where a session that began there ran, and where
-    // what was written in a worktree removed since is read (see `rewrite`):
-    // named as the paths name it, which may be through a link.
+    // The checkout is where a session that began there ran: named as the
+    // paths name it, which may be through a link.
     tops.extend(checkout_of(&mine).map(|checkout| as_written(&checkout, &here)));
     tops.iter().map(|top| (name(top), name(&mine))).collect()
 }
@@ -179,14 +194,8 @@ fn linked(top: &Path) -> bool {
     if !top.exists() {
         return true;
     }
-    let Ok(text) = std::fs::read_to_string(top.join(".git")) else {
-        return false;
-    };
-    let Some(named) = text.trim().strip_prefix("gitdir:") else {
-        return false;
-    };
-    let named = top.join(named.trim());
-    named.parent().and_then(Path::file_name) == Some("worktrees".as_ref())
+    crate::git::named_git_dir(top)
+        .is_some_and(|named| named.parent().and_then(Path::file_name) == Some("worktrees".as_ref()))
 }
 
 /// `resolved`, a path with every link followed, as paths that name `top`
@@ -203,37 +212,32 @@ fn as_written(resolved: &Path, top: &Path) -> PathBuf {
         written.pop();
         real.pop();
     }
-    match resolved.strip_prefix(&real) {
-        Ok(rest) => written.join(rest),
-        Err(_) => resolved.to_path_buf(),
-    }
+    // Only where that names the same directory: a top that is itself a
+    // link says nothing of where the checkout is named from.
+    resolved
+        .strip_prefix(&real)
+        .map(|rest| written.join(rest))
+        .ok()
+        .filter(|named| named.canonicalize().ok().as_deref() == Some(resolved))
+        .unwrap_or_else(|| resolved.to_path_buf())
 }
 
-/// Where a file a session wrote in a kept worktree that is gone now is read:
-/// at the same path in its repository's checkout, as outcomes reads it. None
-/// for one that is there, or of no worktree removed.
-pub fn read_where(path: &Path, tops: &[Top]) -> Option<PathBuf> {
-    let path = crate::outcomes::lexical(path);
-    if path.exists() {
-        return None;
-    }
-    let (top, repo) = tops
-        .iter()
-        .map(|(top, repo)| (crate::outcomes::lexical(Path::new(top)), repo))
+/// Of `tops`, those nearest at or above `path`, each with what it comes
+/// with: a worktree inside another's directory is its own. More than one
+/// only where one top comes more than once.
+pub fn nearest<'t, T>(
+    tops: impl IntoIterator<Item = (&'t Path, T)>,
+    path: &Path,
+) -> Vec<(&'t Path, T)> {
+    let above: Vec<(&Path, T)> = tops
+        .into_iter()
         .filter(|(top, _)| path.starts_with(top))
-        .max_by_key(|(top, _)| top.components().count())?;
-    if top.exists() {
-        return None;
-    }
-    // The checkout as kept, named as the paths name it; else as its
-    // repository has it.
-    let checkout = tops
-        .iter()
-        .filter(|(_, of)| of == repo)
-        .map(|(kept, _)| PathBuf::from(kept))
-        .find(|kept| kept.join(".git").is_dir())
-        .or_else(|| checkout_of(Path::new(repo)).filter(|dir| dir.is_dir()))?;
-    Some(checkout.join(path.strip_prefix(&top).ok()?))
+        .collect();
+    let deepest = above.iter().map(|(top, _)| top.components().count()).max();
+    above
+        .into_iter()
+        .filter(|(top, _)| Some(top.components().count()) == deepest)
+        .collect()
 }
 
 /// A repository's own checkout, by its common git directory: the directory
@@ -253,18 +257,25 @@ fn name(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// What each directory looked at is in, and each repository's common git directory.
+/// What each directory looked at is in, and each repository's common git
+/// directory; and until when it looks, where it is given a time.
 #[derive(Default)]
 struct Looker {
     read: HashMap<PathBuf, Option<(PathBuf, PathBuf)>>,
     commons: HashMap<PathBuf, Option<PathBuf>>,
+    until: Option<Instant>,
 }
 
 impl Looker {
     /// The top of the worktree `path` is in, and its repository's common
-    /// git directory. A path that is a worktree's top (a search in it) is in it.
+    /// git directory. A path that is a worktree's top (a search in it) is in
+    /// it; one that is gone is looked for as itself first, for a worktree
+    /// gone with it. None, too, once its time is up.
     fn worktree_of(&mut self, path: &Path) -> Option<(PathBuf, PathBuf)> {
-        let dir = if path.is_dir() {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return None;
+        }
+        let dir = if path.is_dir() || !path.exists() {
             path.to_path_buf()
         } else {
             path.parent()?.to_path_buf()
@@ -384,41 +395,53 @@ mod tests {
         let want: BTreeSet<Top> = [&main, &scratch, &nested, &w, &w2]
             .map(|top| (name(top), mine.clone()))
             .into();
-        assert_eq!(tops(&from_main), Some(want.clone()));
+        assert_eq!(tops(&from_main, &BTreeSet::new()), Some(want.clone()));
         // From one of Claude Code's, the same.
-        assert_eq!(tops(&session(&w, &all)), Some(want.clone()));
+        assert_eq!(
+            tops(&session(&w, &all), &BTreeSet::new()),
+            Some(want.clone())
+        );
         // Where it ran not there: nothing can be said yet.
-        assert_eq!(tops(&session(&dir.path().join("none"), &all)), None);
+        assert_eq!(
+            tops(&session(&dir.path().join("none"), &all), &BTreeSet::new()),
+            None
+        );
         let away = Session {
             repo: None,
             cwd: Some(name(&dir.path().join("none"))),
             ..session(&main, &all)
         };
-        assert_eq!(tops(&away), None);
+        assert_eq!(tops(&away, &BTreeSet::new()), None);
         // There, and in no repository: none.
         let nowhere = Session {
             repo: None,
             cwd: Some(name(&loose)),
             ..session(&main, &all)
         };
-        assert_eq!(tops(&nowhere), Some(BTreeSet::new()));
+        assert_eq!(tops(&nowhere, &BTreeSet::new()), Some(BTreeSet::new()));
         // Only one of Claude Code's removed since: known by its place.
         let removed_only = session(&main, &[main.clone(), w2.clone()]);
         let both: BTreeSet<Top> = [(name(&main), mine.clone()), (name(&w2), mine.clone())].into();
-        assert_eq!(tops(&removed_only), Some(both));
+        assert_eq!(tops(&removed_only, &BTreeSet::new()), Some(both));
+        // What is in a worktree kept already says nothing new.
+        let in_wt = session(&main, std::slice::from_ref(&scratch));
+        let kept_wt: BTreeSet<Top> = [(name(&scratch), mine.clone())].into();
+        assert_eq!(tops(&in_wt, &kept_wt), Some(BTreeSet::new()));
+        // Run in one of Claude Code's removed since: that one.
+        let mut look = Looker::default();
+        let found = involved(&mut look, &w2, [scratch.join("src").join("a.rs")]);
+        let want_w2: BTreeSet<Top> = [&main, &scratch, &w2]
+            .map(|top| (name(top), mine.clone()))
+            .into();
+        assert_eq!(found, want_w2);
         // In the checkout only, with no worktree of its own: nothing kept.
         assert_eq!(
-            tops(&session(&main, &[main.clone(), other.clone()])),
+            tops(
+                &session(&main, &[main.clone(), other.clone()]),
+                &BTreeSet::new()
+            ),
             Some(BTreeSet::new())
         );
-        // Removed since, its file is read in the checkout.
-        let kept: Vec<Top> = want.iter().cloned().collect();
-        let removed = w2.join("src").join("a.rs");
-        assert_eq!(
-            read_where(&removed, &kept),
-            Some(main.join("src").join("a.rs"))
-        );
-        assert_eq!(read_where(&scratch.join("src").join("a.rs"), &kept), None);
     }
 
     #[test]
@@ -547,5 +570,21 @@ mod tests {
             .map(|(top, _)| top)
             .collect();
         assert_eq!(tops, [name(&main), name(&wt)]);
+        // A worktree's top that is itself a link, of the same name, says
+        // nothing of where the checkout is named from (`elsewhere/main` is
+        // no checkout): it is named as its repository has it.
+        std::fs::create_dir(dir.path().join("elsewhere")).unwrap();
+        let linked_wt = dir.path().join("elsewhere").join("wt");
+        std::os::unix::fs::symlink(real.join("wt"), &linked_wt).unwrap();
+        let payload = json!({ "cwd": name(&linked_wt), "tool_name": "Edit",
+                              "tool_input": { "file_path": name(&linked_wt.join("src").join("a.rs")) } });
+        let record = json!({ "source": "codex", "session_id": "t", "hook": "PostToolUse", "payload": payload });
+        capture(&data, &record);
+        let tops: BTreeSet<String> = kept(&file(&data.join("worktrees").join("codex"), "t"))
+            .into_iter()
+            .map(|(top, _)| top)
+            .collect();
+        let checkout = real.join("main").canonicalize().unwrap();
+        assert_eq!(tops, [name(&linked_wt), name(&checkout)].into());
     }
 }

@@ -34,8 +34,10 @@ Files and folders there are created readable only by you (0600 and 0700).
   itself: there is no retention limit yet.
 - **`worktrees/` is a source too, of one thing:** which other worktrees of its repository a
   session's files were in, noted while they were there. Deleting a session's file there
-  keeps the session; once its worktrees are removed, their files are uploaded by the paths
-  they have on the disk, and no longer match its pull requests.
+  keeps the session, and the ledger keeps what it had until the session is next rebuilt; a
+  rebuild while the worktrees are there notes them again. Once they are removed, a rebuild
+  without the file uploads their files by the paths they have on the disk, and they no
+  longer match its pull requests.
 - **`config.json` holds the machine's id and the token.** Without it the machine gets a new
   id, and sessions uploaded again are new sessions to the server, beside the old ones.
 

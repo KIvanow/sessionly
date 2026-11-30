@@ -376,9 +376,14 @@ impl Pass<'_> {
                 found.extend(kept(&file(&self.dirs.worktrees, &sub.to_string_lossy())));
             }
         }
-        if let Some(now) = tops(session) {
-            // What could not be kept is looked at again on the next rebuild.
-            let _ = keep(&own, &now);
+        if let Some(now) = tops(session, &found) {
+            if let Err(err) = keep(&own, &now) {
+                // Kept in the ledger now, and looked at again on the next rebuild.
+                let line = format!("{} worktrees: {err:#}\n", chrono::Utc::now().to_rfc3339());
+                if let Some(raw_root) = self.dirs.raw.parent() {
+                    let _ = crate::capture::append(&raw_root.join("_errors.log"), line.as_bytes());
+                }
+            }
             found.extend(now);
         }
         found

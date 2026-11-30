@@ -73,45 +73,51 @@ impl<'a> Paths<'a> {
         home: Option<&'a str>,
         worktrees: &[crate::worktrees::Top],
     ) -> Self {
-        use crate::worktrees::absolute;
+        use crate::worktrees::{absolute, nearest};
         let root = session.repo.as_ref().map(|r| r.root.as_str());
         let kept: Vec<(PathBuf, &str)> = worktrees
             .iter()
             .filter_map(|(top, repo)| Some((absolute(top)?, repo.as_str())))
             .collect();
         // Its repository: its checkout's, as kept, not one it is inside of.
-        // One rebuilt once that was gone, so no repository was found for
-        // it, has the one where it ran is in. Kept as two, it is not known.
-        let repos: BTreeSet<&str> = match (
-            root.and_then(absolute),
-            session.cwd.as_deref().and_then(absolute),
-        ) {
-            (Some(checkout), _) => kept
+        // Kept as two, it is not known.
+        let checkout = root.and_then(absolute);
+        let ran_in = session.cwd.as_deref().and_then(absolute);
+        let repos: BTreeSet<&str> = match (checkout, ran_in) {
+            (Some(checkout), _) if kept.iter().any(|(top, _)| *top == checkout) => kept
                 .iter()
                 .filter(|(top, _)| *top == checkout)
                 .map(|(_, repo)| *repo)
                 .collect(),
-            (None, Some(cwd)) => {
-                let nearest = kept
-                    .iter()
-                    .filter(|(top, _)| cwd.starts_with(top))
-                    .map(|(top, _)| top.components().count())
-                    .max();
-                kept.iter()
-                    .filter(|(top, _)| {
-                        Some(top.components().count()) == nearest && cwd.starts_with(top)
-                    })
-                    .map(|(_, repo)| *repo)
-                    .collect()
-            }
-            (None, None) => BTreeSet::new(),
+            // Its checkout not kept, and where it ran in a kept worktree in
+            // that checkout's directory: it ran in that worktree, and the
+            // checkout is one around it, found once the worktree was gone (a
+            // home directory kept in git). One kept above its checkout is
+            // another's.
+            (Some(checkout), Some(ran_in)) => nearest(
+                kept.iter().map(|(top, repo)| (top.as_path(), *repo)),
+                &ran_in,
+            )
+            .into_iter()
+            .filter(|(top, _)| top.starts_with(&checkout) && *top != checkout)
+            .map(|(_, repo)| repo)
+            .collect(),
+            // Rebuilt once its checkout was gone, so no repository was found
+            // for it: the one where it ran is in.
+            (None, Some(ran_in)) => nearest(
+                kept.iter().map(|(top, repo)| (top.as_path(), *repo)),
+                &ran_in,
+            )
+            .into_iter()
+            .map(|(_, repo)| repo)
+            .collect(),
+            _ => BTreeSet::new(),
         };
         let tops = match repos.into_iter().collect::<Vec<_>>().as_slice() {
             [repo] => kept
                 .iter()
                 .filter(|(_, of)| of == repo)
                 .map(|(top, _)| top.clone())
-                .chain(root.and_then(absolute))
                 .collect(),
             _ => Vec::new(),
         };
@@ -119,18 +125,14 @@ impl<'a> Paths<'a> {
     }
 
     pub fn of(&self, path: &str) -> String {
+        use crate::worktrees::nearest;
         if let Some(lexical) = self
             .mapped()
             .then(|| crate::worktrees::absolute(path))
             .flatten()
         {
-            // The nearest: a worktree inside another's directory is its own.
-            let top = self
-                .tops
-                .iter()
-                .filter(|top| lexical.starts_with(top))
-                .max_by_key(|top| top.components().count());
-            if let Some(top) = top {
+            let tops = self.tops.iter().map(|top| (top.as_path(), ()));
+            if let Some((top, _)) = nearest(tops, &lexical).first() {
                 return relative_path(
                     &lexical.to_string_lossy(),
                     Some(&top.to_string_lossy()),
@@ -1803,6 +1805,33 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
                 relative_path(&at(wt), Some(root), home.as_deref())
             );
         }
+        // Run in a kept worktree, rebuilt once it was gone with a repository
+        // found around it (a home directory kept in git): the worktree's.
+        let around = Session {
+            repo: Some(Repo {
+                root: "/r".into(),
+                ..Default::default()
+            }),
+            cwd: Some("/r/scratch/wt/src".into()),
+            ..session.clone()
+        };
+        let paths = Paths::new(&around, home.as_deref(), &kept);
+        assert_eq!(paths.of(&at(wt)), "src/a.rs");
+        // A checkout not kept, inside one that is, run there: not the other's.
+        let inside = Session {
+            repo: Some(Repo {
+                root: "/r/main/sub".into(),
+                ..Default::default()
+            }),
+            cwd: Some("/r/main/sub".into()),
+            ..session.clone()
+        };
+        let paths = Paths::new(&inside, home.as_deref(), &kept);
+        let file = "/r/main/sub/src/a.rs";
+        assert_eq!(
+            paths.of(file),
+            relative_path(file, Some("/r/main/sub"), home.as_deref())
+        );
         // None kept: as it always was, two files under one path left two.
         let paths = Paths::new(&session, home.as_deref(), &[]);
         assert_eq!(paths.of(&at(wt)), as_before(&at(wt)));
