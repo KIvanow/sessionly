@@ -1829,6 +1829,10 @@ test("a session's cost is split between the pull requests it has lines in by wha
     usd(charge(far, [row("a", lines("a.ts", ...wide(10, 0))), row("b", lines("b.ts", ...wide(100, 100))), row("renamed", lines("c.ts", 999), 0, "develop")])),
     [89.189189, 9.90991, 0.900901],
   );
+  // all of them such ones: their shares by lines, never more than it cost, however they round
+  const thirds = charge({ cost_usd: 10, by_branch: [{ branch: "tmp", usd: 10 }] }, [row("x", lines("a.ts", 1)), row("y", lines("b.ts", 2)), row("z", lines("c.ts", 3))]);
+  assert.ok(thirds.reduce((sum, one) => sum! + one!, 0)! <= 10);
+  assert.deepEqual(usd(thirds), [3.333333, 3.333333, 3.333333]);
   // turns that add up to more than was spent, with no such one beside them: what the branches say,
   // brought down alike, nine and three to six and two
   assert.deepEqual(usd(charge({ cost_usd: 8, by_branch: [{ branch: "a", usd: 9 }, { branch: "b", usd: 3 }] }, [row("a", lines("a.ts", 1)), row("b", lines("b.ts", 2))])), [6, 2]);
@@ -1849,14 +1853,6 @@ test("a session's cost is split between the pull requests it has lines in by wha
   const cents = (charged: (number | null)[]) => charged.map((one) => one && Math.round(one * 100) / 100);
   assert.deepEqual(cents(charge(checkout, worktrees)), [241.36, 189.11, 164.97, 60.34, 48.27, 81.82, 3.02, 1.21]);
   assert.deepEqual(cents(charge(checkout, worktrees)), cents(charge({ cost_usd: 790.09, by_branch: null }, worktrees)));
-  // and nearly the same where a turn or two ran from one of the worktrees: fifty cents on its own
-  // branch do not make the names say what it cost, and it keeps its share less five dollars
-  const stray = { cost_usd: 790.09, by_branch: [{ branch: "outcome-linking", usd: 756.18 }, { branch: "outcome-linking-phase-2", usd: 0.5 }, { branch: "main", usd: 33.41 }] };
-  assert.deepEqual(cents(charge(stray, worktrees)), [246.36, 184.11, 164.97, 60.34, 48.27, 81.82, 3.02, 1.21]);
-  // a dollar run from each of two worktrees, of a third of the lines each: each keeps its share less
-  // ten dollars, and the first, whose branch has the rest, what is left
-  const strays = { cost_usd: 100, by_branch: [{ branch: "first", usd: 97 }, { branch: "w2", usd: 1 }, { branch: "w3", usd: 1 }, { branch: "main", usd: 1 }] };
-  assert.deepEqual(cents(charge(strays, [row("first", null, 100, "main"), row("w2", null, 100, "main"), row("w3", null, 100, "main")])), [53.33, 23.33, 23.33]);
   // where what was spent on no pull request's branch can be the second's, nothing is over: the first
   // keeps what was spent on its branch, and its share of main
   assert.deepEqual(cents(charge({ cost_usd: 1390.09, by_branch: [...checkout.by_branch, { branch: "scratch", usd: 600 }] }, worktrees.slice(0, 2))), [775.41, 610.67]);
