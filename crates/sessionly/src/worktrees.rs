@@ -15,12 +15,13 @@
 //! worktree is removed; rewrite measurement reads what was written in a
 //! worktree removed since in the checkout (`read_where`).
 //!
-//! A session captured before this was kept is looked at once, when a sync
-//! first builds the session (`tops`), and that it was is kept in the same
-//! file. One whose checkout is not there then is looked at when it is next
-//! rebuilt. A worktree removed before either is not known, and its files
-//! keep their paths. Nothing bounds that look in time: a path on a mount
-//! that does not answer holds it up.
+//! A sync looks too, each time it builds a session (`tops`), for one
+//! captured before this was kept and for an agent whose capture names no
+//! files: what it finds is kept in the same file. One whose checkout is not
+//! there then is looked at when it is next rebuilt. A worktree removed
+//! before either is not known, and its files keep their paths. Nothing
+//! bounds that look in time: a path on a mount that does not answer holds
+//! it up.
 //!
 //! What a worktree is is what outcomes takes it to be (`read_in`): the
 //! nearest directory with a `.git` above a path, or a worktree in a
@@ -38,44 +39,29 @@ use crate::session::Session;
 pub type Top = (String, String);
 
 /// The file a session's worktrees are kept in, in a source's `worktrees`
-/// directory: a line for each worktree, `{"top", "repo"}`, and `{"looked":
-/// true}` once a sync has looked at the session's paths itself.
+/// directory: a line for each, `{"top", "repo"}`.
 pub fn file(dir: &Path, stem: &str) -> PathBuf {
     dir.join(format!("{stem}.jsonl"))
 }
 
-/// What a session's file says: the worktrees, and whether a sync looked.
-#[derive(Debug, Default, PartialEq)]
-pub struct Kept {
-    pub tops: BTreeSet<Top>,
-    pub looked: bool,
-}
-
-/// Read a session's file. One that is not there keeps nothing.
-pub fn kept(file: &Path) -> Kept {
-    let mut kept = Kept::default();
+/// The worktrees a session's file keeps. One that is not there keeps none.
+pub fn kept(file: &Path) -> BTreeSet<Top> {
+    let mut kept = BTreeSet::new();
     let _ = crate::jsonl::for_each(file, |line| {
-        if line["looked"] == true {
-            kept.looked = true;
-        }
         if let (Some(top), Some(repo)) = (line["top"].as_str(), line["repo"].as_str()) {
-            kept.tops.insert((top.to_string(), repo.to_string()));
+            kept.insert((top.to_string(), repo.to_string()));
         }
     });
     kept
 }
 
-/// Add to a session's file the worktrees not in it yet, and with `looked`
-/// that a sync looked.
-pub fn keep(file: &Path, tops: &BTreeSet<Top>, looked: bool) -> anyhow::Result<()> {
+/// Add to a session's file the worktrees not in it yet.
+pub fn keep(file: &Path, tops: &BTreeSet<Top>) -> anyhow::Result<()> {
     let had = kept(file);
     let mut lines = String::new();
-    for (top, repo) in tops.difference(&had.tops) {
+    for (top, repo) in tops.difference(&had) {
         lines.push_str(&json!({ "top": top, "repo": repo }).to_string());
         lines.push('\n');
-    }
-    if looked && !had.looked {
-        lines.push_str("{\"looked\":true}\n");
     }
     if lines.is_empty() {
         return Ok(());
@@ -116,15 +102,15 @@ pub fn capture(data_dir: &Path, record: &Value) {
     }
     let dir = data_dir.join("worktrees").join(source);
     let at = file(&dir, &crate::capture::file_stem(Some(id)));
-    if let Err(err) = keep(&at, &tops, false) {
+    if let Err(err) = keep(&at, &tops) {
         // As a capture that failed is: this is all that says whose it was.
         let line = format!("{} worktrees: {err:#}\n", chrono::Utc::now().to_rfc3339());
         let _ = crate::capture::append(&data_dir.join("raw").join("_errors.log"), line.as_bytes());
     }
 }
 
-/// What a sync that looks at a session itself finds, the first time it
-/// builds it (see the module's doc): as `involved` keeps them, for where it
+/// What a sync that looks at a session itself finds, each time it builds
+/// it (see the module's doc): as `involved` keeps them, for where it
 /// ran and every path it names. None when where it ran on this machine is
 /// not there now (a drive away, a worktree removed): nothing can be said yet.
 pub fn tops(session: &Session) -> Option<BTreeSet<Top>> {
@@ -174,15 +160,53 @@ fn involved(
         .filter(|(_, repo)| *repo == mine)
         .map(|(top, _)| top)
         .collect();
-    tops.insert(here);
-    // A linked worktree's `.git` is a file; the checkout's is a directory.
-    if !tops.iter().any(|top| top.join(".git").is_file()) {
+    tops.insert(here.clone());
+    if !tops.iter().any(|top| linked(top)) {
         return BTreeSet::new();
     }
     // The checkout is where a session that began there ran, and where
-    // what was written in a worktree removed since is read (see `rewrite`).
-    tops.extend(checkout_of(&mine));
+    // what was written in a worktree removed since is read (see `rewrite`):
+    // named as the paths name it, which may be through a link.
+    tops.extend(checkout_of(&mine).map(|checkout| as_written(&checkout, &here)));
     tops.iter().map(|top| (name(top), name(&mine))).collect()
+}
+
+/// Whether `top` is a worktree other than its repository's own checkout:
+/// its `.git` a file naming `<repository>/worktrees/<name>` (a submodule's
+/// names `<repository>/modules/<name>`), or gone since, as a worktree in a
+/// checkout's `.claude/worktrees` is that outcomes knows by its place.
+fn linked(top: &Path) -> bool {
+    if !top.exists() {
+        return true;
+    }
+    let Ok(text) = std::fs::read_to_string(top.join(".git")) else {
+        return false;
+    };
+    let Some(named) = text.trim().strip_prefix("gitdir:") else {
+        return false;
+    };
+    let named = top.join(named.trim());
+    named.parent().and_then(Path::file_name) == Some("worktrees".as_ref())
+}
+
+/// `resolved`, a path with every link followed, as paths that name `top`
+/// as written name it: where what `top` is written as and what it resolves
+/// to differ at the start, the start as written. On a Mac a temporary
+/// directory is `/var/…`, and resolved `/private/var/…`.
+fn as_written(resolved: &Path, top: &Path) -> PathBuf {
+    let Ok(real) = top.canonicalize() else {
+        return resolved.to_path_buf();
+    };
+    // What the two share at the end is the same; before it, the start of each.
+    let (mut written, mut real) = (top.to_path_buf(), real);
+    while written.file_name().is_some() && written.file_name() == real.file_name() {
+        written.pop();
+        real.pop();
+    }
+    match resolved.strip_prefix(&real) {
+        Ok(rest) => written.join(rest),
+        Err(_) => resolved.to_path_buf(),
+    }
 }
 
 /// Where a file a session wrote in a kept worktree that is gone now is read:
@@ -371,6 +395,10 @@ mod tests {
             ..session(&main, &all)
         };
         assert_eq!(tops(&nowhere), Some(BTreeSet::new()));
+        // Only one of Claude Code's removed since: known by its place.
+        let removed_only = session(&main, &[main.clone(), w2.clone()]);
+        let both: BTreeSet<Top> = [(name(&main), mine.clone()), (name(&w2), mine.clone())].into();
+        assert_eq!(tops(&removed_only), Some(both));
         // In the checkout only, with no worktree of its own: nothing kept.
         assert_eq!(
             tops(&session(&main, &[main.clone(), other.clone()])),
@@ -407,19 +435,19 @@ mod tests {
         let edit = |cwd: &Path, path: &Path| json!({ "cwd": name(cwd), "tool_name": "Edit", "tool_input": { "file_path": name(path) } });
         let a_rs = |root: &Path| root.join("src").join("a.rs");
         // In the checkout, or in another repository: nothing to keep.
-        assert_eq!(captured(edit(&main, &a_rs(&main))), Kept::default());
-        assert_eq!(captured(edit(&main, &a_rs(&other))), Kept::default());
+        assert_eq!(captured(edit(&main, &a_rs(&main))), BTreeSet::new());
+        assert_eq!(captured(edit(&main, &a_rs(&other))), BTreeSet::new());
         // In a worktree of its own: that one, and the one it runs in.
-        assert_eq!(captured(edit(&main, &a_rs(&wt))).tops, both);
+        assert_eq!(captured(edit(&main, &a_rs(&wt))), both);
         // Running in the worktree it was given, at work there: that one, and
         // the checkout, where a session that began there ran.
-        assert_eq!(captured(edit(&wt, &a_rs(&wt))).tops, both);
+        assert_eq!(captured(edit(&wt, &a_rs(&wt))), both);
         // Before its tool ran: nothing yet.
         let data = dir.path().join("before");
         let record = json!({ "source": "codex", "session_id": "s/1", "hook": "PreToolUse",
                              "payload": edit(&main, &a_rs(&wt)) });
         capture(&data, &record);
-        assert_eq!(kept(&at(&data)), Kept::default());
+        assert_eq!(kept(&at(&data)), BTreeSet::new());
         // What a shell command changed there, as `changes` saw it.
         let data = dir.path().join("shell");
         let record = json!({ "source": "codex", "session_id": "s/1", "hook": "PostToolUse",
@@ -427,23 +455,23 @@ mod tests {
                                           "tool_input": { "command": "cd ../wt && sed -i s/a/b/ src/a.rs" } },
                              "changes": [{ "path": name(&a_rs(&wt)), "status": "M", "lines": [] }] });
         capture(&data, &record);
-        assert_eq!(kept(&at(&data)).tops, both);
+        assert_eq!(kept(&at(&data)), both);
         // A search of one from the other side.
         let searched = json!({ "cwd": name(&wt), "tool_name": "Grep",
                                "tool_input": { "pattern": "x", "path": name(&main) } });
-        assert_eq!(captured(searched).tops, both);
+        assert_eq!(captured(searched), both);
         // Codex's patch, its files relative to where it runs.
         let patch = "*** Begin Patch\n*** Update File: ../wt/src/a.rs\n*** End Patch";
         let patched = json!({ "cwd": name(&main), "tool_name": "apply_patch",
                               "tool_input": { "command": patch } });
-        assert_eq!(captured(patched).tops, both);
+        assert_eq!(captured(patched), both);
         // A patch written into a file is no patch applied.
         let written = json!({ "cwd": name(&main), "tool_name": "Write",
                               "tool_input": { "file_path": name(&a_rs(&main)), "content": patch } });
-        assert_eq!(captured(written), Kept::default());
+        assert_eq!(captured(written), BTreeSet::new());
         // Cursor's: the file and where it runs named its own way.
         let cursor = json!({ "workspace_roots": [name(&main)], "file_path": name(&a_rs(&wt)) });
-        assert_eq!(captured(cursor).tops, both);
+        assert_eq!(captured(cursor), both);
         // Again: kept once.
         let data = dir.path().join("again");
         for _ in 0..2 {
@@ -456,21 +484,61 @@ mod tests {
     }
 
     #[test]
-    fn a_sessions_file_keeps_each_worktree_once_and_that_a_sync_looked() {
+    fn a_sessions_file_keeps_each_worktree_once() {
         let dir = tempfile::tempdir().unwrap();
         let at = file(dir.path(), "s");
-        assert_eq!(kept(&at), Kept::default());
+        assert_eq!(kept(&at), BTreeSet::new());
         let one: BTreeSet<Top> = [("/r/wt".to_string(), "/r/main/.git".to_string())].into();
-        keep(&at, &one, false).unwrap();
-        keep(&at, &one, true).unwrap();
-        keep(&at, &one, true).unwrap();
-        assert_eq!(
-            kept(&at),
-            Kept {
-                tops: one,
-                looked: true
+        keep(&at, &one).unwrap();
+        keep(&at, &one).unwrap();
+        assert_eq!(kept(&at), one);
+        assert_eq!(std::fs::read_to_string(&at).unwrap().lines().count(), 1);
+    }
+
+    #[test]
+    fn a_linked_worktree_is_told_from_a_checkout_and_a_submodule() {
+        let dir = tempfile::tempdir().unwrap();
+        let with = |name: &str, git: Option<&str>| {
+            let top = dir.path().join(name);
+            std::fs::create_dir(&top).unwrap();
+            match git {
+                Some(text) => std::fs::write(top.join(".git"), text).unwrap(),
+                None => std::fs::create_dir(top.join(".git")).unwrap(),
             }
-        );
-        assert_eq!(std::fs::read_to_string(&at).unwrap().lines().count(), 2);
+            top
+        };
+        assert!(linked(&with(
+            "wt",
+            Some("gitdir: /r/main/.git/worktrees/wt\n")
+        )));
+        assert!(!linked(&with(
+            "sub",
+            Some("gitdir: ../main/.git/modules/sub\n")
+        )));
+        assert!(!linked(&with("main", None)));
+        // Gone since: one outcomes knows by its place.
+        assert!(linked(&dir.path().join("removed")));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_checkout_reached_through_a_link_is_named_as_its_paths_name_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        repository(&real, &[&real.join("wt")]);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (main, wt) = (link.join("main"), link.join("wt"));
+        let data = dir.path().join("data");
+        let payload = json!({ "cwd": name(&main), "tool_name": "Edit",
+                              "tool_input": { "file_path": name(&wt.join("src").join("a.rs")) } });
+        let record = json!({ "source": "codex", "session_id": "s", "hook": "PostToolUse", "payload": payload });
+        capture(&data, &record);
+        let tops: Vec<String> = kept(&file(&data.join("worktrees").join("codex"), "s"))
+            .into_iter()
+            .map(|(top, _)| top)
+            .collect();
+        assert_eq!(tops, [name(&main), name(&wt)]);
     }
 }

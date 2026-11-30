@@ -358,9 +358,9 @@ impl Pass<'_> {
         transcript.map_or(0, transcript::tree_size)
     }
 
-    /// The other worktrees of its repository a session's paths are in, as
-    /// kept beside its capture and its subagents' (see `worktrees`). One no
-    /// sync looked at yet is looked at now, and that it was kept: where it
+    /// The worktrees of its repository a session's paths are in, as kept
+    /// beside its capture and its subagents' (see `worktrees`), and as it is
+    /// looked at now, kept too for a rebuild once they are removed: where it
     /// ran is not there now, it is looked at when it is next rebuilt.
     fn worktrees(
         &self,
@@ -373,18 +373,15 @@ impl Pass<'_> {
         let mut found = kept(&own);
         for raw in subagent_raw {
             if let Some(sub) = raw.file_stem() {
-                let sub = kept(&file(&self.dirs.worktrees, &sub.to_string_lossy()));
-                found.tops.extend(sub.tops);
+                found.extend(kept(&file(&self.dirs.worktrees, &sub.to_string_lossy())));
             }
         }
-        if !found.looked {
-            if let Some(now) = tops(session) {
-                // Kept for the next rebuild; one that could not be is looked at again then.
-                let _ = keep(&own, &now, true);
-                found.tops.extend(now);
-            }
+        if let Some(now) = tops(session) {
+            // What could not be kept is looked at again on the next rebuild.
+            let _ = keep(&own, &now);
+            found.extend(now);
         }
-        found.tops
+        found
     }
 
     /// Bring one session up to date. `subagent_raw` are the captures of
@@ -716,14 +713,13 @@ mod tests {
         let dir = env.raw.with_file_name("worktrees");
         let at = crate::worktrees::file(&dir, "s1");
         let top = ("/r/scratch/wt".to_string(), "/r/main/.git".to_string());
-        crate::worktrees::keep(&at, &[top.clone()].into(), false).unwrap();
+        crate::worktrees::keep(&at, &[top.clone()].into()).unwrap();
         env.sync(false);
         assert_eq!(
             env.ledger.worktrees_of("s1").unwrap(),
             std::slice::from_ref(&top)
         );
-        // Looked at once by a sync, and that it was kept.
-        assert!(crate::worktrees::kept(&at).looked);
+
         // The ledger deleted and rebuilt: the same.
         env.ledger = Ledger::open(&env.raw.with_file_name("rebuilt.db")).unwrap();
         env.sync(true);

@@ -258,11 +258,13 @@ pub fn measure(ledger: &mut Ledger, now: DateTime<Utc>) -> Result<Report> {
             Some(base) => Path::new(base).join(&target.path),
             None => Path::new(&target.path).to_path_buf(),
         };
-        // A file written in a worktree removed since is where its repository has it.
-        let path = worktrees
+        // A file written in a worktree removed since is where its repository
+        // has it, once its lines are there: until the work is in what the
+        // checkout has, nothing can be said of it, as of a directory gone.
+        let moved = worktrees
             .get(&target.session_id)
-            .and_then(|tops| crate::worktrees::read_where(&path, tops))
-            .unwrap_or(path);
+            .and_then(|tops| crate::worktrees::read_where(&path, tops));
+        let path = moved.clone().unwrap_or(path);
         let key = path.to_string_lossy().into_owned();
         let lines = current.entry(key).or_insert_with(|| {
             let size = fs::metadata(&path).ok().filter(|m| m.is_file())?.len();
@@ -278,7 +280,9 @@ pub fn measure(ledger: &mut Ledger, now: DateTime<Utc>) -> Result<Report> {
             .base
             .as_deref()
             .is_some_and(|b| Path::new(b).is_dir());
-        if lines.is_none() && !base_exists {
+        let arrived = |l: &HashMap<u64, u64>| surviving(&target.hashes, l) > 0;
+        let not_yet = moved.is_some() && !lines.as_ref().is_some_and(arrived);
+        if (lines.is_none() && !base_exists) || not_yet {
             report.unavailable += 1;
             partly.insert(target.session_id);
             continue;
@@ -539,6 +543,17 @@ mod tests {
         let (rows, _) = ledger.rewrite_of("s1").unwrap();
         let row = (rows[0].file_exists, rows[0].surviving);
         assert_eq!(row, (true, 3));
+        // Its lines not in what the checkout has (not merged yet): nothing
+        // can be said of it, as of a directory gone.
+        std::fs::write(dir.path().join("a.rs"), "other();\n").unwrap();
+        measure(&mut ledger, Utc::now()).unwrap();
+        let (rows, _) = ledger.rewrite_of("s1").unwrap();
+        assert_eq!(
+            (rows[0].file_exists, rows[0].surviving),
+            (true, 3),
+            "kept as it was"
+        );
+        std::fs::write(dir.path().join("a.rs"), "one();\ntwo();\nthree();\n").unwrap();
         // Not known as a worktree: gone, as it always was.
         ledger.upsert(&moved, &built_from, &lines).unwrap();
         measure(&mut ledger, Utc::now()).unwrap();
