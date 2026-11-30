@@ -52,31 +52,37 @@ pub fn relative_path(path: &str, repo_root: Option<&str>, home: Option<&str>) ->
     path.to_string()
 }
 
-/// The worktrees noted while they were there (see `worktrees`): each top,
-/// as paths name it, and its repository's common git directory, the
-/// nearest first: a worktree inside another's directory is its own.
+/// The worktrees noted while they were there (see `worktrees`): by each
+/// top, as paths name it written out, its name and its repository's
+/// common git directory.
 #[derive(Default)]
-pub struct Tops(Vec<(PathBuf, String, String)>);
+pub struct Tops(HashMap<PathBuf, (String, String)>);
 
 impl Tops {
     pub fn load(ledger: &Ledger) -> Result<Self> {
-        let mut tops: Vec<(PathBuf, String, String)> = ledger
-            .outcome_repos()?
-            .into_iter()
-            .filter_map(|(top, noted)| {
-                let lexical = crate::outcomes::lexical(Path::new(&top));
-                let name = lexical.to_string_lossy().into_owned();
-                Some((lexical, name, noted.common_dir?))
-            })
-            .filter(|(top, _, _)| top.is_absolute())
-            .collect();
-        tops.sort_by_key(|(top, _, _)| std::cmp::Reverse(top.components().count()));
-        Ok(Tops(tops))
+        Ok(Tops(
+            ledger
+                .outcome_repos()?
+                .into_iter()
+                .filter_map(|(top, noted)| {
+                    let lexical = crate::outcomes::lexical(Path::new(&top));
+                    let name = lexical.to_string_lossy().into_owned();
+                    Some((lexical, (name, noted.common_dir?)))
+                })
+                .filter(|(top, _)| top.is_absolute())
+                .collect(),
+        ))
     }
 
-    /// The nearest top `path` is in, of any repository.
-    fn above(&self, path: &Path) -> Option<&(PathBuf, String, String)> {
-        self.0.iter().find(|(top, _, _)| path.starts_with(top))
+    /// The nearest top at or above `path` that `which` accepts.
+    fn above<'t>(
+        &'t self,
+        path: &Path,
+        which: impl Fn(&str) -> bool,
+    ) -> Option<&'t (String, String)> {
+        path.ancestors()
+            .filter_map(|up| self.0.get(up))
+            .find(|(_, repo)| which(repo))
     }
 }
 
@@ -84,27 +90,33 @@ impl Tops {
 /// a worktree of the session's repository relative to that worktree's top,
 /// where it is the repository's file all the same: an agent given a
 /// worktree of its own edits there, and a pull request names the file by
-/// its path in the repository. The worktrees are those noted (`Tops`), of
-/// the repository the session ran in is of, as noted too: nothing on the
-/// disk is looked at, so what is sent does not change once one is removed.
+/// its path in the repository. The worktrees are those noted (`Tops`) of
+/// the repository its checkout was noted as: nothing on the disk is looked
+/// at, so what is sent does not change once one is removed. A session whose
+/// checkout was not noted is sent as it always was.
 pub struct Paths<'a> {
     root: Option<&'a str>,
     home: Option<&'a str>,
     tops: &'a Tops,
-    /// The repository the session ran in is of, where it was noted.
+    /// The repository the session ran in, where its checkout was noted.
     repo: Option<String>,
 }
 
 impl<'a> Paths<'a> {
     pub fn new(session: &'a Session, home: Option<&'a str>, tops: &'a Tops) -> Self {
         let root = session.repo.as_ref().map(|r| r.root.as_str());
-        // Where it ran: its checkout, or for one rebuilt once that was gone,
-        // its working directory.
-        let repo = root
-            .or(session.cwd.as_deref())
-            .map(|dir| crate::outcomes::lexical(Path::new(dir)))
-            .filter(|dir| dir.is_absolute())
-            .and_then(|dir| tops.above(&dir).map(|(_, _, repo)| repo.clone()));
+        let checkout = root
+            .map(|root| crate::outcomes::lexical(Path::new(root)))
+            .filter(|root| root.is_absolute());
+        let repo = match checkout {
+            // Its checkout, as noted: not one it is inside of.
+            Some(checkout) => tops.0.get(&checkout).map(|(_, repo)| repo.clone()),
+            // Rebuilt once its checkout was gone, so no repository was found:
+            // the one where it ran is in.
+            None => crate::worktrees::ran_in(None, session.cwd.as_deref())
+                .and_then(|cwd| tops.above(&cwd, |_| true))
+                .map(|(_, repo)| repo.clone()),
+        };
         Paths {
             root,
             home,
@@ -117,12 +129,7 @@ impl<'a> Paths<'a> {
         let written = Path::new(path);
         if let Some(repo) = self.repo.as_ref().filter(|_| written.is_absolute()) {
             let lexical = crate::outcomes::lexical(written);
-            let top = self
-                .tops
-                .0
-                .iter()
-                .find(|(top, _, of)| of == repo && lexical.starts_with(top));
-            if let Some((_, name, _)) = top {
+            if let Some((name, _)) = self.tops.above(&lexical, |of| of == repo) {
                 return relative_path(&lexical.to_string_lossy(), Some(name), self.home);
             }
         }
@@ -1737,6 +1744,26 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         let unknown = Tops::default();
         let paths = Paths::new(&session, home.as_deref(), &unknown);
         assert_eq!(paths.of(&at(wt)), as_before(&at(wt)));
+        // Its checkout not noted, inside one that is (a worktree in the
+        // checkout's own folder, not looked at yet): as it always was, not
+        // as a folder of the other.
+        let inside = Session {
+            repo: Some(Repo {
+                root: "/r/main/.claude/worktrees/w".into(),
+                ..Default::default()
+            }),
+            ..session.clone()
+        };
+        let paths = Paths::new(&inside, home.as_deref(), &tops);
+        assert_eq!(paths.of("/r/main/.claude/worktrees/w/src/a.rs"), "src/a.rs");
+        assert_eq!(
+            paths.of(&at(wt)),
+            relative_path(
+                &at(wt),
+                Some("/r/main/.claude/worktrees/w"),
+                home.as_deref()
+            )
+        );
     }
 
     #[test]

@@ -2,9 +2,9 @@
 //!
 //! Each row keeps the full session record as JSON plus the columns needed to
 //! list, filter and aggregate without parsing it. The ledger is derived data,
-//! but for which repository each worktree sessions worked in is of
-//! (`outcome_repos`), noted while it is there and lost with the ledger once
-//! it is not: it can be deleted and rebuilt with `sessionly sync --force` from the raw
+//! but for the repository each worktree that sessions worked in belongs to
+//! (`outcome_repos`), noted while the worktree is there and lost with the
+//! ledger once it is not: it can be deleted and rebuilt with `sessionly sync --force` from the raw
 //! capture and the saved transcript facts.
 
 use std::path::Path;
@@ -157,9 +157,16 @@ CREATE TABLE IF NOT EXISTS checkpoints_since (
 /// The sessions whose paths were looked at for the worktrees they are in
 /// (see `worktrees`) since they were last rebuilt: the rest are looked at
 /// on a later sync. What was found is noted in `outcome_repos`.
+/// `worktrees_away` counts the syncs that found where one ran not there.
 const WORKTREE_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS worktrees_read (
     session_id TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS worktrees_away (
+    session_id TEXT PRIMARY KEY,
+    -- when a sync first found it away, and how many have since
+    since      TEXT NOT NULL,
+    syncs      INTEGER NOT NULL
 );
 ";
 
@@ -170,10 +177,11 @@ CREATE TABLE IF NOT EXISTS worktrees_read (
 /// uploaded); `outcome_checkpoints` the counts at fixed ages, written once;
 /// `outcome_scans` how far each session's history has been read, counted
 /// from the end it had then; `outcome_repos` the repository each worktree a
-/// session ran or wrote in is of, noted while it is there, so that the history can be
-/// read from another worktree of it once it is removed, and a session's
-/// files in it are uploaded by their paths in the repository (see `worktrees`) (or when git could
-/// not say, so that it is not asked again on every sync).
+/// session ran or wrote in belongs to, noted while it is there, so that the
+/// history can be read from another worktree of it once it is removed and a
+/// session's files in it are uploaded by their paths in the repository (see
+/// `worktrees`), or that git could not say, so that it is not asked again on
+/// every sync.
 const OUTCOME_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS outcome_events (
     session_id  TEXT NOT NULL,
@@ -264,8 +272,9 @@ pub struct NotedRepo {
 }
 
 /// A session whose paths were not looked at since it was last rebuilt: its
-/// id, the root of its repository and its working directory, where known.
-pub type Unread = (String, Option<String>, Option<String>);
+/// id, the root of its repository and its working directory, where known,
+/// and whether it ran in the cloud.
+pub type Unread = (String, Option<String>, Option<String>, bool);
 
 /// `Ledger::note_worktrees`, in a transaction already open.
 fn note_worktrees_in(
@@ -285,6 +294,10 @@ fn note_worktrees_in(
     }
     tx.execute(
         "INSERT OR IGNORE INTO worktrees_read VALUES (?1)",
+        [session_id],
+    )?;
+    tx.execute(
+        "DELETE FROM worktrees_away WHERE session_id = ?1",
         [session_id],
     )?;
     Ok(())
@@ -1016,18 +1029,8 @@ impl Ledger {
         }
         tx.execute(&format!("DELETE FROM uploads WHERE {gone}"), [])?;
         tx.execute(&format!("DELETE FROM worktrees_read WHERE {gone}"), [])?;
+        tx.execute(&format!("DELETE FROM worktrees_away WHERE {gone}"), [])?;
         let removed = tx.execute(&format!("DELETE FROM sessions WHERE {gone}"), [])?;
-        // A worktree no session held now ran or wrote in is noted no more.
-        tx.execute(
-            "DELETE FROM outcome_repos WHERE NOT EXISTS (
-               SELECT 1 FROM sessions s
-               WHERE root IN (s.repo_root, s.cwd)
-                  OR substr(s.cwd, 1, length(root) + 1) IN (root || '/', root || char(92)))
-             AND NOT EXISTS (
-               SELECT 1 FROM session_files f
-               WHERE substr(f.path, 1, length(root) + 1) IN (root || '/', root || char(92)))",
-            [],
-        )?;
         tx.execute_batch("DROP TABLE keep")?;
         tx.commit()?;
         Ok(removed as u64)
@@ -1058,10 +1061,12 @@ impl Ledger {
             )?;
         }
         tx.execute("DELETE FROM uploads WHERE session_id = ?1", [session_id])?;
-        tx.execute(
-            "DELETE FROM worktrees_read WHERE session_id = ?1",
-            [session_id],
-        )?;
+        for table in ["worktrees_read", "worktrees_away"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE session_id = ?1"),
+                [session_id],
+            )?;
+        }
         let removed = tx.execute("DELETE FROM sessions WHERE session_id = ?1", [session_id])?;
         tx.commit()?;
         Ok(removed > 0)
@@ -1589,17 +1594,46 @@ impl Ledger {
         Ok(())
     }
 
-    /// The sessions whose paths were not looked at since they were last rebuilt.
+    /// The sessions whose paths were not looked at since they were last
+    /// rebuilt, the latest rebuilt first: their worktrees are the likeliest
+    /// to be there still.
     pub fn worktrees_unread(&self) -> Result<Vec<Unread>> {
         Ok(self
             .conn
             .prepare(
-                "SELECT session_id, repo_root, cwd FROM sessions
+                "SELECT session_id, repo_root, cwd,
+                        coalesce(json_type(record, '$.runtime'), 'null') <> 'null'
+                 FROM sessions
                  WHERE session_id NOT IN (SELECT session_id FROM worktrees_read)
-                 ORDER BY session_id",
+                 ORDER BY synced_at DESC, session_id",
             )?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Note that where the session ran was not there on this sync. Once it
+    /// has not been for `syncs` syncs and `days` days, it is taken to be in
+    /// no worktree and looked at no more; whether it is.
+    pub fn worktrees_away(&mut self, session_id: &str, syncs: u32, days: i64) -> Result<bool> {
+        let now = Utc::now();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO worktrees_away VALUES (?1, ?2, 1)
+             ON CONFLICT (session_id) DO UPDATE SET syncs = syncs + 1",
+            params![session_id, now.to_rfc3339()],
+        )?;
+        let (since, times): (String, u32) = tx.query_row(
+            "SELECT since, syncs FROM worktrees_away WHERE session_id = ?1",
+            [session_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let away_for = time(Some(since)).map_or(chrono::Duration::zero(), |since| now - since);
+        let given_up = times >= syncs && away_for >= chrono::Duration::days(days);
+        if given_up {
+            note_worktrees_in(&tx, session_id, &[])?;
+        }
+        tx.commit()?;
+        Ok(given_up)
     }
 
     /// The session with this id, and no other.

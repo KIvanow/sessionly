@@ -1,14 +1,14 @@
-//! Which repository each worktree a session's paths are in is of.
+//! The repository each worktree a session's paths are in belongs to.
 //!
 //! An agent given a worktree of its own (in its scratch directory, in the
 //! checkout's `.claude/worktrees/<name>`, anywhere) edits the repository's
 //! files there, and a pull request names them by their paths in the
-//! repository. Which repository a worktree is of can only be read while it
-//! is there: whenever a session is synced, the worktrees its paths are in
-//! are read and noted in the ledger (`outcome_repos`, which outcomes notes
-//! worktrees in too), by their tops, for good. Upload reads what was noted
-//! and nothing on the disk, so what is sent of a session does not change
-//! once a worktree is removed.
+//! repository. Which repository a worktree belongs to can only be read
+//! while it is there: whenever a session is synced, the worktrees of its
+//! repository that its paths are in are read and noted in the ledger
+//! (`outcome_repos`, where outcomes notes worktrees too), by their tops,
+//! for good. Upload reads what was noted and nothing on the disk, so what
+//! is sent of a session does not change once a worktree is removed.
 //!
 //! What a worktree is is what outcomes takes it to be (`read_in`): the
 //! nearest directory with a `.git` above a path, or a worktree in a
@@ -16,8 +16,13 @@
 //! common git directory its `.git` leads to.
 //!
 //! Each session is looked at once it is rebuilt, in a small part of a
-//! sync's time: one not looked at then, or whose checkout is not there (a
-//! drive away), is looked at on a later sync (`worktrees_read`).
+//! sync's time: one not looked at then is looked at on a later sync, the
+//! latest rebuilt first (`worktrees_read`). One whose checkout is not there
+//! (a drive away) waits for it, for `AWAY_SYNCS` syncs and `AWAY_DAYS`
+//! days at least. A worktree removed before any of that comes round is not
+//! known, and its files keep the paths they have on the disk. A dead mount
+//! can hold up the looking at one session: the time is counted between
+//! sessions.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -32,6 +37,11 @@ use crate::session::Session;
 /// How long one sync's rebuilds, and then its looking at the sessions not
 /// looked at yet, each look at the disk: the rest are looked at on the next.
 pub const LOOKING: Duration = Duration::from_secs(3);
+
+/// How many syncs, and days, a session whose checkout is not there waits
+/// for it before it is taken to be in no worktree.
+const AWAY_SYNCS: u32 = 10;
+const AWAY_DAYS: i64 = 7;
 
 /// The time left for looking, spent only while looking.
 pub struct Looking {
@@ -59,8 +69,21 @@ impl Looking {
     }
 }
 
-/// The worktrees the session's paths are in as the disk is now, of any
-/// repository, its own checkout among them: each top, and its repository's
+/// `path` as it is written out, where it is absolute.
+fn absolute(path: &str) -> Option<PathBuf> {
+    Some(Path::new(path))
+        .filter(|p| p.is_absolute())
+        .map(crate::outcomes::lexical)
+}
+
+/// Where a session ran on this machine: its checkout, or where no
+/// repository was found for it, its working directory.
+pub fn ran_in(root: Option<&str>, cwd: Option<&str>) -> Option<PathBuf> {
+    root.and_then(absolute).or_else(|| cwd.and_then(absolute))
+}
+
+/// The worktrees of the session's repository its paths are in as the disk
+/// is now, its own checkout among them: each top, and the repository's
 /// common git directory. None when where it ran on this machine is not
 /// there now (a drive away, a worktree removed): nothing can be said.
 pub fn tops(session: &Session) -> Option<Vec<(String, String)>> {
@@ -68,19 +91,37 @@ pub fn tops(session: &Session) -> Option<Vec<(String, String)>> {
     if session.runtime.is_some() {
         return Some(Vec::new());
     }
-    let absolute = |path: &str| {
-        Some(Path::new(path))
-            .filter(|p| p.is_absolute())
-            .map(crate::outcomes::lexical)
-    };
-    let ran_in = session
-        .repo
-        .as_ref()
-        .and_then(|r| absolute(&r.root))
-        .or_else(|| session.cwd.as_deref().and_then(absolute));
+    let ran_in = ran_in(
+        session.repo.as_ref().map(|r| r.root.as_str()),
+        session.cwd.as_deref(),
+    );
     if ran_in.as_ref().is_some_and(|dir| !dir.exists()) {
         return None;
     }
+    // What each directory looked at is in, and each repository's top's common git directory.
+    let mut read: HashMap<PathBuf, Option<(PathBuf, PathBuf)>> = HashMap::new();
+    let mut commons: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    let mut worktree_of = |path: &Path| -> Option<(PathBuf, PathBuf)> {
+        // A path that is a worktree's top (a search in it) is in it.
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()?.to_path_buf()
+        };
+        let (top, of) = read
+            .entry(dir.clone())
+            .or_insert_with(|| in_worktree(&dir))
+            .clone()?;
+        let common = commons
+            .entry(of.clone())
+            .or_insert_with(|| crate::git::named_common_dir(&of))
+            .clone()?;
+        Some((top, common))
+    };
+    // Its repository: the one it ran in. In none, nothing is noted.
+    let Some((_, mine)) = ran_in.as_deref().and_then(&mut worktree_of) else {
+        return Some(Vec::new());
+    };
     // Each once: a file is read and edited many times over.
     let paths: BTreeSet<PathBuf> = session
         .files
@@ -96,32 +137,9 @@ pub fn tops(session: &Session) -> Option<Vec<(String, String)>> {
         .filter_map(absolute)
         .chain(ran_in)
         .collect();
-    // What each directory looked at is in, and each repository's top's common git directory.
-    let mut read: HashMap<PathBuf, Option<(PathBuf, PathBuf)>> = HashMap::new();
-    let mut commons: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     let mut found = BTreeSet::new();
     for path in paths {
-        // A path that is a worktree's top (a search in it) is in it.
-        let dir = if path.is_dir() {
-            path
-        } else {
-            match path.parent() {
-                Some(dir) => dir.to_path_buf(),
-                None => continue,
-            }
-        };
-        let Some((top, of)) = read
-            .entry(dir.clone())
-            .or_insert_with(|| in_worktree(&dir))
-            .clone()
-        else {
-            continue;
-        };
-        let common = commons
-            .entry(of.clone())
-            .or_insert_with(|| crate::git::named_common_dir(&of))
-            .clone();
-        if let Some(common) = common {
+        if let Some((top, common)) = worktree_of(&path).filter(|(_, common)| *common == mine) {
             found.insert((
                 top.to_string_lossy().into_owned(),
                 common.to_string_lossy().into_owned(),
@@ -143,18 +161,24 @@ fn in_worktree(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     })
 }
 
-/// Look at the sessions not looked at since they were last rebuilt, while
-/// `looking` has time: those synced before worktrees were noted, and those
-/// a sync had no time for. One whose checkout is not there now (a drive
-/// away, a worktree removed) is left for a sync that finds it, as is one
-/// whose record can not be read.
+/// Look at the sessions not looked at since they were last rebuilt, the
+/// latest rebuilt first, while `looking` has time: those synced before
+/// worktrees were noted, and those a sync had no time for. One whose
+/// checkout is not there now (a drive away, a worktree removed) waits for
+/// it (`AWAY_SYNCS`, `AWAY_DAYS`), as does one whose record can not be read.
 pub fn look_at_the_rest(ledger: &mut Ledger, looking: &Looking) -> Result<()> {
-    for (id, root, cwd) in ledger.worktrees_unread()? {
+    for (id, root, cwd, cloud) in ledger.worktrees_unread()? {
         if !looking.left() {
             break;
         }
-        let ran_in = root.or(cwd).filter(|dir| Path::new(dir).is_absolute());
-        if looking.spend(|| ran_in.is_some_and(|dir| !Path::new(&dir).exists())) {
+        // A cloud session's paths are the cloud's: nothing to look for.
+        if cloud {
+            ledger.note_worktrees(&id, &[])?;
+            continue;
+        }
+        let ran_in = ran_in(root.as_deref(), cwd.as_deref());
+        if looking.spend(|| ran_in.is_some_and(|dir| !dir.exists())) {
+            ledger.worktrees_away(&id, AWAY_SYNCS, AWAY_DAYS)?;
             continue;
         }
         let Ok(Some(session)) = ledger.get_exact(&id) else {
@@ -254,10 +278,10 @@ mod tests {
         })
         .to_vec();
         let mine = repo(&main);
+        // Of its own repository only: another's is none of its.
         let mut want: Vec<(String, String)> = [&main, &scratch, &nested, &w, &w2]
             .map(|top| (name(top), mine.clone()))
             .into_iter()
-            .chain([(name(&other), repo(&other))])
             .collect();
         want.sort();
         assert_eq!(tops(&from_main), Some(want.clone()));
@@ -281,13 +305,20 @@ mod tests {
             ..session(&main, &all)
         };
         assert_eq!(tops(&rebuilt_away), None);
-        // There, and in no repository: what its paths are in.
+        // There, and in no repository: none of its.
         let nowhere = Session {
             repo: None,
             cwd: Some(name(&loose)),
             ..session(&main, &all)
         };
-        assert_eq!(tops(&nowhere), Some(want));
+        assert_eq!(tops(&nowhere), Some(Vec::new()));
+        // Rebuilt once no repository was found, in a worktree that is there: that one's.
+        let rebuilt = Session {
+            repo: None,
+            cwd: Some(name(&scratch.join("src"))),
+            ..session(&main, &all)
+        };
+        assert_eq!(tops(&rebuilt), Some(want));
         // In the cloud: none of this machine's.
         let cloud = Session {
             runtime: Some(Default::default()),
@@ -316,7 +347,7 @@ mod tests {
         let away = dir.path().join("away");
         let unread = |ledger: &Ledger| -> Vec<String> {
             let ids = ledger.worktrees_unread().unwrap();
-            ids.into_iter().map(|(id, _, _)| id).collect()
+            ids.into_iter().map(|(id, _, _, _)| id).collect()
         };
         let noted = |ledger: &Ledger| -> Vec<(String, String)> {
             let mut noted: Vec<_> = ledger
@@ -333,9 +364,16 @@ mod tests {
             ..session(root, std::slice::from_ref(&wt))
         };
         ledger.upsert(&one("s", &main), &built_from, &[]).unwrap();
-        // Its checkout away (a drive not there): left for when it is.
+        // Its checkout away (a drive not there): it waits for it.
         ledger.upsert(&one("t", &away), &built_from, &[]).unwrap();
-        assert_eq!(unread(&ledger), ["s", "t"]);
+        // In the cloud, with no checkout here: nothing to look for.
+        let cloud = Session {
+            runtime: Some(Default::default()),
+            ..one("u", &away)
+        };
+        ledger.upsert(&cloud, &built_from, &[]).unwrap();
+        // The latest rebuilt first.
+        assert_eq!(unread(&ledger), ["u", "t", "s"]);
         look_at_the_rest(&mut ledger, &Looking::new()).unwrap();
         assert_eq!(unread(&ledger), ["t"]);
         let mine = repo(&main);
@@ -352,6 +390,16 @@ mod tests {
         assert!(unread(&ledger).is_empty());
         assert!(noted(&ledger).contains(&(name(&away), repo(&away))));
 
+        // Away for good: taken to be in no worktree once it has been long enough.
+        ledger
+            .upsert(&one("v", &dir.path().join("gone")), &built_from, &[])
+            .unwrap();
+        assert!(!ledger.worktrees_away("v", 2, 0).unwrap());
+        assert_eq!(unread(&ledger), ["v"]);
+        assert!(!ledger.worktrees_away("v", 3, 1).unwrap());
+        assert!(ledger.worktrees_away("v", 3, 0).unwrap());
+        assert!(unread(&ledger).is_empty());
+
         // Rebuilt without looking (no time, or not there): looked at again later.
         ledger
             .upsert_with(&one("s", &main), &built_from, &[], None)
@@ -365,14 +413,8 @@ mod tests {
             .unwrap();
         assert!(unread(&ledger).is_empty());
         assert!(noted(&ledger).contains(&(name(&wt), mine.clone())));
-
-        // A full rebuild that leaves out a session whose rebuild failed keeps
-        // it (`sync` keeps those), and what its files were in.
-        ledger.retain(&["s".to_string()]).unwrap();
-        assert!(noted(&ledger).contains(&(name(&wt), mine)));
-        // A worktree no session held ran or wrote in is noted no more.
-        assert!(!noted(&ledger).iter().any(|(top, _)| *top == name(&away)));
+        // And through a full rebuild that leaves sessions out: it can not be read again.
         ledger.retain(&[]).unwrap();
-        assert!(noted(&ledger).is_empty());
+        assert!(noted(&ledger).contains(&(name(&wt), mine)));
     }
 }

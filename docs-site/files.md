@@ -28,12 +28,11 @@ Files and folders there are created readable only by you (0600 and 0700).
 
 - **`ledger.db` is derived,** but for one thing. Delete it and `sessionly sync --force`
   rebuilds it from the raw capture, the imported sessions and the saved transcript facts. What
-    it can't rebuild is which repository each worktree sessions worked in is of
-  (`outcome_repos`), noted while the worktrees are there: a session whose worktrees were
-  removed since is then sent with those files' paths as they are on the disk, and they no
-  longer match its pull requests (see [What an upload contains](upload-contents.md)). A
-  `sync --force` keeps a session whose rebuild fails that time, and forgets the worktrees no
-  session it keeps ran or wrote in.
+  it can't rebuild is the record of which repository each worktree belonged to
+  (`outcome_repos`), which is only readable while the worktree exists. After deleting the
+  ledger, files in worktrees removed since are uploaded with their paths as they are on the
+  disk, and no longer match their pull requests (see
+  [What an upload contains](upload-contents.md)). `sync --force` keeps that record.
 - **`raw/`, `imported/` and `transcript-facts/` are the source.** A session whose files there
   are deleted is gone from the ledger at the next `sync --force`. Nothing removes them by
   itself: there is no retention limit yet.

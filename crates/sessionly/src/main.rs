@@ -914,6 +914,9 @@ fn sync_ledger_for(
     for (path, err) in &report.failed {
         eprintln!("warning: could not sync {}: {err}", path.display());
     }
+    if let Some(err) = &report.worktrees_failed {
+        eprintln!("warning: could not note the worktrees of every session: {err}");
+    }
     Ok((report, rewrite))
 }
 

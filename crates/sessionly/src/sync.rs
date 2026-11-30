@@ -22,6 +22,9 @@ pub struct Report {
     /// Codex or Grok subagent's thread, or an OpenCode child session.
     pub removed: u64,
     pub failed: Vec<(PathBuf, String)>,
+    /// Why the sessions not looked at for their worktrees could not be
+    /// noted this time (see `worktrees`): they are on the next sync.
+    pub worktrees_failed: Option<String>,
 }
 
 /// Identifies the code, price table and machine id a record was built with:
@@ -76,10 +79,14 @@ pub fn sync_all(
         .iter()
         .map(|source| SourceDirs::in_data_dir(&data_dir, source))
         .collect();
-    let report = run(&sources, ledger, &config.machine_id, force)?;
-    // Sessions synced before their worktrees were kept, looked at once. What
-    // could not be kept now (the ledger busy, the disk full) is on the next.
-    let _ = crate::worktrees::look_at_the_rest(ledger, &crate::worktrees::Looking::new());
+    let mut report = run(&sources, ledger, &config.machine_id, force)?;
+    // The sessions not looked at for their worktrees since they were last
+    // rebuilt. What could not be noted now (the ledger busy, the disk full)
+    // is on the next sync.
+    report.worktrees_failed =
+        crate::worktrees::look_at_the_rest(ledger, &crate::worktrees::Looking::new())
+            .err()
+            .map(|err| format!("{err:#}"));
     let now = chrono::Utc::now();
     let rewrite = crate::rewrite::measure(ledger, now)?;
     if config.outcomes {
@@ -314,8 +321,6 @@ enum Outcome {
 struct Present {
     ids: Vec<String>,
     stems: HashSet<String>,
-    /// Those whose rebuild failed this time: what the ledger has of them stays.
-    failed: Vec<String>,
 }
 
 /// Count `outcome` in `report`, and note the sessions that are in the ledger.
@@ -332,12 +337,7 @@ fn record(outcome: Outcome, report: &mut Report, present: &mut Present) {
             present.stems.insert(stem);
         }
         Outcome::Empty => report.empty += 1,
-        Outcome::Failed(source, reason) => {
-            if let Some(stem) = source.file_stem() {
-                present.failed.push(stem.to_string_lossy().into_owned());
-            }
-            report.failed.push((source, reason));
-        }
+        Outcome::Failed(source, reason) => report.failed.push((source, reason)),
     }
 }
 
@@ -484,12 +484,10 @@ pub fn run(
             }
         }
     }
-    // A full rebuild makes the ledger match the captures and imports, but
-    // for a session whose rebuild failed this time, which keeps what it had
-    // until one does not. A normal sync never removes anything.
+    // A full rebuild makes the ledger match the captures and imports exactly.
+    // A normal sync never removes anything.
     if force {
-        let kept = [present.ids, present.failed].concat();
-        report.removed += ledger.retain(&kept)?;
+        report.removed += ledger.retain(&present.ids)?;
     }
     Ok(report)
 }
@@ -702,16 +700,6 @@ mod tests {
         assert!(env.ledger.get("s2").unwrap().is_some());
         assert_eq!(env.sync(true).removed, 1);
         assert!(env.ledger.get("s2").unwrap().is_none());
-        assert!(env.ledger.get("s1").unwrap().is_some());
-
-        // One whose rebuild fails this time keeps what it had.
-        let other = json!({
-            "hook": "UserPromptSubmit", "received_at": "2026-11-13T10:00:00Z",
-            "payload": { "session_id": "elsewhere", "prompt_id": "p", "prompt": "hi" }
-        });
-        fs::write(env.raw.join("s1.jsonl"), format!("{other}\n")).unwrap();
-        let forced = env.sync(true);
-        assert_eq!((forced.failed.len(), forced.removed), (1, 0));
         assert!(env.ledger.get("s1").unwrap().is_some());
     }
 
