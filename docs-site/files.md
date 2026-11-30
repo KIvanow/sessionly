@@ -29,9 +29,13 @@ Files and folders there are created readable only by you (0600 and 0700).
 
 - **`ledger.db` is derived.** Delete it and `sessionly sync --force` rebuilds it from the raw
   capture, the imported sessions and the saved transcript facts.
-- **`raw/`, `imported/`, `transcript-facts/` and `worktrees/` are the source.** A session whose files there
+- **`raw/`, `imported/` and `transcript-facts/` are the source.** A session whose files there
   are deleted is gone from the ledger at the next `sync --force`. Nothing removes them by
   itself: there is no retention limit yet.
+- **`worktrees/` is a source too, of one thing:** which other worktrees of its repository a
+  session's files were in, noted while they were there. Deleting a session's file there
+  keeps the session; once its worktrees are removed, their files are uploaded by the paths
+  they have on the disk, and no longer match its pull requests.
 - **`config.json` holds the machine's id and the token.** Without it the machine gets a new
   id, and sessions uploaded again are new sessions to the server, beside the old ones.
 

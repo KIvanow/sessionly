@@ -80,58 +80,41 @@ pub fn keep(file: &Path, tops: &BTreeSet<Top>, looked: bool) -> anyhow::Result<(
 }
 
 /// As a hook event is captured: the worktrees of the repository it runs in
-/// that the paths its tool is given are in, where one is not where it runs,
-/// kept with where it runs. `record` is the stored envelope.
+/// that it runs in and that the files its tool names are in (as `changes`
+/// reads them, for every agent), kept where one of them is a worktree
+/// other than the repository's own checkout: the agent was given one.
+/// `record` is the stored envelope.
 pub fn capture(data_dir: &Path, record: &Value) {
-    let p = &record["payload"];
-    let input = &p["tool_input"];
-    if !input.is_object() {
-        return;
-    }
-    let Some(cwd) = p["cwd"].as_str().and_then(absolute) else {
+    let (cwd, named) = crate::changes::named_in(&record["payload"]);
+    let Some(cwd) = cwd.and_then(|cwd| absolute(&cwd.to_string_lossy())) else {
         return;
     };
-    let mut paths: Vec<PathBuf> = ["file_path", "notebook_path", "path"]
-        .iter()
-        .filter_map(|key| input[*key].as_str().and_then(absolute))
-        .collect();
-    // A Codex patch names its files.
-    for text in input
-        .as_object()
-        .into_iter()
-        .flat_map(|o| o.values())
-        .filter_map(Value::as_str)
-    {
-        if text.contains("*** Begin Patch") {
-            paths.extend(
-                crate::changes::patched(text, Some(&cwd))
-                    .iter()
-                    .map(|p| crate::outcomes::lexical(p)),
-            );
-        }
-    }
-    if paths.is_empty() {
+    if named.is_empty() {
         return;
     }
     let mut look = Looker::default();
     let Some((here, mine)) = look.worktree_of(&cwd) else {
         return;
     };
-    let others: BTreeSet<Top> = paths
+    let tops: BTreeSet<(PathBuf, PathBuf)> = named
         .iter()
-        .filter_map(|path| look.worktree_of(path))
-        .filter(|(top, repo)| *repo == mine && *top != here)
-        .map(|(top, repo)| (name(&top), name(&repo)))
+        .map(|path| crate::outcomes::lexical(path))
+        .filter_map(|path| look.worktree_of(&path))
+        .chain([(here, mine.clone())])
+        .filter(|(_, repo)| *repo == mine)
         .collect();
-    if others.is_empty() {
+    // A linked worktree's `.git` is a file; the checkout's is a directory.
+    if !tops.iter().any(|(top, _)| top.join(".git").is_file()) {
         return;
     }
     let (Some(source), Some(id)) = (record["source"].as_str(), record["session_id"].as_str())
     else {
         return;
     };
-    let mut tops = others;
-    tops.insert((name(&here), name(&mine)));
+    let tops = tops
+        .iter()
+        .map(|(top, repo)| (name(top), name(repo)))
+        .collect();
     let dir = data_dir.join("worktrees").join(source);
     let _ = keep(
         &file(&dir, &crate::capture::file_stem(Some(id))),
@@ -356,52 +339,57 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_keeps_the_other_worktrees_its_tools_paths_are_in() {
+    fn a_capture_keeps_the_worktrees_its_tools_paths_are_in() {
         let dir = tempfile::tempdir().unwrap();
         let wt = dir.path().join("wt");
         let main = repository(dir.path(), &[&wt]);
         let other = dir.path().join("other");
         std::fs::create_dir_all(other.join("src")).unwrap();
         git(&other, &["init", "--quiet"]);
-        let data = dir.path().join("data");
-        let event = |cwd: &Path, input: Value| {
-            json!({
-                "source": "codex", "session_id": "s/1", "hook": "PostToolUse",
-                "payload": { "cwd": name(cwd), "tool_input": input }
-            })
-        };
-        let kept_now = || kept(&file(&data.join("worktrees").join("codex"), "s1"));
-        // In the checkout, or in another repository: nothing to keep.
-        capture(
-            &data,
-            &event(&main, json!({ "file_path": name(&main.join("src/a.rs")) })),
-        );
-        capture(
-            &data,
-            &event(&main, json!({ "file_path": name(&other.join("src/a.rs")) })),
-        );
-        assert_eq!(kept_now(), Kept::default());
-        // In a worktree of its own: that one, and the one it runs in.
-        let at_wt = json!({ "file_path": name(&wt.join("src").join("a.rs")) });
-        capture(&data, &event(&main, at_wt.clone()));
         let mine = repo(&main);
-        let want: BTreeSet<Top> = [(name(&main), mine.clone()), (name(&wt), mine.clone())].into();
-        assert_eq!(kept_now().tops, want);
-        assert!(!kept_now().looked);
+        let both: BTreeSet<Top> = [(name(&main), mine.clone()), (name(&wt), mine.clone())].into();
+        let only_wt: BTreeSet<Top> = [(name(&wt), mine.clone())].into();
+        let at = |data: &Path| file(&data.join("worktrees").join("codex"), "s1");
+        // Each as a payload of its own, kept in a data directory of its own.
+        let captured = |payload: Value| {
+            let data = tempfile::tempdir_in(dir.path()).unwrap().keep();
+            let record = json!({ "source": "codex", "session_id": "s/1", "payload": payload });
+            capture(&data, &record);
+            kept(&at(&data))
+        };
+        let edit = |cwd: &Path, path: &Path| json!({ "cwd": name(cwd), "tool_name": "Edit", "tool_input": { "file_path": name(path) } });
+        let a_rs = |root: &Path| root.join("src").join("a.rs");
+        // In the checkout, or in another repository: nothing to keep.
+        assert_eq!(captured(edit(&main, &a_rs(&main))), Kept::default());
+        assert_eq!(captured(edit(&main, &a_rs(&other))), Kept::default());
+        // In a worktree of its own: that one, and the one it runs in.
+        assert_eq!(captured(edit(&main, &a_rs(&wt))).tops, both);
+        // Running in the worktree it was given, at work there.
+        assert_eq!(captured(edit(&wt, &a_rs(&wt))).tops, only_wt);
+        // A search of one from the other side.
+        let searched = json!({ "cwd": name(&wt), "tool_name": "Grep",
+                               "tool_input": { "pattern": "x", "path": name(&main) } });
+        assert_eq!(captured(searched).tops, both);
+        // Codex's patch, its files relative to where it runs.
+        let patch = "*** Begin Patch\n*** Update File: ../wt/src/a.rs\n*** End Patch";
+        let patched = json!({ "cwd": name(&main), "tool_name": "apply_patch",
+                              "tool_input": { "command": patch } });
+        assert_eq!(captured(patched).tops, both);
+        // A patch written into a file is no patch applied.
+        let written = json!({ "cwd": name(&main), "tool_name": "Write",
+                              "tool_input": { "file_path": name(&a_rs(&main)), "content": patch } });
+        assert_eq!(captured(written), Kept::default());
+        // Cursor's: the file and where it runs named its own way.
+        let cursor = json!({ "workspace_roots": [name(&main)], "file_path": name(&a_rs(&wt)) });
+        assert_eq!(captured(cursor).tops, both);
         // Again: kept once.
-        capture(&data, &event(&main, at_wt));
-        let lines = std::fs::read_to_string(file(&data.join("worktrees").join("codex"), "s1"));
-        assert_eq!(lines.unwrap().lines().count(), 2);
-        // A search of one, and a Codex patch, each from the other side.
-        let searched = json!({ "pattern": "x", "path": name(&main) });
-        let patch =
-            json!({ "input": "*** Begin Patch\n*** Update File: ../main/src/a.rs\n*** End Patch" });
-        for (i, input) in [searched, patch].into_iter().enumerate() {
-            let data = dir.path().join(format!("data{i}"));
-            capture(&data, &event(&wt, input));
-            let kept = kept(&file(&data.join("worktrees").join("codex"), "s1"));
-            assert_eq!(kept.tops, want, "{i}");
+        let data = dir.path().join("again");
+        for _ in 0..2 {
+            let record = json!({ "source": "codex", "session_id": "s/1", "payload": edit(&main, &a_rs(&wt)) });
+            capture(&data, &record);
         }
+        let lines = std::fs::read_to_string(at(&data)).unwrap();
+        assert_eq!(lines.lines().count(), 2);
     }
 
     #[test]

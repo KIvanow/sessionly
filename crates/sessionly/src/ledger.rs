@@ -156,13 +156,14 @@ CREATE TABLE IF NOT EXISTS checkpoints_since (
 /// The other worktrees of its repository each session's paths are in (see
 /// `worktrees`), built from what was kept beside its capture: by the
 /// worktree's top, as its paths name it, and the repository's common git
-/// directory. A session's go with it.
+/// directory: a path may have been a worktree of more than one. A
+/// session's go with it.
 const WORKTREE_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS session_worktrees (
     session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
     top        TEXT NOT NULL,
     repo       TEXT NOT NULL,
-    PRIMARY KEY (session_id, top)
+        PRIMARY KEY (session_id, top, repo)
 );
 ";
 
@@ -810,7 +811,8 @@ impl Ledger {
             }
         }
         {
-            let mut insert = tx.prepare("INSERT INTO session_worktrees VALUES (?1, ?2, ?3)")?;
+            let mut insert =
+                tx.prepare("INSERT OR IGNORE INTO session_worktrees VALUES (?1, ?2, ?3)")?;
             for (top, repo) in worktrees {
                 insert.execute(params![s.session_id, top, repo])?;
             }
