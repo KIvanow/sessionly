@@ -203,11 +203,15 @@ fn linked(top: &Path) -> bool {
 /// to differ at the start, the start as written. On a Mac a temporary
 /// directory is `/var/…`, and resolved `/private/var/…`.
 fn as_written(resolved: &Path, top: &Path) -> PathBuf {
-    let Ok(real) = top.canonicalize() else {
+    // From the nearest of it that is there: a worktree removed since is not.
+    let Some((written, real)) = top
+        .ancestors()
+        .find_map(|up| Some((up, up.canonicalize().ok()?)))
+    else {
         return resolved.to_path_buf();
     };
     // What the two share at the end is the same; before it, the start of each.
-    let (mut written, mut real) = (top.to_path_buf(), real);
+    let (mut written, mut real) = (written.to_path_buf(), real);
     while written.file_name().is_some() && written.file_name() == real.file_name() {
         written.pop();
         real.pop();
@@ -570,6 +574,17 @@ mod tests {
             .map(|(top, _)| top)
             .collect();
         assert_eq!(tops, [name(&main), name(&wt)]);
+        // Run in a worktree of Claude Code's removed since: the same.
+        let removed = main.join(".claude").join("worktrees").join("gone");
+        let payload = json!({ "cwd": name(&removed), "tool_name": "Edit",
+                              "tool_input": { "file_path": name(&wt.join("src").join("b.rs")) } });
+        let record = json!({ "source": "codex", "session_id": "r", "hook": "PostToolUse", "payload": payload });
+        capture(&data, &record);
+        let tops: BTreeSet<String> = kept(&file(&data.join("worktrees").join("codex"), "r"))
+            .into_iter()
+            .map(|(top, _)| top)
+            .collect();
+        assert_eq!(tops, [name(&main), name(&removed), name(&wt)].into());
         // A worktree's top that is itself a link, of the same name, says
         // nothing of where the checkout is named from (`elsewhere/main` is
         // no checkout): it is named as its repository has it.
