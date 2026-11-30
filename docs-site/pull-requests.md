@@ -844,14 +844,17 @@ stored, and at **Match again** where its lines can be matched again. None of the
     another), the branch names are what is off there, not the work: that pull request is
     charged as the other agents' sessions are, its share of the whole session by lines, or
     what was spent on its base where that is more, while the session's other pull requests
-    are still charged what their branches say. Where that comes to more than the session
-    cost, the branch names and the lines do not hold together: the work of such a pull
-    request was spent under another one's branch (a worktree on its own branch, say, while
-    the turns ran from the checkout of an earlier pull request's, so all they name is that
-    one's, or nearly all). Then the names do not say which pull request spent what, and the
-    whole session is shared between its pull requests by lines. A server charges the
-    sessions it holds again when this way of charging changes, as it starts. A report from an Action too old to say what
-    the pull request is based on is taken to be based on `main` or `master`. A Claude Code
+    are still charged what their branches say. One on whose own branch less than a tenth of
+    its share was spent (a turn or two run from its worktree, say, while all the others ran
+    from the checkout of another pull request's branch) is charged likewise, its share less
+    ten times what was spent there, where that is more than its branches say. Where all that comes to more than the session cost, the branch names
+    are what is off again: the work of such a pull request was spent under another one's
+    branch (a worktree on its own branch, while the turns ran from the checkout of an earlier
+    pull request's, so all they name is that one's). Such a pull request keeps what it is
+    charged so, and the others are brought down, by what their branches say, to what is
+    left. A server charges the sessions it holds again, as it starts, when this way of
+    charging changes. A report from an Action too old to say what the pull request is based
+    on is taken to be based on `main` or `master`. A Claude Code
     session uploaded before turns were kept by branch is charged whole, as the other
     agents' are, until its machine uploads it again.
   - **The cost of a line.** Divided by the agent lines the pull request has now (of the

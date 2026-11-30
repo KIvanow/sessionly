@@ -466,10 +466,20 @@ const DEFAULT_BASES = ["main", "master"];
 /**
  * The way `charge` works now, kept with what each session is charged
  * (`pull_sessions.charged_as`): one more each time the way changes, so that
- * what was charged before is charged again (see `UNWEIGHED`). 2: where the
- * names and the lines do not hold together, all is shared out by lines.
+ * what was charged before is charged again (see `UNWEIGHED`). 2: one whose
+ * branch the names hardly saw keeps its share by lines where all is more
+ * than was spent, and the others are brought down.
  */
 export const CHARGED_AS = 2;
+
+/**
+ * As many times what was spent on a pull request's own branch as says that
+ * the names saw its work, of its share of the session by lines (see
+ * `charge`): a tenth of its share, or more, and it is charged what its
+ * branches say; nothing, and it is charged its share; between, its share
+ * less ten times what was spent there, where that is the more.
+ */
+const HARDLY_NAMED = 10;
 
 /**
  * What a session is charged to each of the pull requests it contributed
@@ -507,16 +517,19 @@ export const CHARGED_AS = 2;
  * lines are there. It is charged as of a session that names no branches,
  * its share of all the session cost by lines, or what was spent on its base
  * where that is more: a cent spent on `main` does not make the names say
- * what it cost. The others are charged what their branches say. Where
- * that comes to more than was spent, the names and the lines do not hold
- * together: the work of such a one was spent on a branch the names give to
+ * what it cost. One on whose own branch less than a tenth of its share was
+ * spent (a turn or two run from its worktree while all the others ran from
+ * the checkout of another's branch) is charged likewise, its share less ten
+ * times what was spent there, where that is the more (`HARDLY_NAMED`). The
+ * others are charged what their branches
+ * say. Where all that comes to more than was spent, the names are what is
+ * off again: the work of such a one was spent on a branch the names give to
  * another (a worktree on its own branch, its turns run from the checkout of
- * an earlier pull request's: all they name is that one's branch, or nearly
- * all, a turn or two run from the worktree). Then the names do not say who
- * spent what, and all of it is shared out by lines, as of a session that
- * names none. (What the turns add up to beyond what was spent is brought
- * down first, alike: they are estimates.) Null for a session with no cost
- * figure, or none.
+ * an earlier pull request's: all they name is that one's). Such ones keep
+ * what they are charged so, and what is left is shared by what the
+ * branches say between the others, and what such a one has above that.
+ * Never more than was spent. Null for a session with no cost figure, or
+ * none.
  */
 export function charge(
   session: Spent | null,
@@ -560,6 +573,8 @@ export function charge(
   if (named.size === 0) return whole;
   const basedOn = (row: (typeof rows)[number], branch: string) => (row.base_ref != null ? row.base_ref === branch : DEFAULT_BASES.includes(branch));
   const charged = rows.map(() => 0);
+  // And what each has of what was spent on its own branch.
+  const own = rows.map(() => 0);
   for (const [branch, spent] of named) {
     const heads = every.filter((i) => rows[i]!.head_ref === branch);
     const based = every.filter((i) => rows[i]!.head_ref !== branch && basedOn(rows[i]!, branch));
@@ -567,18 +582,28 @@ export function charge(
     // Where one based on it had its lines first, it was spent on those, and stays with all of
     // them when their release from it comes, whichever of them that one has the lines of.
     const stacked = heads.length > 0 && (based.length === 0 || heads[0]! < based[0]!);
-    byLines(spent, stacked ? heads : [...based, ...heads], charged);
+    const here = rows.map(() => 0);
+    byLines(spent, stacked ? heads : [...based, ...heads], here);
+    here.forEach((one, i) => {
+      charged[i]! += one;
+      if (rows[i]!.head_ref === branch) own[i]! += one;
+    });
   }
   byLines(unnamed, every, charged);
-  // Never more than was spent, whatever the turns add up to.
-  const said = charged.reduce((sum, one) => sum + one, 0);
-  if (said > cost) charged.forEach((one, i) => (charged[i] = (one * cost) / said));
-  // One with lines of the session's and nothing spent on its own branch: the branches do not say what it cost.
-  for (const i of every) if (rows[i]!.head_ref == null || !named.has(rows[i]!.head_ref!)) charged[i] = Math.max(charged[i]!, whole[i]!);
-  // And with such a one beside them, more than was spent: its work went under another's name, and
-  // which of them spent what is not said. (A hair over, of rounding, is not more.)
+  // One with lines of the session's and nothing, or hardly anything, spent on its own branch: the
+  // branches do not say what it cost.
+  const kept = every.map((i) => Math.max(0, whole[i]! - HARDLY_NAMED * own[i]!));
+  every.forEach((i) => (charged[i] = Math.max(charged[i]!, kept[i]!)));
+  // Never more than was spent, whatever the turns add up to, or with such a one beside them: such a
+  // one keeps that (its work was spent under another's name), and what the branches say beyond it
+  // is brought down to what is left. (Its share by lines is of the cost, so never more than it, but
+  // for rounding.)
   const total = charged.reduce((sum, one) => sum + one, 0);
-  return total - cost > 1e-9 * Math.max(1, cost) ? whole : charged;
+  if (total <= cost) return charged;
+  const floor = kept.reduce((sum, one) => sum + one, 0);
+  if (floor >= cost) return kept.map((one) => (floor > 0 ? (one * cost) / floor : 0));
+  const left = (cost - floor) / (total - floor);
+  return charged.map((one, i) => kept[i]! + (one - kept[i]!) * left);
 }
 
 const FEEDBACK_KINDS = ["review", "inline", "conversation"];
@@ -1958,8 +1983,9 @@ export type SessionAt = { machine_id: string; source: string; session_id: string
  * Some of the sessions of pull requests that were kept before what their
  * opening lines still there count as was (`opened_kept`), or before what
  * they contributed and are charged was (`contributed_lines`), or charged
- * another way than now (`charged_as`), weighed and charged again: those after `after`, in order, one transaction a time, so
- * that the organisation's reports wait for no more than one. The last one
+ * another way than now (`charged_as`), weighed and charged again: those
+ * after `after`, in order, one transaction a time, so that the
+ * organisation's reports wait for no more than one. The last one
  * taken, for the next call to go on from, or null when none is left. One
  * that weighing leaves as it was is not met again.
  */

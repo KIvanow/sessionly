@@ -1060,6 +1060,15 @@ const MIGRATIONS: string[] = [
   // was worked out by. Null from before the way was said: those are charged
   // again as the server starts (run.ts), as is any charged a way that changed.
   `ALTER TABLE pull_sessions ADD COLUMN charged_as integer`,
+  // Of a session that names no branch the second way charges as the first
+  // did: it is not gone through again for that.
+  `UPDATE pull_sessions p SET charged_as = 2
+   WHERE NOT EXISTS (
+     SELECT 1 FROM sessions x,
+       jsonb_array_elements(CASE WHEN jsonb_typeof(x.payload #> '{session,cost,by_branch}') = 'array'
+                                 THEN x.payload #> '{session,cost,by_branch}' ELSE '[]'::jsonb END) AS e
+     WHERE x.org_id = p.org_id AND x.machine_id = p.machine_id AND x.source = p.source AND x.session_id = p.session_id
+       AND jsonb_typeof(e->'branch') = 'string')`,
 ];
 
 /**
