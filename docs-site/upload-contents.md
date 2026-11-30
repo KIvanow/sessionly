@@ -41,9 +41,9 @@ Before a record leaves the machine:
   worktrees a session's paths are in is read when the session is synced, while they are
   there, and kept on your machine (`session_worktrees` in the ledger), so a session is sent
   the same once they are removed. One removed before the session was ever synced keeps its
-  path as above. A file edited in two worktrees is sent once: its counts and rewrite figures
-  add up what was done in each, and its line hashes list a line as many times as the most
-  of them has it, so the same edit made in two is one edit.
+  path as above, but for one in the checkout's `.claude/worktrees`, which is known by its
+  place. A file edited in two worktrees is sent once, with what was done in each: its
+  counts, rewrite figures and line hashes add up both.
 - **The content level is applied** and written into the record's `content` field:
 
 | Level | What is sent |

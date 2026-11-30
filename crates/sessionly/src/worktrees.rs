@@ -27,26 +27,41 @@ use anyhow::Result;
 use crate::ledger::Ledger;
 use crate::session::Session;
 
-/// How long one sync looks at the sessions synced before worktrees were
-/// kept: the rest are looked at on the next.
-pub const LOOKING: Duration = Duration::from_secs(5);
+/// How long one sync looks at worktrees: the sessions it rebuilds, then
+/// those synced before worktrees were kept. What is not looked at in it is
+/// looked at on the next.
+pub const LOOKING: Duration = Duration::from_secs(3);
 
-/// The tops of the worktrees of the session's repository that its paths
-/// are in as the disk is now, and its own checkout's.
-pub fn of(session: &Session) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
+/// A session whose checkout has not been there for this long after it ended
+/// is taken to be in no worktree: it is not looked for on every sync for good.
+const GIVEN_UP_AFTER: chrono::Duration = chrono::Duration::days(30);
+
+/// What a session's paths were found in: the tops of the worktrees of its
+/// repository (its own checkout's among them) and that repository's
+/// common git directory. Empty for a session in no repository.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    pub repo: String,
+    pub tops: BTreeSet<String>,
+}
+
+/// The worktrees of the session's repository that its paths are in as the
+/// disk is now, and its own checkout. None when it has a checkout that is
+/// not there now (a drive away, a worktree removed): nothing can be said.
+pub fn of(session: &Session) -> Option<Found> {
     let Some(root) = session
         .repo
         .as_ref()
         .map(|r| crate::outcomes::lexical(Path::new(&r.root)))
         .filter(|root| root.is_absolute())
     else {
-        return found;
+        return Some(Found::default());
     };
-    let Some(common) = crate::git::named_common_dir(&root) else {
-        return found;
+    let common = crate::git::named_common_dir(&root)?;
+    let mut found = Found {
+        repo: common.to_string_lossy().into_owned(),
+        tops: BTreeSet::from([root.to_string_lossy().into_owned()]),
     };
-    found.insert(root.to_string_lossy().into_owned());
     // Each once: a file is read and edited many times over.
     let paths: BTreeSet<&str> = session
         .files
@@ -91,31 +106,37 @@ pub fn of(session: &Session) -> BTreeSet<String> {
             .as_ref()
             == Some(&common);
         if same {
-            found.insert(top.to_string_lossy().into_owned());
+            found.tops.insert(top.to_string_lossy().into_owned());
         }
     }
-    found
+    Some(found)
 }
 
 /// Look at the sessions not looked at yet, those synced before worktrees
 /// were kept, until `until`: what their worktrees were is read as the disk
 /// is now. One whose checkout is not there now (a drive away, a worktree
-/// removed) is left for a sync that finds it, as is one whose record can
-/// not be read: neither is taken to be in no worktree.
+/// removed) is left for a sync that finds it, until `GIVEN_UP_AFTER`, as is
+/// one whose record can not be read: neither is taken to be in no worktree.
 pub fn look_at_the_rest(ledger: &mut Ledger, until: Instant) -> Result<()> {
-    for (id, root) in ledger.worktrees_unread()? {
+    let now = chrono::Utc::now();
+    for (id, root, ended) in ledger.worktrees_unread()? {
         if Instant::now() >= until {
             break;
         }
-        if let Some(root) = root {
-            if crate::git::named_common_dir(Path::new(&root)).is_none() {
-                continue;
+        let there =
+            root.is_none_or(|root| crate::git::named_common_dir(Path::new(&root)).is_some());
+        if !there {
+            if ended.is_some_and(|ended| now - ended > GIVEN_UP_AFTER) {
+                ledger.keep_worktrees(&id, &Found::default())?;
             }
+            continue;
         }
         let Ok(Some(session)) = ledger.get(&id) else {
             continue;
         };
-        ledger.keep_worktrees(&id, &of(&session))?;
+        if let Some(found) = of(&session) {
+            ledger.keep_worktrees(&id, &found)?;
+        }
     }
     Ok(())
 }
@@ -198,12 +219,21 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let want: BTreeSet<String> = [&main, &scratch, &nested, &w, &w2].map(name).into();
+        let common = main.join(".git").canonicalize().unwrap();
+        let want = Some(Found {
+            repo: common.to_string_lossy().into_owned(),
+            tops: [&main, &scratch, &nested, &w, &w2].map(name).into(),
+        });
         assert_eq!(of(&from_main), want);
         // From one of Claude Code's: the checkout is one of the others.
         assert_eq!(of(&session(&w, &all)), want);
-        // A session in no repository that is there has none.
-        assert!(of(&session(&dir.path().join("none"), &all)).is_empty());
+        // A checkout that is not there says nothing; no repository, that there is none.
+        assert_eq!(of(&session(&dir.path().join("none"), &all)), None);
+        let nowhere = Session {
+            repo: None,
+            ..session(&main, &all)
+        };
+        assert_eq!(of(&nowhere), Some(Found::default()));
     }
 
     #[test]
@@ -213,9 +243,14 @@ mod tests {
         std::fs::create_dir(&main).unwrap();
         git(&main, &["init", "--quiet"]);
         git(&main, &["commit", "--quiet", "--allow-empty", "-m", "x"]);
-        let wt = dir.path().join("wt");
-        git(&main, &["worktree", "add", "--quiet", wt.to_str().unwrap()]);
-        std::fs::create_dir_all(wt.join("src")).unwrap();
+        let (wt, wt2) = (dir.path().join("wt"), dir.path().join("wt2"));
+        for one in [&wt, &wt2] {
+            git(
+                &main,
+                &["worktree", "add", "--quiet", one.to_str().unwrap()],
+            );
+            std::fs::create_dir_all(one.join("src")).unwrap();
+        }
         let mut ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
         let built_from = crate::ledger::Fingerprint {
             built_with: "test".into(),
@@ -226,26 +261,8 @@ mod tests {
         let away = dir.path().join("away");
         let unread = |ledger: &Ledger| -> Vec<String> {
             let ids = ledger.worktrees_unread().unwrap();
-            ids.into_iter().map(|(id, _)| id).collect()
+            ids.into_iter().map(|(id, _, _)| id).collect()
         };
-        let mut with_id = |id: &str, root: &Path| {
-            let mut s = session(root, std::slice::from_ref(&wt));
-            s.session_id = id.into();
-            ledger.upsert(&s, &built_from, &[]).unwrap();
-        };
-        with_id("s", &main);
-        // Its checkout away (a drive not there): left for when it is.
-        with_id("t", &away);
-        assert_eq!(unread(&ledger), ["s", "t"]);
-        look_at_the_rest(&mut ledger, Instant::now() + LOOKING).unwrap();
-        assert_eq!(unread(&ledger), ["t"]);
-        // Out of time: none looked at.
-        std::fs::create_dir(&away).unwrap();
-        git(&away, &["init", "--quiet"]);
-        look_at_the_rest(&mut ledger, Instant::now()).unwrap();
-        assert_eq!(unread(&ledger), ["t"]);
-        look_at_the_rest(&mut ledger, Instant::now() + LOOKING).unwrap();
-        assert!(unread(&ledger).is_empty());
         let names = |paths: &[&PathBuf]| -> Vec<String> {
             let mut names: Vec<String> = paths
                 .iter()
@@ -254,27 +271,73 @@ mod tests {
             names.sort();
             names
         };
-        let kept = names(&[&main, &wt]);
-        assert_eq!(ledger.worktrees_of("s").unwrap(), kept);
+        let one = |id: &str, root: &Path, at: &PathBuf| Session {
+            session_id: id.into(),
+            ..session(root, std::slice::from_ref(at))
+        };
+        for s in [
+            one("s", &main, &wt),
+            one("u", &main, &wt2),
+            // its checkout away (a drive not there): left for when it is
+            one("t", &away, &wt),
+            // the same, long over: given up
+            Session {
+                ended_at: Some(chrono::Utc::now() - chrono::Duration::days(60)),
+                ..one("old", &away, &wt)
+            },
+            // in no repository: nothing to look for
+            Session {
+                repo: None,
+                ..one("v", &main, &wt)
+            },
+        ] {
+            ledger.upsert(&s, &built_from, &[]).unwrap();
+        }
+        assert_eq!(unread(&ledger), ["old", "s", "t", "u", "v"]);
+        look_at_the_rest(&mut ledger, Instant::now() + LOOKING).unwrap();
+        assert_eq!(unread(&ledger), ["t"]);
+        assert_eq!(ledger.worktrees_of("s").unwrap(), names(&[&main, &wt]));
+        assert!(ledger.worktrees_of("old").unwrap().is_empty());
+        // Out of time: none looked at; then the drive is back.
+        std::fs::create_dir(&away).unwrap();
+        git(&away, &["init", "--quiet"]);
+        look_at_the_rest(&mut ledger, Instant::now()).unwrap();
+        assert_eq!(unread(&ledger), ["t"]);
+        look_at_the_rest(&mut ledger, Instant::now() + LOOKING).unwrap();
+        assert!(unread(&ledger).is_empty());
+        assert_eq!(ledger.worktrees_of("t").unwrap(), names(&[&away]));
+
+        // Rebuilt where its checkout is not there now: looked at again later.
+        let gone = one("x", &dir.path().join("gone"), &wt);
+        ledger
+            .upsert_with(&gone, &built_from, &[], of(&gone).as_ref())
+            .unwrap();
+        assert_eq!(unread(&ledger), ["x"]);
 
         // Removed, and the session synced again: what was found stays.
         git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
-        let again = session(&main, std::slice::from_ref(&wt));
-        let found = of(&again);
+        let again = one("s", &main, &wt);
         ledger
-            .upsert_with(&again, &built_from, &[], Some(&found))
+            .upsert_with(&again, &built_from, &[], of(&again).as_ref())
             .unwrap();
-        assert_eq!(ledger.worktrees_of("s").unwrap(), kept);
+        assert_eq!(ledger.worktrees_of("s").unwrap(), names(&[&main, &wt]));
 
-        // Folded into another session: what was kept is that one's.
+        // A fold into a session not looked at yet waits for it.
+        ledger.fold_worktrees("u", "x").unwrap();
+        assert_eq!(ledger.worktrees_of("u").unwrap(), names(&[&main, &wt2]));
+        // Into one of its repository: its worktrees are that one's.
+        assert!(ledger.remove("u", "s").unwrap());
+        assert!(ledger.worktrees_of("u").unwrap().is_empty());
+        assert_eq!(
+            ledger.worktrees_of("s").unwrap(),
+            names(&[&main, &wt, &wt2])
+        );
+        // Into one of another repository: they are none of its.
         assert!(ledger.remove("s", "t").unwrap());
         assert!(ledger.worktrees_of("s").unwrap().is_empty());
-        assert_eq!(
-            ledger.worktrees_of("t").unwrap(),
-            names(&[&main, &away, &wt])
-        );
-        // And gone with it.
+        assert_eq!(ledger.worktrees_of("t").unwrap(), names(&[&away]));
+        // A rebuild that leaves a session out keeps what it can not read again.
         ledger.retain(&[]).unwrap();
-        assert!(ledger.worktrees_of("t").unwrap().is_empty());
+        assert_eq!(ledger.worktrees_of("t").unwrap(), names(&[&away]));
     }
 }

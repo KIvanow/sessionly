@@ -203,18 +203,12 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
 }
 
 /// What two copies of one file of the repository, in two worktrees, were
-/// measured as: the lines of both, one rewritten in one and kept in the
-/// other being as much of the repository's file as is left. A copy that is
-/// gone (its worktree removed) says nothing of one that is there.
+/// measured as: the lines of both, as the checkpoints (`rewrite::measure`)
+/// add them up. A copy gone with its worktree counts as it always has.
 fn add_measured(one: &mut RewriteFile, other: RewriteFile) {
-    match (one.exists, other.exists) {
-        (true, false) => {}
-        (false, true) => *one = other,
-        _ => {
-            one.lines_added += other.lines_added;
-            one.lines_surviving += other.lines_surviving;
-        }
-    }
+    one.lines_added += other.lines_added;
+    one.lines_surviving += other.lines_surviving;
+    one.exists |= other.exists;
 }
 
 /// The latest rewrite measurement of a session, with paths as in the
@@ -257,10 +251,8 @@ fn rewrite_measurement(
 
 /// The lines the session's agent added, as hashes, with paths as in the
 /// uploaded record: those of one model in one file together, whichever
-/// worktree they were written in, each line as many times as the most of
-/// them has it. The same edit made in two is one edit of the repository's
-/// file, as outcomes counts it: a server credits the agent with a line as
-/// many times as it is listed. The files' and the rewrite measurement's
+/// worktree they were written in: a line added in each is listed in each,
+/// as `AddedLines` says, and as the files' and the rewrite measurement's
 /// counts add up what was done in each.
 fn added_lines(ledger: &Ledger, session: &Session, paths: &Paths) -> Result<Vec<AddedLines>> {
     let lines = ledger
@@ -275,7 +267,7 @@ fn added_lines(ledger: &Ledger, session: &Session, paths: &Paths) -> Result<Vec<
     let lines = merged(
         lines,
         |(path, model, _)| (path.clone(), model.clone()),
-        |one, (_, _, hashes)| one.2 = crate::outcomes::most_of(&one.2, &hashes),
+        |one, (_, _, hashes)| one.2.extend(hashes),
     );
     Ok(lines
         .into_iter()
@@ -1600,7 +1592,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             instruction_files: vec!["/r/main/CLAUDE.md".into(), "/r/scratch/wt/CLAUDE.md".into()],
             ..Default::default()
         };
-        // The same edit in the checkout and in a worktree (1), and one of each's own.
+        // The same line in the checkout and in a worktree (1), listed for each, and one of each's own.
         let hashes = [vec![1], vec![1, 2], vec![3], vec![4]];
         let lines: Vec<FileLines> = roots
             .iter()
@@ -1617,9 +1609,12 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             transcript_bytes: 0,
         };
         ledger.upsert(&session, &built_from, &lines).unwrap();
-        let kept: std::collections::BTreeSet<String> = [wt, nested]
-            .map(|p| p.to_string_lossy().into_owned())
-            .into();
+        let kept = crate::worktrees::Found {
+            repo: "/r/main/.git".into(),
+            tops: [main, wt, nested]
+                .map(|p| p.to_string_lossy().into_owned())
+                .into(),
+        };
         ledger.keep_worktrees("s", &kept).unwrap();
 
         let upload = build(&ledger, &session, Content::Metadata, true, false).unwrap();
@@ -1628,12 +1623,12 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             .iter()
             .map(|l| (l.path.clone(), l.hashes.len()))
             .collect();
-        // the checkout's and the worktrees', one file of the repository, the edit made in two once
+        // the checkout's and the worktrees', one file of the repository, with what each had
         let home = crate::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
         let unkept_path = relative_path(&at(unkept), Some("/r/main"), home.as_deref());
         assert_eq!(
             sent,
-            [("src/a.rs".to_string(), 3), (unkept_path.clone(), 1)]
+            [("src/a.rs".to_string(), 4), (unkept_path.clone(), 1)]
         );
         let files: Vec<_> = upload
             .session
@@ -1667,7 +1662,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
     }
 
     #[test]
-    fn a_copy_of_a_file_that_is_gone_says_nothing_of_one_that_is_there() {
+    fn two_copies_of_a_file_are_measured_as_both() {
         let file = |added, surviving, exists| RewriteFile {
             path: "src/a.rs".into(),
             lines_added: added,
@@ -1679,12 +1674,9 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             add_measured(&mut one, other);
             (one.lines_added, one.lines_surviving, one.exists)
         };
-        // kept in one worktree, rewritten in the other: what is left of both
         assert_eq!(add(file(10, 10, true), file(10, 0, true)), (20, 10, true));
-        // gone with its worktree, either way round
-        assert_eq!(add(file(10, 10, true), file(30, 0, false)), (10, 10, true));
-        assert_eq!(add(file(30, 0, false), file(10, 10, true)), (10, 10, true));
-        // gone in both
+        // gone with its worktree, as the checkpoints count it
+        assert_eq!(add(file(10, 10, true), file(30, 0, false)), (40, 10, true));
         assert_eq!(add(file(10, 0, false), file(5, 0, false)), (15, 0, false));
     }
 

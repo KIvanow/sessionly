@@ -132,7 +132,8 @@ cloud agents ──────repo hooks─────┘                 │
                                                     └── upload, if connected ──▶ Sessionly server ──▶ team dashboard
 ```
 
-The ledger is derived data: delete it and `sessionly sync --force` rebuilds it.
+The ledger is derived data: delete it and `sessionly sync --force` rebuilds it, all but which
+worktrees sessions' files were in, read while they are there (see [Files](docs-site/files.md)).
 
 ## Cloud agents
 

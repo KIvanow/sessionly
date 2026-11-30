@@ -77,9 +77,10 @@ pub fn sync_all(
         .map(|source| SourceDirs::in_data_dir(&data_dir, source))
         .collect();
     let report = run(&sources, ledger, &config.machine_id, force)?;
-    // Sessions synced before their worktrees were kept, looked at once.
+    // Sessions synced before their worktrees were kept, looked at once. What
+    // could not be kept now (the ledger busy, the disk full) is on the next.
     let until = std::time::Instant::now() + crate::worktrees::LOOKING;
-    crate::worktrees::look_at_the_rest(ledger, until)?;
+    let _ = crate::worktrees::look_at_the_rest(ledger, until);
     let now = chrono::Utc::now();
     let rewrite = crate::rewrite::measure(ledger, now)?;
     if config.outcomes {
@@ -342,6 +343,9 @@ struct Pass<'a> {
     built_with: &'a str,
     machine_id: &'a str,
     force: bool,
+    /// Until when the worktrees of the sessions it rebuilds are looked at:
+    /// one rebuilt after is looked at on a later sync.
+    looking: std::time::Instant,
 }
 
 impl Pass<'_> {
@@ -397,12 +401,14 @@ impl Pass<'_> {
                         .map(|p| p.to_string_lossy().into_owned()),
                 };
                 // Its worktrees read while they are there, kept beside what was found before.
-                let worktrees = crate::worktrees::of(&built.session);
+                let worktrees = (std::time::Instant::now() < self.looking)
+                    .then(|| crate::worktrees::of(&built.session))
+                    .flatten();
                 ledger.upsert_with(
                     &built.session,
                     &fingerprint,
                     &built.added_lines,
-                    Some(&worktrees),
+                    worktrees.as_ref(),
                 )?;
                 Outcome::Synced(built.session.session_id, stem.to_string())
             }
@@ -423,6 +429,7 @@ pub fn run(
     let mut report = Report::default();
     let built_with = built_with(machine_id);
     let mut present = Present::default();
+    let looking = std::time::Instant::now() + crate::worktrees::LOOKING;
 
     for dirs in sources {
         let raw = jsonl_files(&dirs.raw);
@@ -443,6 +450,7 @@ pub fn run(
             built_with: &built_with,
             machine_id,
             force,
+            looking,
         };
         for stem in stems {
             let extra = subagents.captures.get(stem).map_or(&[][..], Vec::as_slice);
@@ -456,6 +464,8 @@ pub fn run(
         for (subagent, parent) in &subagents.folded {
             let parent_is_in = present.stems.contains(parent);
             if parent_is_in {
+                // Kept while it stood alone, perhaps before a rebuild that left it out.
+                ledger.fold_worktrees(subagent, parent)?;
                 if ledger.fingerprint(subagent)?.is_some() {
                     report.removed += u64::from(ledger.remove(subagent, parent)?);
                 }
