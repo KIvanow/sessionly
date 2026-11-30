@@ -37,12 +37,12 @@ Before a record leaves the machine:
   absolute path under your home directory is sent.
 - **A file in another worktree of the repository is the repository's file:** one an agent
   edited in a worktree of its own (in a scratch directory, `.claude/worktrees/<name>`,
-  anywhere) is sent by its path in the repository, as a pull request names it. Which
-  worktrees a session's paths are in is read when the session is synced, while they are
-  there, and kept on your machine (`session_worktrees` in the ledger), so a session is sent
-  the same once they are removed. One removed before the session was ever synced keeps its
-  path as above, but for one in the checkout's `.claude/worktrees`, which is known by its
-  place. A file edited in two worktrees is sent once, with what was done in each: its
+    anywhere) is sent by its path in the repository, as a pull request names it. Which
+  repository a worktree is of is read whenever a session with paths in it is synced, while
+  it is there, and noted on your machine (`outcome_repos` in the ledger), so a session is
+  sent the same once it is removed. One removed before any session in it was synced keeps
+  its paths as above, but for one in the checkout's `.claude/worktrees`, which is known by
+  its place. A file edited in two worktrees is sent once, with what was done in each: its
   counts, rewrite figures and line hashes add up both.
 - **The content level is applied** and written into the record's `content` field:
 

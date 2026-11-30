@@ -848,12 +848,14 @@ fn run(command: Command) -> Result<()> {
             let record = ledger
                 .get(&session)?
                 .with_context(|| format!("no session matching \"{session}\" in the ledger"))?;
+            let tops = upload::Tops::load(&ledger)?;
             let payload = upload::build(
                 &ledger,
                 &record,
                 content.unwrap_or(config.upload_content),
                 config.upload_line_hashes,
                 config.outcomes,
+                &tops,
             )?;
             println!("{}", serde_json::to_string_pretty(&payload)?);
         }

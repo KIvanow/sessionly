@@ -2,9 +2,9 @@
 //!
 //! Each row keeps the full session record as JSON plus the columns needed to
 //! list, filter and aggregate without parsing it. The ledger is derived data,
-//! but for which worktrees sessions' paths were in (`session_worktrees`),
-//! read while they are there and lost with the ledger once they are not:
-//! it can be deleted and rebuilt with `sessionly sync --force` from the raw
+//! but for which repository each worktree sessions worked in is of
+//! (`outcome_repos`), noted while it is there and lost with the ledger once
+//! it is not: it can be deleted and rebuilt with `sessionly sync --force` from the raw
 //! capture and the saved transcript facts.
 
 use std::path::Path;
@@ -17,7 +17,6 @@ use serde::Serialize;
 
 use crate::rewrite::{FileLines, CHECKPOINTS, REWRITTEN_BELOW};
 use crate::session::{OutcomeCheckpoint, RewriteCheckpoint, Session};
-use crate::worktrees::Found;
 
 /// Bump to change the table layout; older ledgers are rebuilt on open.
 const DB_VERSION: i64 = 6;
@@ -155,21 +154,10 @@ CREATE TABLE IF NOT EXISTS checkpoints_since (
 );
 ";
 
-/// The other worktrees of its repository each session's paths were in, as
-/// read when it was synced (see `worktrees`), and which sessions were looked
-/// at. Kept through a rebuild of the sessions: once a worktree is removed,
-/// what it was can not be read again, so nothing removes them but a fold:
-/// a subagent's are the session's it is part of, where it is in the same
-/// repository. `worktrees_read` goes with a session removed.
+/// The sessions whose paths were looked at for the worktrees they are in
+/// (see `worktrees`) since they were last rebuilt: the rest are looked at
+/// on a later sync. What was found is noted in `outcome_repos`.
 const WORKTREE_TABLES: &str = "
-CREATE TABLE IF NOT EXISTS session_worktrees (
-    session_id TEXT NOT NULL,
-    -- the worktree's top, as the session's paths name it
-    top        TEXT NOT NULL,
-    -- its repository's common git directory
-    repo       TEXT NOT NULL,
-    PRIMARY KEY (session_id, top)
-);
 CREATE TABLE IF NOT EXISTS worktrees_read (
     session_id TEXT PRIMARY KEY
 );
@@ -182,8 +170,9 @@ CREATE TABLE IF NOT EXISTS worktrees_read (
 /// uploaded); `outcome_checkpoints` the counts at fixed ages, written once;
 /// `outcome_scans` how far each session's history has been read, counted
 /// from the end it had then; `outcome_repos` the repository each worktree a
-/// session ran in is of, noted while it is there, so that the history can be
-/// read from another worktree of it once it is removed (or when git could
+/// session ran or wrote in is of, noted while it is there, so that the history can be
+/// read from another worktree of it once it is removed, and a session's
+/// files in it are uploaded by their paths in the repository (see `worktrees`) (or when git could
 /// not say, so that it is not asked again on every sync).
 const OUTCOME_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS outcome_events (
@@ -274,43 +263,29 @@ pub struct NotedRepo {
     pub failed: Option<(DateTime<Utc>, bool)>,
 }
 
-/// A session whose worktrees were never looked at: its id, the root of its
-/// repository, if it has one, and when it ended.
-pub type Unread = (String, Option<String>, Option<DateTime<Utc>>);
+/// A session whose paths were not looked at since it was last rebuilt: its
+/// id, the root of its repository and its working directory, where known.
+pub type Unread = (String, Option<String>, Option<String>);
 
-/// `Ledger::keep_worktrees`, in a transaction already open.
-fn keep_worktrees_in(tx: &rusqlite::Transaction, session_id: &str, found: &Found) -> Result<()> {
-    let mut keep = tx.prepare("INSERT OR IGNORE INTO session_worktrees VALUES (?1, ?2, ?3)")?;
-    for top in &found.tops {
-        keep.execute(params![session_id, top, found.repo])?;
+/// `Ledger::note_worktrees`, in a transaction already open.
+fn note_worktrees_in(
+    tx: &rusqlite::Transaction,
+    session_id: &str,
+    tops: &[(String, String)],
+) -> Result<()> {
+    let mut note = tx.prepare(
+        "INSERT INTO outcome_repos (root, common_dir, failed_at, timed_out)
+         VALUES (?1, ?2, NULL, 0)
+         ON CONFLICT (root) DO UPDATE SET
+           common_dir = excluded.common_dir, failed_at = NULL, timed_out = 0
+         WHERE common_dir IS NOT excluded.common_dir OR failed_at IS NOT NULL",
+    )?;
+    for (top, repo) in tops {
+        note.execute(params![top, repo])?;
     }
     tx.execute(
         "INSERT OR IGNORE INTO worktrees_read VALUES (?1)",
         [session_id],
-    )?;
-    Ok(())
-}
-
-/// `Ledger::fold_worktrees`, in a transaction already open. Those of
-/// another repository go: they are no paths of that session's. Until that
-/// session has any kept (not looked at yet), the subagent's stay.
-fn fold_worktrees_in(tx: &rusqlite::Transaction, subagent: &str, part_of: &str) -> Result<()> {
-    let looked = tx
-        .prepare("SELECT 1 FROM session_worktrees WHERE session_id = ?1")?
-        .exists([part_of])?;
-    if !looked {
-        return Ok(());
-    }
-    tx.execute(
-        "INSERT OR IGNORE INTO session_worktrees
-         SELECT ?2, top, repo FROM session_worktrees
-         WHERE session_id = ?1
-           AND repo IN (SELECT repo FROM session_worktrees WHERE session_id = ?2)",
-        [subagent, part_of],
-    )?;
-    tx.execute(
-        "DELETE FROM session_worktrees WHERE session_id = ?1",
-        [subagent],
     )?;
     Ok(())
 }
@@ -762,19 +737,25 @@ impl Ledger {
         self.upsert_with(s, built_from, added_lines, None)
     }
 
-    /// `upsert`, with the worktrees its paths are in as read now, kept
-    /// beside those kept before (`keep_worktrees`), in the same transaction.
-    /// None where they could not be read now: the session is looked at again.
+    /// `upsert`, with the worktrees its paths are in as read now, noted
+    /// (`note_worktrees`) in the same transaction. None where they could not
+    /// be read now: the session is looked at on a later sync.
     pub fn upsert_with(
         &mut self,
         s: &Session,
         built_from: &Fingerprint,
         added_lines: &[FileLines],
-        worktrees: Option<&Found>,
+        worktrees: Option<&[(String, String)]>,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        if let Some(tops) = worktrees {
-            keep_worktrees_in(&tx, &s.session_id, tops)?;
+        match worktrees {
+            Some(tops) => note_worktrees_in(&tx, &s.session_id, tops)?,
+            None => {
+                tx.execute(
+                    "DELETE FROM worktrees_read WHERE session_id = ?1",
+                    [&s.session_id],
+                )?;
+            }
         }
         tx.execute(
             "DELETE FROM sessions WHERE session_id = ?1",
@@ -1034,10 +1015,19 @@ impl Ledger {
             tx.execute(&format!("DELETE FROM {table} WHERE {gone}"), [])?;
         }
         tx.execute(&format!("DELETE FROM uploads WHERE {gone}"), [])?;
-        // Its worktrees stay: one whose rebuild failed this time is back on
-        // the next, and what they were can not be read again.
         tx.execute(&format!("DELETE FROM worktrees_read WHERE {gone}"), [])?;
         let removed = tx.execute(&format!("DELETE FROM sessions WHERE {gone}"), [])?;
+        // A worktree no session held now ran or wrote in is noted no more.
+        tx.execute(
+            "DELETE FROM outcome_repos WHERE NOT EXISTS (
+               SELECT 1 FROM sessions s
+               WHERE root IN (s.repo_root, s.cwd)
+                  OR substr(s.cwd, 1, length(root) + 1) IN (root || '/', root || char(92)))
+             AND NOT EXISTS (
+               SELECT 1 FROM session_files f
+               WHERE substr(f.path, 1, length(root) + 1) IN (root || '/', root || char(92)))",
+            [],
+        )?;
         tx.execute_batch("DROP TABLE keep")?;
         tx.commit()?;
         Ok(removed as u64)
@@ -1068,7 +1058,6 @@ impl Ledger {
             )?;
         }
         tx.execute("DELETE FROM uploads WHERE session_id = ?1", [session_id])?;
-        fold_worktrees_in(&tx, session_id, part_of)?;
         tx.execute(
             "DELETE FROM worktrees_read WHERE session_id = ?1",
             [session_id],
@@ -1591,50 +1580,39 @@ impl Ledger {
         Ok(rows)
     }
 
-    /// Keep these worktrees as ones the session's paths are in, beside
-    /// those kept before, and the session as looked at.
-    pub fn keep_worktrees(&mut self, session_id: &str, found: &Found) -> Result<()> {
+    /// Note the worktrees these are the tops of as of these repositories
+    /// (by their common git directories), and the session as looked at.
+    pub fn note_worktrees(&mut self, session_id: &str, tops: &[(String, String)]) -> Result<()> {
         let tx = self.conn.transaction()?;
-        keep_worktrees_in(&tx, session_id, found)?;
+        note_worktrees_in(&tx, session_id, tops)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// The other worktrees of its repository the session's paths are in, as kept.
-    pub fn worktrees_of(&self, session_id: &str) -> Result<Vec<String>> {
+    /// The sessions whose paths were not looked at since they were last rebuilt.
+    pub fn worktrees_unread(&self) -> Result<Vec<Unread>> {
         Ok(self
             .conn
-            .prepare("SELECT top FROM session_worktrees WHERE session_id = ?1 ORDER BY top")?
-            .query_map([session_id], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The sessions whose worktrees were never looked at.
-    pub fn worktrees_unread(&self) -> Result<Vec<Unread>> {
-        let rows = self
-            .conn
             .prepare(
-                "SELECT session_id, repo_root, ended_at FROM sessions
+                "SELECT session_id, repo_root, cwd FROM sessions
                  WHERE session_id NOT IN (SELECT session_id FROM worktrees_read)
                  ORDER BY session_id",
             )?
-            .query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, root, ended)| (id, root, time(ended)))
-            .collect())
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Give a subagent's kept worktrees to the session it is part of now,
-    /// those of that session's repository: once that session has any kept.
-    pub fn fold_worktrees(&mut self, subagent: &str, part_of: &str) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        fold_worktrees_in(&tx, subagent, part_of)?;
-        tx.commit()?;
-        Ok(())
+    /// The session with this id, and no other.
+    pub fn get_exact(&self, session_id: &str) -> Result<Option<Session>> {
+        let record: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT record FROM sessions WHERE session_id = ?1",
+                [session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(record.map(|r| serde_json::from_str(&r)).transpose()?)
     }
 
     /// The repository each worktree sessions ran in is of, as noted while

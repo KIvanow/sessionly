@@ -79,8 +79,7 @@ pub fn sync_all(
     let report = run(&sources, ledger, &config.machine_id, force)?;
     // Sessions synced before their worktrees were kept, looked at once. What
     // could not be kept now (the ledger busy, the disk full) is on the next.
-    let until = std::time::Instant::now() + crate::worktrees::LOOKING;
-    let _ = crate::worktrees::look_at_the_rest(ledger, until);
+    let _ = crate::worktrees::look_at_the_rest(ledger, &crate::worktrees::Looking::new());
     let now = chrono::Utc::now();
     let rewrite = crate::rewrite::measure(ledger, now)?;
     if config.outcomes {
@@ -315,6 +314,8 @@ enum Outcome {
 struct Present {
     ids: Vec<String>,
     stems: HashSet<String>,
+    /// Those whose rebuild failed this time: what the ledger has of them stays.
+    failed: Vec<String>,
 }
 
 /// Count `outcome` in `report`, and note the sessions that are in the ledger.
@@ -331,7 +332,12 @@ fn record(outcome: Outcome, report: &mut Report, present: &mut Present) {
             present.stems.insert(stem);
         }
         Outcome::Empty => report.empty += 1,
-        Outcome::Failed(source, reason) => report.failed.push((source, reason)),
+        Outcome::Failed(source, reason) => {
+            if let Some(stem) = source.file_stem() {
+                present.failed.push(stem.to_string_lossy().into_owned());
+            }
+            report.failed.push((source, reason));
+        }
     }
 }
 
@@ -343,9 +349,10 @@ struct Pass<'a> {
     built_with: &'a str,
     machine_id: &'a str,
     force: bool,
-    /// Until when the worktrees of the sessions it rebuilds are looked at:
-    /// one rebuilt after is looked at on a later sync.
-    looking: std::time::Instant,
+    /// The time the sessions it rebuilds have for looking at the worktrees
+    /// their paths are in: one rebuilt after it is spent is looked at on a
+    /// later sync.
+    looking: &'a crate::worktrees::Looking,
 }
 
 impl Pass<'_> {
@@ -401,14 +408,19 @@ impl Pass<'_> {
                         .map(|p| p.to_string_lossy().into_owned()),
                 };
                 // Its worktrees read while they are there, kept beside what was found before.
-                let worktrees = (std::time::Instant::now() < self.looking)
-                    .then(|| crate::worktrees::of(&built.session))
+                let worktrees = self
+                    .looking
+                    .left()
+                    .then(|| {
+                        self.looking
+                            .spend(|| crate::worktrees::tops(&built.session))
+                    })
                     .flatten();
                 ledger.upsert_with(
                     &built.session,
                     &fingerprint,
                     &built.added_lines,
-                    worktrees.as_ref(),
+                    worktrees.as_deref(),
                 )?;
                 Outcome::Synced(built.session.session_id, stem.to_string())
             }
@@ -429,7 +441,7 @@ pub fn run(
     let mut report = Report::default();
     let built_with = built_with(machine_id);
     let mut present = Present::default();
-    let looking = std::time::Instant::now() + crate::worktrees::LOOKING;
+    let looking = crate::worktrees::Looking::new();
 
     for dirs in sources {
         let raw = jsonl_files(&dirs.raw);
@@ -450,7 +462,7 @@ pub fn run(
             built_with: &built_with,
             machine_id,
             force,
-            looking,
+            looking: &looking,
         };
         for stem in stems {
             let extra = subagents.captures.get(stem).map_or(&[][..], Vec::as_slice);
@@ -464,8 +476,6 @@ pub fn run(
         for (subagent, parent) in &subagents.folded {
             let parent_is_in = present.stems.contains(parent);
             if parent_is_in {
-                // Kept while it stood alone, perhaps before a rebuild that left it out.
-                ledger.fold_worktrees(subagent, parent)?;
                 if ledger.fingerprint(subagent)?.is_some() {
                     report.removed += u64::from(ledger.remove(subagent, parent)?);
                 }
@@ -474,10 +484,12 @@ pub fn run(
             }
         }
     }
-    // A full rebuild makes the ledger match the captures and imports exactly.
-    // A normal sync never removes anything.
+    // A full rebuild makes the ledger match the captures and imports, but
+    // for a session whose rebuild failed this time, which keeps what it had
+    // until one does not. A normal sync never removes anything.
     if force {
-        report.removed += ledger.retain(&present.ids)?;
+        let kept = [present.ids, present.failed].concat();
+        report.removed += ledger.retain(&kept)?;
     }
     Ok(report)
 }
@@ -690,6 +702,16 @@ mod tests {
         assert!(env.ledger.get("s2").unwrap().is_some());
         assert_eq!(env.sync(true).removed, 1);
         assert!(env.ledger.get("s2").unwrap().is_none());
+        assert!(env.ledger.get("s1").unwrap().is_some());
+
+        // One whose rebuild fails this time keeps what it had.
+        let other = json!({
+            "hook": "UserPromptSubmit", "received_at": "2026-11-13T10:00:00Z",
+            "payload": { "session_id": "elsewhere", "prompt_id": "p", "prompt": "hi" }
+        });
+        fs::write(env.raw.join("s1.jsonl"), format!("{other}\n")).unwrap();
+        let forced = env.sync(true);
+        assert_eq!((forced.failed.len(), forced.removed), (1, 0));
         assert!(env.ledger.get("s1").unwrap().is_some());
     }
 

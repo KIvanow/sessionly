@@ -133,7 +133,8 @@ cloud agents ──────repo hooks─────┘                 │
 ```
 
 The ledger is derived data: delete it and `sessionly sync --force` rebuilds it, all but which
-worktrees sessions' files were in, read while they are there (see [Files](docs-site/files.md)).
+repository each worktree sessions worked in is of, noted while it is there (see
+[Files](docs-site/files.md)).
 
 ## Cloud agents
 
