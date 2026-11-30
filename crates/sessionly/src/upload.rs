@@ -2,10 +2,13 @@
 //! server receives.
 //!
 //! Two things happen to every record before upload, whatever the settings:
-//! paths are made relative (to the repository, else to the home directory),
-//! and the record is marked with the content level it was reduced to. With
+//! paths are made relative (to the repository, or to the worktree of it they
+//! are in, else to the home directory), and the record is marked with the content level it was reduced to. With
 //! the default level, `metadata`, every piece of text taken from prompts,
 //! commands and output is removed as well.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -13,7 +16,8 @@ use chrono::{DateTime, Utc};
 use crate::ledger::Ledger;
 use crate::rewrite::REWRITTEN_BELOW;
 use crate::session::{
-    AddedLines, Content, RewriteFile, RewriteMeasurement, Session, Upload, SCHEMA_VERSION,
+    AddedLines, Content, FileTouched, RewriteFile, RewriteMeasurement, Session, Upload,
+    SCHEMA_VERSION,
 };
 
 /// `path` without the machine-specific part: relative to the repository if it
@@ -48,6 +52,82 @@ pub fn relative_path(path: &str, repo_root: Option<&str>, home: Option<&str>) ->
     path.to_string()
 }
 
+/// A session's paths as uploaded: as `relative_path` has them, but a file in
+/// another worktree of the session's repository relative to that worktree's
+/// top, where it is the repository's file all the same: an agent given a
+/// worktree of its own edits there, and a pull request names the file by its
+/// path in the repository. A worktree removed since is not known for one,
+/// and its files keep their paths.
+struct Paths<'a> {
+    root: Option<&'a str>,
+    home: Option<&'a str>,
+    /// The repository's common git directory, where the root says.
+    common: Option<PathBuf>,
+    /// The worktree of the repository each directory looked at is in: none
+    /// for one in no worktree of it.
+    tops: HashMap<PathBuf, Option<PathBuf>>,
+}
+
+impl<'a> Paths<'a> {
+    fn new(session: &'a Session, home: Option<&'a str>) -> Self {
+        let root = session.repo.as_ref().map(|r| r.root.as_str());
+        Paths {
+            root,
+            home,
+            common: root.and_then(|r| crate::git::named_common_dir(Path::new(r))),
+            tops: HashMap::new(),
+        }
+    }
+
+    fn of(&mut self, path: &str) -> String {
+        self.in_worktree(path)
+            .unwrap_or_else(|| relative_path(path, self.root, self.home))
+    }
+
+    fn in_worktree(&mut self, path: &str) -> Option<String> {
+        let common = self.common.as_ref()?;
+        let dir = Path::new(path).parent().filter(|d| d.is_absolute())?;
+        let top = self
+            .tops
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| {
+                crate::git::repo_root(dir)
+                    .filter(|top| crate::git::named_common_dir(top).as_ref() == Some(common))
+            })
+            .as_ref()?;
+        // The session's own checkout is as `relative_path` has it.
+        if self.root.is_some_and(|root| Path::new(root) == top) {
+            return None;
+        }
+        let rest = Path::new(path).strip_prefix(top).ok()?;
+        Some(rest.to_string_lossy().into_owned())
+    }
+}
+
+/// The files a record touched, those under one path made one: a file
+/// edited in two worktrees is one file of the repository.
+fn files_merged(files: Vec<FileTouched>) -> Vec<FileTouched> {
+    let mut merged: Vec<FileTouched> = Vec::with_capacity(files.len());
+    let mut at = HashMap::new();
+    for file in files {
+        match at.get(&file.path) {
+            Some(&i) => {
+                let one: &mut FileTouched = &mut merged[i];
+                one.reads += file.reads;
+                one.writes += file.writes;
+                one.created |= file.created;
+                one.lines_added += file.lines_added;
+                one.lines_removed += file.lines_removed;
+            }
+            None => {
+                at.insert(file.path.clone(), merged.len());
+                merged.push(file);
+            }
+        }
+    }
+    merged
+}
+
 /// The record as it may be uploaded at the given content level.
 pub fn redact(session: &Session, content: Content, home: Option<&str>) -> Session {
     if content == Content::Local {
@@ -56,16 +136,16 @@ pub fn redact(session: &Session, content: Content, home: Option<&str>) -> Sessio
     let mut s = session.clone();
     s.content = content;
 
-    let root = session.repo.as_ref().map(|r| r.root.clone());
-    let rel = |path: &str| relative_path(path, root.as_deref(), home);
+    let mut paths = Paths::new(session, home);
     for file in &mut s.files {
-        file.path = rel(&file.path);
+        file.path = paths.of(&file.path);
     }
+    s.files = files_merged(std::mem::take(&mut s.files));
     for call in &mut s.tool_calls {
-        call.file_path = call.file_path.as_deref().map(rel);
+        call.file_path = call.file_path.as_deref().map(|p| paths.of(p));
     }
     for path in &mut s.instruction_files {
-        *path = rel(path);
+        *path = paths.of(path);
     }
     // The repository root and working directory are only shortened to `~/…`:
     // relative to the repository they would both be ".".
@@ -104,7 +184,30 @@ fn rewrite_measurement(
     if rows.is_empty() {
         return Ok(None);
     }
-    let root = session.repo.as_ref().map(|r| r.root.as_str());
+    let mut paths = Paths::new(session, home);
+    // A file measured in two worktrees is one file of the repository.
+    let mut files: Vec<RewriteFile> = Vec::with_capacity(rows.len());
+    let mut at = HashMap::new();
+    for r in &rows {
+        let path = paths.of(&r.path);
+        match at.get(&path) {
+            Some(&i) => {
+                let one: &mut RewriteFile = &mut files[i];
+                one.lines_added += r.added;
+                one.lines_surviving += r.surviving;
+                one.exists |= r.file_exists;
+            }
+            None => {
+                at.insert(path.clone(), files.len());
+                files.push(RewriteFile {
+                    path,
+                    lines_added: r.added,
+                    lines_surviving: r.surviving,
+                    exists: r.file_exists,
+                });
+            }
+        }
+    }
     let rewritten =
         |added: u64, surviving: u64| (surviving as f64) < REWRITTEN_BELOW * added as f64;
     Ok(Some(RewriteMeasurement {
@@ -113,38 +216,42 @@ fn rewrite_measurement(
             .map(|t| t.with_timezone(&Utc)),
         branch: rows.iter().find_map(|r| r.branch.clone()),
         head: rows.iter().find_map(|r| r.head.clone()),
-        files_measured: rows.len() as u64,
-        files_rewritten: rows
+        files_measured: files.len() as u64,
+        files_rewritten: files
             .iter()
-            .filter(|r| rewritten(r.added, r.surviving))
+            .filter(|f| rewritten(f.lines_added, f.lines_surviving))
             .count() as u64,
-        lines_added: rows.iter().map(|r| r.added).sum(),
-        lines_surviving: rows.iter().map(|r| r.surviving).sum(),
-        files: rows
-            .iter()
-            .map(|r| RewriteFile {
-                path: relative_path(&r.path, root, home),
-                lines_added: r.added,
-                lines_surviving: r.surviving,
-                exists: r.file_exists,
-            })
-            .collect(),
+        lines_added: files.iter().map(|f| f.lines_added).sum(),
+        lines_surviving: files.iter().map(|f| f.lines_surviving).sum(),
+        files,
     }))
 }
 
 /// The lines the session's agent added, as hashes, with paths as in the
-/// uploaded record.
+/// uploaded record: those of one model in one file together, whichever
+/// worktree they were written in.
 fn added_lines(ledger: &Ledger, session: &Session, home: Option<&str>) -> Result<Vec<AddedLines>> {
-    let root = session.repo.as_ref().map(|r| r.root.as_str());
-    let mut lines = Vec::new();
+    let mut paths = Paths::new(session, home);
+    let mut lines: Vec<AddedLines> = Vec::new();
+    let mut at = HashMap::new();
     for file in ledger.lines_of(&session.session_id)? {
-        let path = relative_path(&file.path, root, home);
+        let path = paths.of(&file.path);
         for (model, hashes) in file.by_model {
-            lines.push(AddedLines {
-                path: path.clone(),
-                model,
-                hashes: hashes.into_iter().map(crate::rewrite::hash_hex).collect(),
-            });
+            let hashes = hashes.into_iter().map(crate::rewrite::hash_hex);
+            match at.get(&(path.clone(), model.clone())) {
+                Some(&i) => {
+                    let one: &mut AddedLines = &mut lines[i];
+                    one.hashes.extend(hashes);
+                }
+                None => {
+                    at.insert((path.clone(), model.clone()), lines.len());
+                    lines.push(AddedLines {
+                        path: path.clone(),
+                        model,
+                        hashes: hashes.collect(),
+                    });
+                }
+            }
         }
     }
     Ok(lines)
@@ -1407,6 +1514,99 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             .unwrap()
             .lines
             .is_empty());
+    }
+
+    #[test]
+    fn a_file_in_another_worktree_is_sent_by_its_path_in_the_repository() {
+        use crate::ledger::Fingerprint;
+        use crate::rewrite::FileLines;
+        use crate::session::{Content, FileTouched, Repo};
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        git(&main, &["init", "--quiet"]);
+        git(&main, &["commit", "--quiet", "--allow-empty", "-m", "x"]);
+        // Away from the checkout, as an agent's scratch directory is.
+        let wt = dir.path().join("scratch").join("wt");
+        git(&main, &["worktree", "add", "--quiet", wt.to_str().unwrap()]);
+        let gone = dir.path().join("scratch").join("gone");
+        git(
+            &main,
+            &["worktree", "add", "--quiet", gone.to_str().unwrap()],
+        );
+        // And another repository's, which is not this one's.
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "--quiet"]);
+        let at = |root: &Path| root.join("src").join("a.rs").to_string_lossy().into_owned();
+
+        let mut ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+        let touched = |path: String| FileTouched {
+            path,
+            writes: 1,
+            lines_added: 1,
+            ..Default::default()
+        };
+        let session = Session {
+            session_id: "s".into(),
+            repo: Some(Repo {
+                root: main.to_string_lossy().into_owned(),
+                ..Default::default()
+            }),
+            files: [&main, &wt, &gone, &other].map(|r| touched(at(r))).to_vec(),
+            ..Default::default()
+        };
+        let model = Some("claude-opus-5-5".to_string());
+        let lines = [&main, &wt, &gone, &other].map(|r| FileLines {
+            path: at(r),
+            by_model: vec![(model.clone(), vec![r.to_string_lossy().len() as u64])],
+        });
+        let built_from = Fingerprint {
+            built_with: "test".into(),
+            raw_bytes: 1,
+            transcript_path: None,
+            transcript_bytes: 0,
+        };
+        ledger.upsert(&session, &built_from, &lines).unwrap();
+        // Removed since: nothing says whose it was.
+        git(&main, &["worktree", "remove", gone.to_str().unwrap()]);
+
+        let upload = build(&ledger, &session, Content::Metadata, true, false).unwrap();
+        let hex = |r: &Path| crate::rewrite::hash_hex(r.to_string_lossy().len() as u64);
+        let mut sent: Vec<_> = upload
+            .lines
+            .iter()
+            .map(|l| (l.path.clone(), l.hashes.clone()))
+            .collect();
+        sent.sort();
+        let mut want = vec![
+            // the checkout's and the worktree's, one file of the repository
+            ("src/a.rs".to_string(), vec![hex(&main), hex(&wt)]),
+            (at(&gone), vec![hex(&gone)]),
+            (at(&other), vec![hex(&other)]),
+        ];
+        want.sort();
+        assert_eq!(sent, want);
+        let mut files: Vec<_> = upload
+            .session
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.writes))
+            .collect();
+        files.sort();
+        let mut want = vec![("src/a.rs".to_string(), 2), (at(&gone), 1), (at(&other), 1)];
+        want.sort();
+        assert_eq!(files, want);
     }
 
     #[test]
