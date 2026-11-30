@@ -5,6 +5,7 @@
 //! it can be deleted and rebuilt with `sessionly sync --force` from the raw
 //! capture and the saved transcript facts.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -162,6 +163,22 @@ CREATE TABLE IF NOT EXISTS checkpoints_since (
 /// session ran in is of, noted while it is there, so that the history can be
 /// read from another worktree of it once it is removed (or when git could
 /// not say, so that it is not asked again on every sync).
+/// The other worktrees of its repository each session's paths were in, as
+/// read when it was synced (see `worktrees`), and which sessions were looked
+/// at. Kept through a rebuild of the sessions: once a worktree is removed,
+/// what it was can not be read again.
+const WORKTREE_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS session_worktrees (
+    session_id TEXT NOT NULL,
+    -- the worktree's top, as the session's paths name it
+    top        TEXT NOT NULL,
+    PRIMARY KEY (session_id, top)
+);
+CREATE TABLE IF NOT EXISTS worktrees_read (
+    session_id TEXT PRIMARY KEY
+);
+";
+
 const OUTCOME_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS outcome_events (
     session_id  TEXT NOT NULL,
@@ -635,6 +652,7 @@ impl Ledger {
         }
         tx.execute_batch(CHECKPOINT_TABLES)?;
         tx.execute_batch(OUTCOME_TABLES)?;
+        tx.execute_batch(WORKTREE_TABLES)?;
         // A build from before the agent of a later commit was noted.
         for (table, column, kind) in [
             ("outcome_events", "by_session", "TEXT"),
@@ -1499,6 +1517,46 @@ impl Ledger {
                 .position(|(name, _)| *name == c.checkpoint)
         });
         Ok(rows)
+    }
+
+    /// Keep these worktrees as ones the session's paths are in, beside
+    /// those kept before, and the session as looked at.
+    pub fn keep_worktrees(&mut self, session_id: &str, tops: &BTreeSet<String>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut keep = tx.prepare("INSERT OR IGNORE INTO session_worktrees VALUES (?1, ?2)")?;
+            for top in tops {
+                keep.execute(params![session_id, top])?;
+            }
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO worktrees_read VALUES (?1)",
+            [session_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The other worktrees of its repository the session's paths are in, as kept.
+    pub fn worktrees_of(&self, session_id: &str) -> Result<Vec<String>> {
+        Ok(self
+            .conn
+            .prepare("SELECT top FROM session_worktrees WHERE session_id = ?1 ORDER BY top")?
+            .query_map([session_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The sessions whose worktrees were never looked at.
+    pub fn worktrees_unread(&self) -> Result<Vec<String>> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT session_id FROM sessions
+                 WHERE session_id NOT IN (SELECT session_id FROM worktrees_read)
+                 ORDER BY session_id",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// The repository each worktree sessions ran in is of, as noted while

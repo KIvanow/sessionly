@@ -77,6 +77,8 @@ pub fn sync_all(
         .map(|source| SourceDirs::in_data_dir(&data_dir, source))
         .collect();
     let report = run(&sources, ledger, &config.machine_id, force)?;
+    // Sessions synced before their worktrees were kept, looked at once.
+    crate::worktrees::look_at_the_rest(ledger)?;
     let now = chrono::Utc::now();
     let rewrite = crate::rewrite::measure(ledger, now)?;
     if config.outcomes {
@@ -394,6 +396,9 @@ impl Pass<'_> {
                         .map(|p| p.to_string_lossy().into_owned()),
                 };
                 ledger.upsert(&built.session, &fingerprint, &built.added_lines)?;
+                // Read while its worktrees are there: kept beside what was found before.
+                let worktrees = crate::worktrees::of(&built.session);
+                ledger.keep_worktrees(&built.session.session_id, &worktrees)?;
                 Outcome::Synced(built.session.session_id, stem.to_string())
             }
             Ok(None) => Outcome::Empty,

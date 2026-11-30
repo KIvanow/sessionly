@@ -36,6 +36,7 @@ mod turn;
 mod update;
 mod upload;
 mod watch;
+mod worktrees;
 
 #[derive(Parser)]
 #[command(
@@ -847,14 +848,12 @@ fn run(command: Command) -> Result<()> {
             let record = ledger
                 .get(&session)?
                 .with_context(|| format!("no session matching \"{session}\" in the ledger"))?;
-            let mut worktrees = upload::Worktrees::new(ledger.outcome_repos()?);
             let payload = upload::build(
                 &ledger,
                 &record,
                 content.unwrap_or(config.upload_content),
                 config.upload_line_hashes,
                 config.outcomes,
-                &mut worktrees,
             )?;
             println!("{}", serde_json::to_string_pretty(&payload)?);
         }

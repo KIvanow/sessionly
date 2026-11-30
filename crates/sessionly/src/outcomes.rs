@@ -732,7 +732,7 @@ type Found = Result<(Vec<OutcomeEvent>, &'static str), Stop>;
 /// made in the repository, removed since, in the repository, with the paths
 /// as they were in the worktree. None in no repository, or when `dir` is
 /// not there now: what is there now says nothing of what was written in it.
-fn read_in(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn read_in(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let root = crate::git::repo_root(dir)?;
     match claude_worktree(dir) {
         Some((top, of)) if of == root => Some((top, of)),
@@ -1322,7 +1322,7 @@ fn note(
 }
 
 /// Lines as many times as either list has each.
-pub(crate) fn most_of(a: &[u64], b: &[u64]) -> Vec<u64> {
+fn most_of(a: &[u64], b: &[u64]) -> Vec<u64> {
     let mut counts: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
     for hash in a {
         counts.entry(*hash).or_default().0 += 1;
