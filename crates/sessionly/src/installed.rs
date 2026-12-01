@@ -3,13 +3,16 @@
 //! Grok is one: the others name their version themselves.
 //!
 //! Nothing is run. Of Grok's folder two things are looked at, and no other
-//! path in it is named here: where `bin/grok` points, and the few bytes of
-//! `.metadata_version`.
+//! path in it is named here: the few bytes of `.metadata_version`, and where
+//! `bin/grok` points.
+//!
+//! The hooks note the version as a session starts, in a file of the
+//! session's own (`note`), and a session is built with what its file says
+//! (`noted`). Grok's hooks are not told anything a version could be kept in.
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read};
-use std::path::Path;
-use std::time::SystemTime;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 /// Longer than any version; what is longer is not one.
 const MOST: usize = 64;
@@ -30,48 +33,45 @@ const BEFORE_RELEASE: &[&str] = &[
 /// The version of the Grok CLI installed with `grok_home` as its folder
 /// (`$GROK_HOME`, else `~/.grok`), or none where it cannot be told.
 ///
-/// Its own installer and npm keep the binary under a name with its version
-/// (`grok-<version>-<platform>`, `grok-<version>`) and point `bin/grok` at
-/// the one in use. Grok itself writes the version it last started as to
-/// `.metadata_version`, beside the docs it unpacks, which is all there is to
-/// go by when it is a system package. Where the two differ, the one written
-/// last is right: a link left behind by an install no longer used is older
-/// than what the Grok in use wrote, and a link just moved to a new version is
-/// newer than what the one before it wrote.
+/// Grok writes the version it runs as to `.metadata_version` as it starts,
+/// beside the docs it unpacks: that is the one a hook is called by, however
+/// it was installed, and the only thing to go by when it is a system package.
+/// Without that file, its own installer and npm keep the binary under a name
+/// with its version (`grok-<version>-<platform>`, `grok-<version>`) and point
+/// `bin/grok` at the one to start next. The file is gone by first: a link may
+/// be left from an install no longer used, or moved by an update while the
+/// Grok that calls the hook still runs as the version before.
 pub fn grok_version(grok_home: &Path) -> Option<String> {
     let bin = grok_home.join("bin");
-    let linked = ["grok", "grok.exe"]
-        .iter()
-        .find_map(|name| linked(&bin.join(name)));
-    let written = written(&grok_home.join(".metadata_version"));
-    match (linked, written) {
-        (Some((link, moved)), Some((file, wrote))) => Some(if wrote > moved { file } else { link }),
-        (one, other) => one.or(other).map(|(version, _)| version),
-    }
+    written(&grok_home.join(".metadata_version")).or_else(|| {
+        ["grok", "grok.exe"]
+            .iter()
+            .find_map(|name| linked(&bin.join(name)))
+    })
 }
 
-/// The version in the name of the file `link` points at, and when the link
-/// was made. A link to a name with no version in it (`grok-latest`) is
-/// followed once more. One that leads to no file is of an install that is gone.
-fn linked(link: &Path) -> Option<(String, SystemTime)> {
+/// The version in the name of the file `link` points at. A link to a name
+/// with no version in it (`grok-latest`) is followed once more. One that
+/// leads to no file is of an install that is gone.
+fn linked(link: &Path) -> Option<String> {
     let target = fs::read_link(link).ok()?;
     fs::metadata(link).ok()?;
     let named = |path: &Path| version_from_binary_name(&path.file_name()?.to_string_lossy());
-    let version = named(&target).or_else(|| {
+    named(&target).or_else(|| {
         let alias = link.parent()?.join(&target);
         named(&fs::read_link(alias).ok()?)
-    })?;
-    Some((version, fs::symlink_metadata(link).ok()?.modified().ok()?))
+    })
 }
 
-/// The version a file holds and nothing else, as `.metadata_version` does,
-/// and when it was written.
-fn written(path: &Path) -> Option<(String, SystemTime)> {
-    let file = fs::File::open(path).ok()?;
-    let at = file.metadata().ok()?.modified().ok()?;
+/// The version a file holds and nothing else, as `.metadata_version` does.
+fn written(path: &Path) -> Option<String> {
     let mut text = String::new();
-    file.take(MOST as u64 + 1).read_to_string(&mut text).ok()?;
-    Some((version(text.trim())?, at))
+    fs::File::open(path)
+        .ok()?
+        .take(MOST as u64 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    version(text.trim())
 }
 
 /// `grok-0.1.203-linux-x86_64` is `0.1.203`, `grok-0.1.220-alpha.2-darwin-arm64`
@@ -117,19 +117,36 @@ fn version(text: &str) -> Option<String> {
     reads.then(|| text.to_string())
 }
 
-/// The version the hooks noted with the first event of a session's capture
-/// (see `capture`): the one it started on. A capture whose first event has
-/// none, as one begun by a Sessionly from before it was noted, says nothing
-/// of the version, whatever a later event has: a session gone on with after
-/// Grok was updated did not start on that one.
-///
-/// Only the first line is read. A capture that cannot be read is an error,
-/// so that the session is built again when it can.
-pub fn noted(capture: &Path) -> io::Result<Option<String>> {
-    let mut first = Vec::new();
-    BufReader::new(crate::jsonl::open(capture)?).read_until(b'\n', &mut first)?;
-    let record: serde_json::Value = serde_json::from_slice(&first).unwrap_or_default();
-    Ok(record["agent_version"].as_str().and_then(version))
+/// The file the version a session started on is kept in, in a source's
+/// directory of them: the version and nothing else.
+pub fn file(dir: &Path, stem: &str) -> PathBuf {
+    dir.join(stem)
+}
+
+/// Keep `version` as the one a session started on, unless one is kept: a
+/// session starts once, and what is noted of it later is of a later Grok.
+pub fn note(file: &Path, version: &str) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        crate::paths::create_private_dir(dir)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(file) {
+        Ok(mut kept) => kept.write_all(version.as_bytes()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// The version kept for a session, if one is and it reads as one. It is not
+/// in the session's capture, and stays when that is deleted.
+pub fn noted(file: &Path) -> Option<String> {
+    written(file)
 }
 
 #[cfg(test)]
@@ -199,7 +216,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn groks_version_is_where_its_link_points() {
+    fn without_what_grok_wrote_its_version_is_where_its_link_points() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         assert_eq!(grok_version(home), None);
@@ -238,10 +255,19 @@ mod tests {
             "../downloads/grok-1.0.80-windows-x86_64.exe",
         );
         assert_eq!(grok_version(home).as_deref(), Some("1.0.80"));
+
+        // What the Grok in use wrote of itself is gone by before any link:
+        // one left by an install no longer used, or moved by an update
+        // while the version before still runs.
+        fs::write(home.join(".metadata_version"), "1.0.77").unwrap();
+        assert_eq!(grok_version(home).as_deref(), Some("1.0.77"));
+        // What is no version does not stand in the link's way.
+        fs::write(home.join(".metadata_version"), "latest").unwrap();
+        assert_eq!(grok_version(home).as_deref(), Some("1.0.80"));
     }
 
     #[test]
-    fn without_a_link_it_is_what_grok_wrote_of_itself() {
+    fn it_is_what_grok_wrote_of_itself() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let file = home.join(".metadata_version");
@@ -266,67 +292,24 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
-    fn of_a_link_and_what_grok_wrote_the_later_is_right() {
+    fn the_version_a_session_started_on_is_kept_once() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        fs::create_dir_all(home.join("bin")).unwrap();
-        let file = home.join(".metadata_version");
-        let write_at = |version: &str, at: SystemTime| {
-            fs::write(&file, version).unwrap();
-            fs::File::options()
-                .write(true)
-                .open(&file)
-                .unwrap()
-                .set_modified(at)
-                .unwrap();
-        };
-        link(home, "grok", "../downloads/grok-0.1.203-linux-x86_64");
-        let moved = fs::symlink_metadata(home.join("bin/grok"))
-            .unwrap()
-            .modified()
-            .unwrap();
-        let hour = std::time::Duration::from_secs(3600);
-
-        // Left by an install no longer used: Grok as a package has started since.
-        write_at("1.0.77", moved + hour);
-        assert_eq!(grok_version(home).as_deref(), Some("1.0.77"));
-        // Just moved to a new version, which has not started yet.
-        write_at("0.1.100", moved - hour);
-        assert_eq!(grok_version(home).as_deref(), Some("0.1.203"));
-        // What is no version does not stand in the link's way, whenever it was written.
-        write_at("latest", moved + hour);
-        assert_eq!(grok_version(home).as_deref(), Some("0.1.203"));
-    }
-
-    #[test]
-    fn a_capture_s_first_event_says_what_the_session_started_on() {
-        let dir = tempfile::tempdir().unwrap();
-        let capture = dir.path().join("g1.jsonl");
-        let event = |noted: Option<&str>| {
-            let mut record = serde_json::json!({ "v": 1, "source": "grok", "hook": "Stop",
-                                                 "session_id": "g1", "payload": {} });
-            if let Some(version) = noted {
-                record["agent_version"] = version.into();
-            }
-            record.to_string() + "\n"
-        };
-        assert!(noted(&capture).is_err());
-
-        fs::write(&capture, event(Some("1.0.77")) + &event(None)).unwrap();
-        assert_eq!(noted(&capture).unwrap().as_deref(), Some("1.0.77"));
-        // Begun before versions were noted, and gone on with after an update.
-        fs::write(&capture, event(None) + &event(Some("1.0.90"))).unwrap();
-        assert_eq!(noted(&capture).unwrap(), None);
-        for first in [
-            "\n",
-            "not json\n",
-            "{\"agent_version\":\"latest\"}\n",
-            "{\"agent_version\":7}\n",
-        ] {
-            fs::write(&capture, first.to_string() + &event(Some("1.0.90"))).unwrap();
-            assert_eq!(noted(&capture).unwrap(), None, "{first}");
+        let kept = file(&dir.path().join("versions/grok"), "g1");
+        assert_eq!(noted(&kept), None);
+        note(&kept, "1.0.77").unwrap();
+        assert_eq!(noted(&kept).as_deref(), Some("1.0.77"));
+        // Gone on with after an update: it did not start on that one.
+        note(&kept, "1.0.90").unwrap();
+        assert_eq!(noted(&kept).as_deref(), Some("1.0.77"));
+        // Whatever else the file comes to hold is no version.
+        fs::write(&kept, "{}").unwrap();
+        assert_eq!(noted(&kept), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(&kept), mode(kept.parent().unwrap())), (0o600, 0o700));
         }
     }
 }

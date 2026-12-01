@@ -400,8 +400,15 @@ fn a_grok_session_has_the_version_installed_when_its_hooks_ran() {
 
     capture(
         home.path(),
-        json!({ "session_id": "g1", "sessionId": "g1", "hook_event_name": "Stop",
-                "hookEventName": "Stop", "workspaceRoot": "/work" }),
+        json!({ "session_id": "g1", "sessionId": "g1", "hook_event_name": "SessionStart",
+                "hookEventName": "SessionStart", "source": "new", "workspaceRoot": "/work" }),
+    );
+    // Grok is updated, and the session opened again: it started on the first.
+    fs::write(grok.join(".metadata_version"), "1.0.90").unwrap();
+    capture(
+        home.path(),
+        json!({ "session_id": "g1", "sessionId": "g1", "hook_event_name": "SessionStart",
+                "hookEventName": "SessionStart", "source": "load", "workspaceRoot": "/work" }),
     );
     let record = json_of(home.path(), &["show", "g1", "--json"]);
     assert_eq!(record["source"], "grok");

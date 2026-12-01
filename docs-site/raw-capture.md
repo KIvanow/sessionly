@@ -22,9 +22,7 @@ that was typed. The database is the record.
 The payload is stored as the agent sent it, re-serialized onto one line. A payload that isn't
 valid JSON is kept as text. Beside it a line can have what Sessionly itself noted when the
 event arrived: `runtime` in a [cloud session](cloud-sessions.md), and `changes` (or
-`changes_skipped`, with the reason) for what a [shell command changed](shell-edits.md), and
-`agent_version` on the first event of a [Grok session](cursor-and-grok.md): the version of Grok
-installed, which Grok does not say itself. Payloads include full prompts, file contents and command output, so
+`changes_skipped`, with the reason) for what a [shell command changed](shell-edits.md). Payloads include full prompts, file contents and command output, so
 files and directories are created readable only by you (0600 / 0700). Nothing leaves your
 machine. There is no retention limit yet: the raw capture grows until you delete it.
 
