@@ -5245,13 +5245,13 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
     #[test]
     fn a_repository_whose_readings_fail_leaves_the_next_its_time() {
         let budget = Budget {
-            all: Duration::from_secs(6),
-            repo: Duration::from_secs(2),
+            all: Duration::from_secs(10),
+            repo: Duration::from_secs(4),
             waited: false,
         };
-        // Four sessions in one repository, never read, and one in another,
+        // Eight sessions in one repository, never read, and one in another,
         // read once at a day.
-        let mut world = sessions_of_their_own(&[0, 1, 2, 3]);
+        let mut world = sessions_of_their_own(&[0, 1, 2, 3, 4, 5, 6, 7]);
         let other = World::new();
         other.commit("g.js", "// lib base\n", "init", T0);
         let lib: &[&str] = &[
@@ -5274,19 +5274,31 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
             T0 - DAY + 2 * HOUR,
             &[(g.to_str().unwrap(), lib)],
         );
-        world.measure_for(T0 + 3 * HOUR, budget);
+        world.measure(T0 + 3 * HOUR);
         assert!(world.at("b", "1d").is_some());
-        // Now a reading of two of the four or more fails after 1.5 s, and the
-        // other repository takes 1.6 s of its 2.
+        // Now a reading of two of the eight or more fails after 2 s. In the
+        // repository's 4 s, the first fails and the next is cut short; were
+        // each given 4 s of its own, the seven of two or more would take
+        // 14 s, more than the sync's 10, and leave the other repository none.
+        // That one takes 1 s of its 4: more than a sliver of its time, with
+        // room to spare for a slow machine.
         let _git = FakeGit::new(&format!(
-            r#"n=0; for a in "$@"; do case "$a" in f0.js|f1.js|f2.js|f3.js) n=$((n+1));; esac; done
-               [ $n -ge 2 ] && {{ sleep 1.5; exit 128; }}
-               case "$2" in "{}"*) for a in "$@"; do [ "$a" = rev-list ] && sleep 1.6; done;; esac"#,
+            r#"n=0; for a in "$@"; do case "$a" in f[0-9]*.js) n=$((n+1));; esac; done
+               [ $n -ge 2 ] && {{ sleep 2; exit 128; }}
+               case "$2" in "{}"*) for a in "$@"; do [ "$a" = rev-list ] && sleep 1; done;; esac"#,
             other.root().display()
         ));
+        assert!(budget.all < 7 * Duration::from_secs(2), "the old way fits");
         world.measure_for(T0 + 8 * DAY, budget);
         assert_eq!(world.target("b").failures, 0, "taken for too slow");
-        assert!(world.at("b", "7d").is_some());
+        assert!(world.at("b", "7d").is_some(), "left no time");
+        // And the first repository was not read whole: the newest session is
+        // read on another sync, not taken for too slow, and the oldest waits.
+        // (On a machine too slow to reach the failing command in 2 s, the
+        // first reading is cut short instead, which leaves the same.)
+        assert!(world.at("s7", "7d").is_none(), "no reading failed");
+        assert_eq!(world.target("s7").failures, 0);
+        assert_eq!(world.target("s0").failures, 1);
     }
 
     #[cfg(unix)]
