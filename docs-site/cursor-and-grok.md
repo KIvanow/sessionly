@@ -54,18 +54,18 @@ that) has none, and the copy on the server stays until it is deleted there.
 Grok says its version neither in a session's files nor to the hooks, so as a new session
 starts the hooks keep the version installed for it, in a file of the session's own under
 `agent-versions/grok` in Sessionly's folder. That is the version the session started on, and it
-stays when the raw capture is deleted. It is read from the `.metadata_version` file Grok writes
-in its folder as it starts, or without one from where the link to Grok in its `bin` folder
-leads (its installer and npm name the file by version). Nothing is run to ask it.
+stays when the raw capture is deleted. It is read from the `.metadata_version` file in Grok's
+folder, which Grok sets to its own version each time it starts, before any session (seen with
+Grok 1.0.77). Nothing is run to ask it, and no other file of Grok's is read for it.
 
 A session the hooks did not see start has no version, and none is made up for it: not for one
 begun before Sessionly kept versions, and not when a saved session is opened again after Grok
-was updated. A subagent's own session, while it stands apart from the session that started it,
-has that session's.
+was updated. A subagent's own session has the version installed when it was started, which
+the session that started it tells the hooks.
 
-The version is the one installed, which is not always the one running. A Grok left open while
-a newer one is installed and started still runs as the older, and a session it starts after
-that is noted with the newer version.
+The version is that of the Grok started last, which is not always the one running. A Grok left
+open while a newer one is installed and started still runs as the older, and what it starts
+after that is noted with the newer version.
 
 What Cursor's transcripts leave out, it tells the hooks: when a prompt was sent and its turn
 ended, the model, and the tokens the turn used. A turn the hooks saw is paired with its prompt

@@ -365,8 +365,8 @@ fn capture_then_show() {
     assert!(!missing.status.success());
 }
 
-/// Grok says its version nowhere a session leaves it, so the hooks note the
-/// one installed, here as a system package leaves it: no `bin/grok` to go by.
+/// Grok says its version nowhere a session leaves it, so the hooks keep the
+/// one installed as a session starts, from the file Grok writes of itself.
 #[test]
 fn a_grok_session_has_the_version_installed_when_its_hooks_ran() {
     use serde_json::json;
@@ -412,6 +412,30 @@ fn a_grok_session_has_the_version_installed_when_its_hooks_ran() {
     );
     let record = json_of(home.path(), &["show", "g1", "--json"]);
     assert_eq!(record["source"], "grok");
+    assert_eq!(record["agent_version"], "1.0.77");
+
+    // Opened again on the later Grok it starts a subagent, which runs as a
+    // session of its own and is told to the hooks by the one that started it.
+    let event = |id: &str, hook: &str| {
+        json!({ "session_id": id, "sessionId": id, "hook_event_name": hook,
+                "hookEventName": hook, "workspaceRoot": "/work" })
+    };
+    let mut started = event("g1", "SubagentStart");
+    started["subagentId"] = json!("r1");
+    capture(home.path(), started);
+    let mut prompt = event("r1", "UserPromptSubmit");
+    prompt["prompt"] = json!("look into it");
+    capture(home.path(), prompt);
+    capture(home.path(), event("r1", "Stop"));
+    // Grok's folders gone, the ledger is made anew from what Sessionly keeps:
+    // the subagent stands alone, with the version it was started on, and the
+    // session has its own still.
+    fs::remove_dir_all(grok.join("sessions")).unwrap();
+    fs::remove_file(grok.join(".metadata_version")).unwrap();
+    assert!(run(home.path(), &["sync", "--force"]).status.success());
+    let subagent = json_of(home.path(), &["show", "r1", "--json"]);
+    assert_eq!(subagent["agent_version"], "1.0.90");
+    let record = json_of(home.path(), &["show", "g1", "--json"]);
     assert_eq!(record["agent_version"], "1.0.77");
 }
 

@@ -188,29 +188,54 @@ fn where_it_runs(record: &mut Value) {
 /// Grok says its version neither in its session files nor to its hooks, so
 /// as a Grok session starts the one installed here is kept for it (see
 /// `installed`), in a file of the session's own and not in the record. A
-/// session is built with it from there (`sync`). Only a new session's start
-/// is gone by (`new`, of the two Grok names: a saved session opened again
-/// starts too, as `load`, with whatever Grok is installed by then). One the
-/// hooks first see partway, or opened again later, may have started on
-/// another version, and has none.
+/// session is built with it from there (`sync`).
+///
+/// Two events say that a session starts. Its own `SessionStart`, where it
+/// is a new one (`new`, of the two sources Grok names: a saved session
+/// opened again starts too, as `load`, with whatever Grok is installed by
+/// then). And for a subagent, which runs as a session of its own that
+/// Grok's hooks are not told the start of, the `SubagentStart` of the
+/// session that started it, which names it. A session the hooks first see
+/// partway, or opened again later, may have started on another version, and
+/// has none.
 fn installed_version(data_dir: &Path, record: &Value, grok_home: impl FnOnce() -> Option<PathBuf>) {
-    let new = record["source"] == crate::paths::GROK
-        && record["hook"] == "SessionStart"
-        && record["payload"]["source"] == "new";
-    let Some(session_id) = record["session_id"].as_str().filter(|_| new) else {
+    if record["source"] != crate::paths::GROK {
+        return;
+    }
+    let payload = &record["payload"];
+    let started = match record["hook"].as_str() {
+        Some("SessionStart") if payload["source"] == "new" => record["session_id"].as_str(),
+        Some("SubagentStart") => payload["subagentId"].as_str(),
+        _ => None,
+    };
+    // Events that name no session share a file: they are not one session.
+    let Some(stem) = started
+        .map(|id| file_stem(Some(id)))
+        .filter(|stem| stem != "_unknown")
+    else {
         return;
     };
     let Some(version) = grok_home().and_then(|home| crate::installed::grok_version(&home)) else {
         return;
     };
     let dir = crate::installed::dir(data_dir, crate::paths::GROK);
-    let kept = crate::installed::file(&dir, &file_stem(Some(session_id)));
-    if let Err(err) = crate::installed::note(&kept, &version) {
-        // As a capture that failed is: a session starts once, and this is
-        // all that says why it has no version.
-        let line = format!("{} agent version: {err:#}\n", Utc::now().to_rfc3339());
-        let _ = append(&data_dir.join("raw").join("_errors.log"), line.as_bytes());
+    if let Err(err) = crate::installed::note(&crate::installed::file(&dir, &stem), &version) {
+        // A session starts once, and this is all that says why it has no version.
+        log_error(
+            &data_dir.join("raw"),
+            &format!("agent version of {stem}: {err:#}"),
+        );
     }
+}
+
+/// Note in `raw_root/_errors.log` what went wrong beside a capture, at the
+/// time it did. Nothing a hook does may fail the hook, so this cannot fail either.
+pub(crate) fn log_error(raw_root: &Path, what: &str) {
+    let at = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
+    let _ = append(
+        &raw_root.join("_errors.log"),
+        format!("{at} {what}\n").as_bytes(),
+    );
 }
 
 /// What a cloud agent's sandbox adds to a record: under `runtime`, what the
@@ -522,6 +547,37 @@ mod tests {
         event("g4", "SessionStart", None);
         assert_eq!((kept("g2"), kept("g3"), kept("g4")), (None, None, None));
 
+        // A subagent is a session of its own, which the hooks are told the
+        // start of by the session that started it, on the Grok installed then.
+        let subagent = |parent: &str, child: Option<&str>| {
+            let mut payload = json!({ "session_id": parent, "sessionId": parent,
+                "hook_event_name": "SubagentStart", "hookEventName": "SubagentStart",
+                "subagentType": "explore", "workspaceRoot": "/w" });
+            if let Some(child) = child {
+                payload["subagentId"] = json!(child);
+            }
+            let noted = |record: &mut Value| {
+                installed_version(data, record, || Some(grok_home.clone()));
+            };
+            let bytes = payload.to_string();
+            capture(&data.join("raw"), &mut bytes.as_bytes(), "t", noted).unwrap();
+        };
+        subagent("g1", Some("r1"));
+        assert_eq!(kept("r1").as_deref(), Some("1.0.90"));
+        assert_eq!(kept("g1").as_deref(), Some("1.0.77"));
+        // One that names no session, or none a file can be named for, keeps none:
+        // such events share a file.
+        subagent("g1", None);
+        subagent("g1", Some("/.."));
+        event("", "SessionStart", Some("new"));
+        assert_eq!(kept("_unknown"), None);
+        assert_eq!(
+            fs::read_dir(data.join("agent-versions/grok"))
+                .unwrap()
+                .count(),
+            2
+        );
+
         // The others say their own: Grok's folder is not looked for.
         let unasked = |record: &mut Value| {
             installed_version(data, record, || panic!("not a new Grok session"));
@@ -549,7 +605,8 @@ mod tests {
         fs::write(data.join("agent-versions"), "in the way").unwrap();
         event("g7", "SessionStart", Some("new"));
         let errors = fs::read_to_string(data.join("raw/_errors.log")).unwrap();
-        assert!(errors.contains("agent version"), "{errors}");
+        assert!(errors.contains(" agent version of g7: "), "{errors}");
+        assert_eq!(errors.lines().count(), 1);
     }
 
     #[test]

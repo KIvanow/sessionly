@@ -115,8 +115,7 @@ pub fn capture(data_dir: &Path, record: &Value) {
     let at = file(&dir, &crate::capture::file_stem(Some(id)));
     if let Err(err) = keep(&at, &tops) {
         // As a capture that failed is: this is all that says whose it was.
-        let line = format!("{} worktrees: {err:#}\n", chrono::Utc::now().to_rfc3339());
-        let _ = crate::capture::append(&data_dir.join("raw").join("_errors.log"), line.as_bytes());
+        crate::capture::log_error(&data_dir.join("raw"), &format!("worktrees: {err:#}"));
     }
 }
 

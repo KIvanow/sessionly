@@ -47,7 +47,7 @@ pub struct SourceDirs {
     /// The other worktrees of its repository each session's paths are in (see `worktrees`).
     pub worktrees: PathBuf,
     /// The agent's version each session started on, where only the hooks
-    /// could note it (see `installed`).
+    /// could note it: Grok's (see `installed`).
     pub versions: PathBuf,
 }
 
@@ -241,23 +241,6 @@ fn permission_requests<'a>(captures: impl Iterator<Item = &'a PathBuf>) -> u64 {
     asked
 }
 
-/// The version the hooks kept as a session started (see `installed`), where
-/// there is one. Grok's hooks are not told of a subagent's own session
-/// starting: while one stands alone it has the version of the session that
-/// started it, which the importer noted (`import_grok::parents`).
-fn kept_version(dirs: &SourceDirs, stem: &str) -> Option<String> {
-    let kept = |stem: &str| crate::installed::noted(&crate::installed::file(&dirs.versions, stem));
-    kept(stem).or_else(|| {
-        if dirs.source != crate::paths::GROK {
-            return None;
-        }
-        let stem_of = |id: &String| crate::capture::file_stem(Some(id));
-        let parents = crate::import_grok::parents(&dirs.imported);
-        let (_, parent) = parents.iter().find(|(child, _)| stem_of(child) == stem)?;
-        kept(&stem_of(parent))
-    })
-}
-
 /// Build a session from its hook capture, its import, or both.
 ///
 /// For Claude Code a capture that saw the session from its start is the
@@ -301,10 +284,12 @@ fn build(
                     permission_requests(raw.into_iter().chain(subagent_raw));
             }
         }
-        // What the agent's files do not say of its version, the hooks may have kept.
-        if let Some(built) = &mut built {
+        // Grok's files do not say its version: the hooks kept it as the
+        // session started, where they saw that.
+        if let (Some(built), true) = (&mut built, dirs.source == crate::paths::GROK) {
             if built.session.agent_version.is_none() {
-                built.session.agent_version = kept_version(dirs, stem);
+                let kept = crate::installed::file(&dirs.versions, stem);
+                built.session.agent_version = crate::installed::noted(&kept);
             }
         }
         return Ok(built);
@@ -408,9 +393,8 @@ impl Pass<'_> {
         if let Some(now) = tops(session) {
             if let Err(err) = keep(&own, &now) {
                 // Kept in the ledger now, and looked at again on the next rebuild.
-                let line = format!("{} worktrees: {err:#}\n", chrono::Utc::now().to_rfc3339());
                 if let Some(raw_root) = self.dirs.raw.parent() {
-                    let _ = crate::capture::append(&raw_root.join("_errors.log"), line.as_bytes());
+                    crate::capture::log_error(raw_root, &format!("worktrees: {err:#}"));
                 }
             }
             found.extend(now);
@@ -984,12 +968,17 @@ mod tests {
         assert_eq!(sync(&mut anew, false), (2, 0));
         assert_eq!(version(&anew, "g1").as_deref(), Some("1.0.77"));
 
-        // A subagent standing alone has the version of the session that started it.
+        // A subagent standing alone has what was kept as it was started, which
+        // may be after the session that started it was opened again on a later Grok.
         fs::write(dirs.raw.join("r1.jsonl"), line("r1", None)).unwrap();
         let parents = BTreeMap::from([("r1".to_string(), "g1".to_string())]);
         crate::import_grok::save_parents(&dirs.imported, &parents).unwrap();
-        sync(&mut ledger, false);
-        assert_eq!(version(&ledger, "r1").as_deref(), Some("1.0.77"));
+        assert_eq!(sync(&mut ledger, false), (1, 0));
+        assert_eq!(version(&ledger, "r1"), None);
+        crate::installed::note(&crate::installed::file(&dirs.versions, "r1"), "1.0.90").unwrap();
+        assert_eq!(sync(&mut ledger, true), (3, 0));
+        assert_eq!(version(&ledger, "r1").as_deref(), Some("1.0.90"));
+        assert_eq!(version(&ledger, "g1").as_deref(), Some("1.0.77"));
 
         // What is kept cannot be read: the session is built all the same, with none.
         fs::remove_file(&kept).unwrap();
