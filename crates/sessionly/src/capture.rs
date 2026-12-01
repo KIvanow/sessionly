@@ -215,16 +215,21 @@ fn installed_version(data_dir: &Path, record: &Value, grok_home: impl FnOnce() -
     else {
         return;
     };
+    // A session starts once, and this is all that says why it has no version.
+    let unkept = |why: &str| {
+        log_error(
+            &data_dir.join("raw"),
+            &format!("agent version of {stem}: {why}"),
+        );
+    };
+    // Grok writes the file before it calls a hook: one that says no version
+    // is a Grok that writes it otherwise, and every session's is lost to it.
     let Some(version) = grok_home().and_then(|home| crate::installed::grok_version(&home)) else {
-        return;
+        return unkept("Grok's .metadata_version is not there, or says no version");
     };
     let dir = crate::installed::dir(data_dir, crate::paths::GROK);
     if let Err(err) = crate::installed::note(&crate::installed::file(&dir, &stem), &version) {
-        // A session starts once, and this is all that says why it has no version.
-        log_error(
-            &data_dir.join("raw"),
-            &format!("agent version of {stem}: {err:#}"),
-        );
+        unkept(&format!("{err:#}"));
     }
 }
 
@@ -598,15 +603,27 @@ mod tests {
         let (path, _) = capture(&data.join("raw"), &mut start.as_bytes(), "t", nowhere).unwrap();
         assert!(path.exists());
         assert_eq!(kept("g6"), None);
+        // It is said that it could not: a Grok that writes its version
+        // otherwise would leave every session without one.
+        let errors = || fs::read_to_string(data.join("raw/_errors.log")).unwrap();
+        assert!(errors().contains(" agent version of g6: Grok's .metadata_version"));
+        installed("v1.0.90");
+        event("g8", "SessionStart", Some("new"));
+        assert_eq!(kept("g8"), None);
+        assert!(errors().contains(" agent version of g8: Grok's .metadata_version"));
+        assert_eq!(errors().lines().count(), 2);
 
         // Kept nowhere, it is said why: the session starts only once.
         installed("1.0.90");
         fs::remove_dir_all(data.join("agent-versions")).unwrap();
         fs::write(data.join("agent-versions"), "in the way").unwrap();
         event("g7", "SessionStart", Some("new"));
-        let errors = fs::read_to_string(data.join("raw/_errors.log")).unwrap();
-        assert!(errors.contains(" agent version of g7: "), "{errors}");
-        assert_eq!(errors.lines().count(), 1);
+        let last = errors().lines().last().unwrap().to_string();
+        assert!(
+            last.contains(" agent version of g7: ") && !last.contains("Grok's"),
+            "{last}"
+        );
+        assert_eq!(errors().lines().count(), 3);
     }
 
     #[test]

@@ -109,6 +109,63 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)
 }
 
+/// Write `bytes` to a file of our own next to `path`, readable only by the
+/// owner, in a folder made as private if it is not there.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let Some((dir, name)) = path.parent().zip(path.file_name()) else {
+        return Err(std::io::Error::other("not a file in a folder"));
+    };
+    create_private_dir(dir)?;
+    let mut tmp = name.to_os_string();
+    tmp.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let tmp = dir.join(tmp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(bytes));
+    if let Err(err) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(tmp)
+}
+
+/// Create `path` holding `bytes`, readable only by the owner, if nothing has
+/// the name yet: false if something has. The file appears complete or not at all.
+pub fn create_private(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    let tmp = write_private(path, bytes)?;
+    // A hard link fails if the target exists, and the file appears complete.
+    let linked = fs::hard_link(&tmp, path);
+    let _ = fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(true),
+        Err(_) if fs::symlink_metadata(path).is_ok() => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// Write `bytes` as `path`, readable only by the owner, replacing what is
+/// there in one step.
+pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = write_private(path, bytes)?;
+    let replaced = fs::rename(&tmp, path);
+    if replaced.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    replaced
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

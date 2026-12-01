@@ -57,6 +57,8 @@ starts the hooks keep the version installed for it, in a file of the session's o
 stays when the raw capture is deleted. It is read from the `.metadata_version` file in Grok's
 folder, which Grok sets to its own version each time it starts, before any session (seen with
 Grok 1.0.77). Nothing is run to ask it, and no other file of Grok's is read for it.
+Where the file is not there or does not say a version, the session has none, and
+`raw/_errors.log` says so.
 
 A session the hooks did not see start has no version, and none is made up for it: not for one
 begun before Sessionly kept versions, and not when a saved session is opened again after Grok

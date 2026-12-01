@@ -9,7 +9,7 @@
 //! (`noted`). Grok's hooks are not told anything a version could be kept in.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// Longer than any version; what is longer is not one.
@@ -85,47 +85,18 @@ pub fn file(dir: &Path, stem: &str) -> PathBuf {
 /// Keep `version` as the one a session started on, unless one is kept: a
 /// session starts once, and what is noted of it later is of a later Grok.
 ///
-/// The file is there whole or not at all: it is written beside itself and
-/// then given its name, so a hook stopped halfway leaves no file that keeps
-/// a later one from being written. One that is there and holds no version
-/// (from a Sessionly that wrote it otherwise, or a disk that filled) is
-/// written over.
+/// The file is there whole or not at all, and of two hooks of one session
+/// at once the first's is kept (`paths::create_private`). One that is there
+/// and holds no version (from a Sessionly that wrote it otherwise, or a disk
+/// that filled) is written over.
 pub fn note(file: &Path, version: &str) -> io::Result<()> {
+    if noted(file).is_some() || crate::paths::create_private(file, version.as_bytes())? {
+        return Ok(());
+    }
     if noted(file).is_some() {
         return Ok(());
     }
-    let Some((dir, name)) = file.parent().zip(file.file_name()) else {
-        return Err(io::Error::other("a version is kept in a file in a folder"));
-    };
-    crate::paths::create_private_dir(dir)?;
-    // A stem has no `.` in it (`capture::file_stem`), so this is no session's file.
-    let mut beside = name.to_os_string();
-    beside.push(format!(".{}.tmp", std::process::id()));
-    let beside = dir.join(beside);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let named = options
-        .open(&beside)
-        .and_then(|mut kept| kept.write_all(version.as_bytes()))
-        // A link is made only where nothing has the name: two hooks of one
-        // session at once keep the first's.
-        .and_then(|()| match fs::hard_link(&beside, file) {
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && noted(file).is_none() => {
-                fs::rename(&beside, file)
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            // Where no link can be made (not every file system has them),
-            // the name is given outright if nothing has it.
-            Err(_) if fs::symlink_metadata(file).is_err() => fs::rename(&beside, file),
-            linked => linked,
-        });
-    let _ = fs::remove_file(&beside);
-    named
+    crate::paths::replace_private(file, version.as_bytes())
 }
 
 /// The version kept for a session, if one is and it reads as one. It is not
