@@ -558,8 +558,7 @@ struct Found {
     name: Option<String>,
 }
 
-/// The raw hook capture of a session, which a Cursor import also reads, and
-/// a Grok one for the version the hooks noted.
+/// The raw hook capture of a session, which a Cursor import also reads.
 fn capture_of(found: &Found, data_dir: &Path) -> PathBuf {
     let stem = crate::capture::file_stem(Some(&found.session_id));
     data_dir
@@ -573,10 +572,7 @@ fn capture_of(found: &Found, data_dir: &Path) -> PathBuf {
 fn source_bytes(found: &Found, data_dir: &Path) -> u64 {
     let size = |path: &Path| fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     match found.source {
-        GROK => {
-            crate::import_grok::session_bytes(&found.path, &found.subagents)
-                + size(&capture_of(found, data_dir))
-        }
+        GROK => crate::import_grok::session_bytes(&found.path, &found.subagents),
         CODEX => crate::import_codex::session_bytes(&found.path, &found.subagents),
         OPENCODE => crate::import_opencode::session_bytes(&found.path, &found.session_id),
         CURSOR if found.hooks_only => size(&found.path),
@@ -610,10 +606,7 @@ fn import_one(found: &Found, data_dir: &Path, report: &mut Report) {
         return;
     }
     let built: Result<(Vec<Value>, Option<Facts>)> = match found.source {
-        GROK => {
-            let capture = capture_of(found, data_dir);
-            crate::import_grok::session(&found.path, &found.subagents, Some(&capture))
-        }
+        GROK => crate::import_grok::session(&found.path, &found.subagents),
         CODEX => crate::import_codex::session(&found.path, &found.subagents, found.name.as_deref()),
         OPENCODE => crate::import_opencode::session(&found.path, &found.session_id),
         CURSOR if found.hooks_only => crate::import_cursor::session_from_hooks(&found.path),
@@ -1282,36 +1275,6 @@ mod tests {
         assert_eq!(import_all(&homes, &data, &[], &[]).imported, 1);
         assert!(imports.join("r1.jsonl").exists());
         assert!(crate::import_grok::parents(&imports).is_empty());
-    }
-
-    #[test]
-    fn a_grok_session_is_imported_again_once_the_hooks_noted_its_version() {
-        let dir = tempfile::tempdir().unwrap();
-        let grok = dir.path().join("grok");
-        crate::import_grok::tests::sample(&grok);
-        let data = dir.path().join("data");
-        let homes = AgentHomes {
-            grok_sessions: Some(grok),
-            ..Default::default()
-        };
-        let version = || {
-            let facts = fs::read_to_string(data.join("transcript-facts/grok/g1.json")).unwrap();
-            serde_json::from_str::<Value>(&facts).unwrap()["version"].clone()
-        };
-        assert_eq!(import_all(&homes, &data, &[], &[]).imported, 1);
-        assert!(version().is_null());
-        assert_eq!(refresh(&homes, &data).up_to_date, 1);
-
-        write_rows(
-            &data.join("raw/grok/g1.jsonl"),
-            &[
-                json!({ "v": 1, "source": "grok", "received_at": "2026-11-09T08:30:00.000000Z",
-                      "hook": "Stop", "session_id": "g1", "agent_version": "1.0.77", "payload": {} }),
-            ],
-        );
-        assert_eq!(refresh(&homes, &data).imported, 1);
-        assert_eq!(version(), "1.0.77");
-        assert_eq!(refresh(&homes, &data).up_to_date, 1);
     }
 
     #[test]

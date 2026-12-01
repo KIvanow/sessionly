@@ -877,6 +877,23 @@ impl Ledger {
         Ok(Some(serde_json::from_str(record)?))
     }
 
+    /// The agent's version in the record kept of a session, if it is kept and has one.
+    pub fn version_of(&self, session_id: &str) -> Result<Option<String>> {
+        let record: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT record FROM sessions WHERE session_id = ?1",
+                [session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        let record: serde_json::Value = serde_json::from_str(&record)?;
+        Ok(record["agent_version"].as_str().map(String::from))
+    }
+
     /// All session ids, oldest first.
     pub fn session_ids(&self) -> Result<Vec<String>> {
         let mut query = self

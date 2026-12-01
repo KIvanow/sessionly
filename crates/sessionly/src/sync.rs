@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::import_codex::Roots;
 use crate::ledger::{Fingerprint, Ledger};
@@ -245,7 +245,8 @@ fn permission_requests<'a>(captures: impl Iterator<Item = &'a PathBuf>) -> u64 {
 /// For other agents the hooks only say that a session happened: their own
 /// session files hold more, so an import always wins. Codex's files leave out
 /// two things its hooks do say: that it asked for permission, and what a
-/// shell command changed, where the capture looked (see `changes`). A
+/// shell command changed, where the capture looked (see `changes`). Grok's
+/// leave out its version, which the capture's first event has (`installed`). A
 /// subagent's thread has a capture of its own, which counts toward the
 /// session that spawned it (`subagent_raw`).
 fn build(
@@ -277,6 +278,12 @@ fn build(
                 built.session.counts.permission_requests =
                     permission_requests(raw.into_iter().chain(subagent_raw));
             }
+        }
+        // Grok's files do not say its version: the capture's first event does.
+        if let (Some(built), Some(raw), true) = (&mut built, raw, dirs.source == crate::paths::GROK)
+        {
+            built.session.agent_version = crate::installed::noted(raw)
+                .with_context(|| format!("reading {}", raw.display()))?;
         }
         return Ok(built);
     }
@@ -411,6 +418,11 @@ impl Pass<'_> {
         Ok(match build(self.dirs, raw, imported, subagent_raw) {
             Ok(Some(mut built)) => {
                 built.session.machine_id = self.machine_id.to_string();
+                // Only its capture says a Grok session's version. Built again
+                // with the capture gone, it keeps the one it had.
+                if self.dirs.source == crate::paths::GROK && built.session.agent_version.is_none() {
+                    built.session.agent_version = ledger.version_of(&built.session.session_id)?;
+                }
                 // Files are named after their session. Anything else (a copy,
                 // a renamed file) must not overwrite the real session.
                 let expected = crate::capture::file_stem(Some(&built.session.session_id));
@@ -901,6 +913,72 @@ mod tests {
         assert_eq!(imported.counts.prompts, 2);
         assert_eq!(imported.captured_by, crate::session::CapturedBy::Transcript);
         assert_eq!(imported.source, "grok");
+    }
+
+    #[test]
+    fn a_grok_session_has_the_version_its_capture_began_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = SourceDirs::in_data_dir(dir.path(), "grok");
+        fs::create_dir_all(&dirs.raw).unwrap();
+        fs::create_dir_all(&dirs.imported).unwrap();
+        let line = |session: &str, origin: Option<&str>, version: Option<&str>| {
+            let mut record = json!({ "hook": "UserPromptSubmit", "received_at": "2026-11-13T10:00:00Z",
+                "payload": { "session_id": session, "prompt_id": "p1", "prompt": "x" } });
+            if let Some(origin) = origin {
+                record["origin"] = json!(origin);
+            }
+            if let Some(version) = version {
+                record["agent_version"] = json!(version);
+            }
+            record.to_string() + "\n"
+        };
+        let mut ledger = Ledger::open(&dir.path().join("l.db")).unwrap();
+        let sync = |ledger: &mut Ledger, force: bool| {
+            let report = run(std::slice::from_ref(&dirs), ledger, "m", force).unwrap();
+            (report.synced, report.failed.len())
+        };
+        let version = |ledger: &Ledger, id: &str| ledger.get(id).unwrap().unwrap().agent_version;
+
+        // Its folder is gone, or was never read: the capture is all there is.
+        let (g1, g2) = (dirs.raw.join("g1.jsonl"), dirs.raw.join("g2.jsonl"));
+        fs::write(&g1, line("g1", None, Some("1.0.77"))).unwrap();
+        // Begun before versions were noted, and gone on with after an update.
+        let later = line("g2", None, None) + &line("g2", None, Some("1.0.90"));
+        fs::write(&g2, later).unwrap();
+        assert_eq!(sync(&mut ledger, false), (2, 0));
+        assert_eq!(version(&ledger, "g1").as_deref(), Some("1.0.77"));
+        assert_eq!(version(&ledger, "g2"), None);
+
+        // Grok's own files hold more of the session, but not that.
+        let imported = dirs.imported.join("g1.jsonl");
+        fs::write(imported, line("g1", Some("transcript"), None)).unwrap();
+        assert_eq!(sync(&mut ledger, false), (1, 0));
+        let built = ledger.get("g1").unwrap().unwrap();
+        assert_eq!(built.captured_by, crate::session::CapturedBy::Transcript);
+        assert_eq!(built.agent_version.as_deref(), Some("1.0.77"));
+
+        // A capture that cannot be read is tried again, not taken to say nothing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let more = line("g1", None, Some("1.0.77")) + &line("g1", None, None);
+            fs::write(&g1, more).unwrap();
+            fs::set_permissions(&g1, fs::Permissions::from_mode(0o000)).unwrap();
+            // whoever may read anything can read this too
+            if fs::File::open(&g1).is_err() {
+                assert_eq!(sync(&mut ledger, false), (0, 1));
+            }
+            fs::set_permissions(&g1, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(sync(&mut ledger, false), (1, 0));
+            assert_eq!(version(&ledger, "g1").as_deref(), Some("1.0.77"));
+        }
+
+        // The capture deleted, the session is built again and keeps what it had.
+        fs::remove_file(&g1).unwrap();
+        for force in [false, true] {
+            sync(&mut ledger, force);
+            assert_eq!(version(&ledger, "g1").as_deref(), Some("1.0.77"));
+        }
     }
 
     #[test]
