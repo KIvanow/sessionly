@@ -1726,9 +1726,17 @@ test("a line opened in two pull requests survives once between them, wherever it
   assert.equal(await weighAll(), 0);
   const [back] = await db.query(`SELECT charged_usd, charged_as_usd FROM pull_sessions WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
   assert.deepEqual([Number(back!.charged_usd), Number(back!.charged_as_usd)], [Number(charged!.charged_usd), Number(charged!.charged_usd)]);
-  // one charged by a later way is left as it is: a server from before does not undo it
-  await db.query(`UPDATE pull_sessions SET charged_as = $3 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id, CHARGED_AS + 1]);
+  // one charged by a later way is left as it is: a server from before does not go through it again,
+  // even where that one was charged again since by a server from before that
+  await db.query(`UPDATE pull_sessions SET charged_as = $3, charged_usd = 999 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id, CHARGED_AS + 1]);
   assert.equal(await weighAll(), 0);
+  // and where it charges it again itself, it leaves the way and what that came to, for the later one to find
+  await db.asOrg(DEFAULT_ORG, async (tx) => {
+    await holdPullSessions(tx);
+    await chargeAgain(tx, [{ machine_id: "m1", source: "claude-code", session_id: String(charged!.session_id) }]);
+  });
+  const [later] = await db.query(`SELECT charged_usd, charged_as, charged_as_usd FROM pull_sessions WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
+  assert.deepEqual([Number(later!.charged_usd), Number(later!.charged_as), Number(later!.charged_as_usd)], [Number(charged!.charged_usd), CHARGED_AS + 1, Number(charged!.charged_usd)]);
   await db.query(`UPDATE pull_sessions SET charged_as = $3 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id, CHARGED_AS]);
   // and all of a repository's charged the way before, the ones charged nothing too, are charged again once
   await db.query(`UPDATE pull_sessions SET charged_as = 1 WHERE repo = $1`, [repo]);

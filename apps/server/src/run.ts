@@ -298,10 +298,12 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   // hour (`UNCHARGED`): that is tried again the hour after. One going
   // through them at a time.
   let weighingNow = false;
-  // Whether any organisation's failed.
-  const weighSome = async (which: string): Promise<boolean> => {
+  // Whether any organisation's failed. (`UNCHARGED` asks nothing of the pull request.)
+  const weighSome = async (which: string, what: string): Promise<boolean> => {
     const orgs = await db.query<{ org_id: string }>(
-      `SELECT DISTINCT s.org_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE ${which}`,
+      which === UNCHARGED
+        ? `SELECT DISTINCT s.org_id FROM pull_sessions s WHERE ${which}`
+        : `SELECT DISTINCT s.org_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE ${which}`,
     );
     // One organisation's that fails holds up no other's: the rest are gone through, and it is tried again later.
     let failed = false;
@@ -312,7 +314,7 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
         while (after);
       } catch (err) {
         failed = true;
-        console.error(`weighing the pull requests' surviving lines of ${org_id} failed:`, err);
+        console.error(`${what} of ${org_id} failed:`, err);
       }
     }
     return failed;
@@ -321,7 +323,7 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
     // (The hour's going through: this waits for its turn.)
     if (weighingNow) return void setTimeout(weighing, 10 * 60_000).unref();
     weighingNow = true;
-    void weighSome(UNWEIGHED)
+    void weighSome(UNWEIGHED, "weighing the pull requests' surviving lines")
       .catch((err) => {
         console.error("weighing pull requests' surviving lines failed:", err);
         return true;
@@ -335,7 +337,7 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   setInterval(() => {
     if (weighingNow) return;
     weighingNow = true;
-    void weighSome(UNCHARGED)
+    void weighSome(UNCHARGED, "charging the pull requests' sessions again")
       .catch((err) => console.error("charging pull requests' sessions again failed:", err))
       .finally(() => {
         weighingNow = false;

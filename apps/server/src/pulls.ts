@@ -557,9 +557,9 @@ export function charge(
     if (all > 0) weights.forEach((weight, i) => (charged[i]! += (spent * weight) / all));
   };
   // What each would be charged of a session that names no branches.
-  const whole = rows.map(() => 0);
-  byLines(cost, every, whole);
-  whole.splice(0, whole.length, ...atMost(cost, whole));
+  const shares = rows.map(() => 0);
+  byLines(cost, every, shares);
+  const whole = atMost(cost, shares);
   // Turns that name no branch at all say no more than a session that names none.
   if (named.size === 0) return whole;
   const basedOn = (row: (typeof rows)[number], branch: string) => (row.base_ref != null ? row.base_ref === branch : DEFAULT_BASES.includes(branch));
@@ -1828,7 +1828,7 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
   const rows = await db.query(
     `SELECT o.repo, o.number, o.machine_id, o.source, o.session_id, o.lines, o.weight, o.matched,
             o.opened_lines, o.opened_weight, o.opened_matched, o.opened_kept, o.opened_here, o.contributed, o.contributed_lines,
-            o.charged_usd, ${chargedNow("o")} AS charged_now, r.state <> 'closed' AS live, r.first_event = 'opened' AS from_open, r.head_ref, r.base_ref
+            o.charged_usd, o.charged_as, o.charged_as_usd, ${chargedNow("o")} AS charged_now, r.state <> 'closed' AS live, r.first_event = 'opened' AS from_open, r.head_ref, r.base_ref
      FROM jsonb_to_recordset($2::jsonb) AS k(machine_id text, source text, session_id text)
      JOIN pull_sessions o ON o.org_id = $1 AND o.machine_id = k.machine_id AND o.source = k.source AND o.session_id = k.session_id
      JOIN pull_requests r ON r.org_id = o.org_id AND r.repo = o.repo AND r.number = o.number
@@ -1928,6 +1928,11 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
         contributed: row.contributed_lines == null && row.contributed == null ? gave[i]!.contributed : null,
         contributed_lines: gave[i]!.lines,
         charged_usd: charged[i]!,
+        // Of one charged by a later way, the way and what it came to are left as they were: the later
+        // server finds what this one charged differs, and charges it again.
+        ...(num(row.charged_as) > CHARGED_AS
+          ? { charged_as: num(row.charged_as), charged_as_usd: row.charged_as_usd == null ? null : num(row.charged_as_usd) }
+          : { charged_as: CHARGED_AS, charged_as_usd: charged[i]! }),
       });
     });
   }
@@ -1936,11 +1941,11 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
     `UPDATE pull_sessions o SET weight = c.weight, opened_weight = c.opened_weight, opened_kept = c.opened_kept,
             opened_here = c.opened_here, contributed = coalesce(c.contributed, o.contributed),
             contributed_lines = c.contributed_lines, charged_usd = c.charged_usd,
-            charged_as = ${CHARGED_AS}, charged_as_usd = c.charged_usd
+            charged_as = c.charged_as, charged_as_usd = c.charged_as_usd
      FROM jsonb_to_recordset($2::jsonb)
        AS c(repo text, number integer, machine_id text, source text, session_id text, weight double precision,
             opened_weight double precision, opened_kept double precision, opened_here integer, contributed jsonb,
-            contributed_lines integer, charged_usd double precision)
+            contributed_lines integer, charged_usd double precision, charged_as integer, charged_as_usd double precision)
      WHERE o.org_id = $1 AND o.repo = c.repo AND o.number = c.number AND o.machine_id = c.machine_id
        AND o.source = c.source AND o.session_id = c.session_id`,
     [db.orgId, JSON.stringify(changed)],
@@ -1967,11 +1972,13 @@ export async function chargeSession(db: OrgDb, key: SessionKey): Promise<void> {
 
 /**
  * A session of a pull request (`pull_sessions` as `t`) charged as `charge`
- * works now, or by a later way (a server from before leaves what a later
- * one charged as it is), and not charged again since by a server from
- * before: that leaves what this one came to (`charged_as_usd`) as it was.
+ * works now, and not charged again since by a server from before: that
+ * leaves what this one came to (`charged_as_usd`) as it was. Or charged by
+ * a later way: that is the later server's to go through again, and this
+ * one, a server from before to it, leaves it as it is.
  */
-const chargedNow = (t: string) => `coalesce(${t}.charged_as >= ${CHARGED_AS} AND ${t}.charged_as_usd IS NOT DISTINCT FROM ${t}.charged_usd, false)`;
+const chargedNow = (t: string) =>
+  `coalesce(${t}.charged_as > ${CHARGED_AS} OR (${t}.charged_as = ${CHARGED_AS} AND ${t}.charged_as_usd IS NOT DISTINCT FROM ${t}.charged_usd), false)`;
 
 /** A session of a pull request (`pull_sessions s`) to be charged again: not charged as `chargedNow` says. */
 export const UNCHARGED = `NOT ${chargedNow("s")}`;
