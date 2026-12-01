@@ -31,6 +31,14 @@ pub const CODEX: &str = "codex";
 pub const OPENCODE: &str = "opencode";
 pub const SOURCES: &[&str] = &[CLAUDE_CODE, CURSOR, GROK, CODEX, OPENCODE];
 
+/// Grok's folder: `$GROK_HOME`, else `~/.grok`.
+pub fn grok_home() -> Option<PathBuf> {
+    std::env::var_os("GROK_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".grok")))
+}
+
 /// Where Codex keeps its settings and sessions: `$CODEX_HOME`, or `~/.codex`.
 pub fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")

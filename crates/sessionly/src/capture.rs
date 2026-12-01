@@ -181,6 +181,19 @@ fn where_it_runs(record: &mut Value) {
     };
     around(&data_dir, record);
     crate::worktrees::capture(&data_dir, record);
+    installed_version(record, crate::paths::grok_home().as_deref());
+}
+
+/// Grok says its version neither in its session files nor to its hooks, so
+/// its events are given the one installed here (see `installed`), beside
+/// the payload and not in it. The import reads it from there (`import_grok`).
+fn installed_version(record: &mut Value, grok_home: Option<&Path>) {
+    if record["source"] != crate::paths::GROK || !record["agent_version"].is_null() {
+        return;
+    }
+    if let Some(version) = grok_home.and_then(crate::installed::grok_version) {
+        record["agent_version"] = json!(version);
+    }
 }
 
 /// What a cloud agent's sandbox adds to a record: under `runtime`, what the
@@ -446,6 +459,40 @@ mod tests {
                 serde_json::from_str(fs::read_to_string(path).unwrap().trim()).unwrap();
             assert_eq!(record["source"], source);
             assert_eq!(record["session_id"], id);
+        }
+    }
+
+    #[test]
+    fn a_grok_event_is_given_the_version_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw");
+        let grok_home = dir.path().join("grok");
+        fs::create_dir_all(&grok_home).unwrap();
+        fs::write(grok_home.join(".metadata_version"), "1.0.77").unwrap();
+        let stored = |payload: &str, grok_home: Option<&Path>| -> Value {
+            let noted = |record: &mut Value| installed_version(record, grok_home);
+            let (path, _) = capture(&raw, &mut payload.as_bytes(), "t", noted).unwrap();
+            let text = fs::read_to_string(path).unwrap();
+            serde_json::from_str(text.lines().last().unwrap()).unwrap()
+        };
+        let grok = r#"{"session_id":"g1","sessionId":"g1","hook_event_name":"Stop","hookEventName":"Stop","workspaceRoot":"/w"}"#;
+        let record = stored(grok, Some(&grok_home));
+        // beside what Grok sent, not in it
+        assert_eq!(record["agent_version"], "1.0.77");
+        assert!(record["payload"]["agent_version"].is_null());
+
+        // The others say their own, and are given none.
+        let claude = r#"{"session_id":"c1","hook_event_name":"Stop","transcript_path":"/home/u/.claude/projects/p/c1.jsonl"}"#;
+        let cursor = r#"{"conversation_id":"k1","hook_event_name":"stop","cursor_version":"2.0"}"#;
+        for payload in [claude, cursor] {
+            assert!(stored(payload, Some(&grok_home))["agent_version"].is_null());
+        }
+
+        // Where it cannot be told the event is stored all the same, with none.
+        for nowhere in [Some(dir.path().join("no-such")), None] {
+            let record = stored(grok, nowhere.as_deref());
+            assert_eq!(record["session_id"], "g1");
+            assert!(record["agent_version"].is_null());
         }
     }
 

@@ -225,8 +225,13 @@ struct Thread {
 
 /// The session's events and what its usage file says. `updates` is the
 /// session's `updates.jsonl`, and `subagents` those of the subagents it
-/// started, where their folders are.
-pub fn session(updates: &Path, subagents: &[PathBuf]) -> Result<(Vec<Value>, Option<Facts>)> {
+/// started, where their folders are. `capture` is the raw hook capture of the
+/// session, if the hooks saw any of it: Grok's version is only there.
+pub fn session(
+    updates: &Path,
+    subagents: &[PathBuf],
+    capture: Option<&Path>,
+) -> Result<(Vec<Value>, Option<Facts>)> {
     let dir = updates
         .parent()
         .context("a Grok session lives in a folder")?;
@@ -332,9 +337,28 @@ pub fn session(updates: &Path, subagents: &[PathBuf]) -> Result<(Vec<Value>, Opt
         created,
         updated,
     );
+    facts.version = capture.and_then(version_noted);
     facts.review_replies = main.said;
     facts.subagents = subagent_facts;
     Ok((out.finish(), Some(facts)))
+}
+
+/// The version of Grok the hooks noted beside the session's first event that
+/// has one (see `capture`): the one the session started on, as far as is
+/// known. A session the hooks did not see, or saw before they noted it, has none.
+fn version_noted(capture: &Path) -> Option<String> {
+    let mut first: Option<(DateTime<Utc>, String)> = None;
+    // A capture that can't be read says nothing of the version.
+    let _ = crate::jsonl::for_each(capture, |record| {
+        let version = record["agent_version"].as_str().filter(|v| !v.is_empty());
+        let at = parse_time(&record["received_at"]);
+        if let (Some(version), Some(at)) = (version, at) {
+            if first.as_ref().is_none_or(|(earliest, _)| at < *earliest) {
+                first = Some((at, version.to_string()));
+            }
+        }
+    });
+    first.map(|(_, version)| version)
 }
 
 /// Read one thread's updates into `out`: the session's own (`agent` none),
@@ -629,7 +653,7 @@ pub(crate) mod tests {
                 "rawInput": {}, "_meta": { "x.ai/tool": { "name": name } } })
     }
 
-    fn sample(dir: &Path) -> std::path::PathBuf {
+    pub(crate) fn sample(dir: &Path) -> std::path::PathBuf {
         let session = dir.join("%2Fwork%2Frepo/g1");
         fs::create_dir_all(&session).unwrap();
         let t0 = 1_794_212_700;
@@ -719,9 +743,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn its_version_is_the_one_the_hooks_first_noted() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = sample(dir.path());
+        let version = |capture: Option<&Path>| {
+            let (events, facts) = session(&updates, &[], capture).unwrap();
+            crate::normalize::from_events(&events, facts.as_ref(), GROK)
+                .unwrap()
+                .agent_version
+        };
+        // without a capture nothing is made up
+        assert_eq!(version(None), None);
+        let capture = dir.path().join("raw/grok/g1.jsonl");
+        assert_eq!(version(Some(&capture)), None);
+
+        let event = |at: &str, noted: Value| {
+            let mut record = json!({ "v": 1, "source": "grok", "received_at": at, "hook": "Stop",
+                                     "session_id": "g1", "payload": {} });
+            if !noted.is_null() {
+                record["agent_version"] = noted;
+            }
+            record.to_string() + "\n"
+        };
+        fs::create_dir_all(capture.parent().unwrap()).unwrap();
+        // from before the hooks noted it
+        let before = event("2026-11-09T08:25:00.000000Z", Value::Null);
+        fs::write(&capture, &before).unwrap();
+        assert_eq!(version(Some(&capture)), None);
+
+        // Grok updated itself while the session went on: it started on the first.
+        let rows = [
+            before,
+            event("2026-11-09T08:40:00.000000Z", json!("1.0.78")),
+            event("2026-11-09T08:30:00.000000Z", json!("1.0.77")),
+            event("2026-11-09T08:26:00.000000Z", json!("")),
+            "not json\n".to_string(),
+        ];
+        fs::write(&capture, rows.concat()).unwrap();
+        assert_eq!(version(Some(&capture)).as_deref(), Some("1.0.77"));
+    }
+
+    #[test]
     fn rebuilds_a_grok_session() {
         let dir = tempfile::tempdir().unwrap();
-        let (events, facts) = session(&sample(dir.path()), &[]).unwrap();
+        let (events, facts) = session(&sample(dir.path()), &[], None).unwrap();
         let facts = facts.unwrap();
         assert!(events
             .iter()
@@ -821,7 +886,7 @@ pub(crate) mod tests {
         ] {
             writeln!(f, "{row}").unwrap();
         }
-        let (events, facts) = session(&updates, &[]).unwrap();
+        let (events, facts) = session(&updates, &[], None).unwrap();
         // What the reply says is a fact of the session, and no event of it.
         assert_eq!(events[0]["hook"], "SessionStart");
         let said = &facts.as_ref().unwrap().review_replies;
@@ -936,7 +1001,7 @@ pub(crate) mod tests {
             spawned(parent.parent().unwrap()),
             Some(vec!["r1".to_string()])
         );
-        let (events, facts) = session(&parent, std::slice::from_ref(&child)).unwrap();
+        let (events, facts) = session(&parent, std::slice::from_ref(&child), None).unwrap();
         let s = crate::normalize::from_events(&events, facts.as_ref(), GROK).unwrap();
 
         // What it was told is no prompt of the session's, and its calls are its own.
@@ -992,7 +1057,7 @@ pub(crate) mod tests {
     fn a_subagent_whose_folder_is_gone_is_what_its_session_says() {
         let dir = tempfile::tempdir().unwrap();
         let (parent, _) = reviewed(dir.path());
-        let (events, facts) = session(&parent, &[]).unwrap();
+        let (events, facts) = session(&parent, &[], None).unwrap();
         let s = crate::normalize::from_events(&events, facts.as_ref(), GROK).unwrap();
         assert_eq!(s.tool_calls.len(), 1);
         let sub = &s.subagents[0];
@@ -1028,7 +1093,7 @@ pub(crate) mod tests {
         let session_dir = dir.path().join("p/s");
         fs::create_dir_all(&session_dir).unwrap();
         fs::write(session_dir.join("updates.jsonl"), "").unwrap();
-        let (events, facts) = session(&session_dir.join("updates.jsonl"), &[]).unwrap();
+        let (events, facts) = session(&session_dir.join("updates.jsonl"), &[], None).unwrap();
         assert!(events.is_empty() && facts.is_none());
         assert_eq!(session_bytes(&session_dir.join("updates.jsonl"), &[]), 0);
     }
