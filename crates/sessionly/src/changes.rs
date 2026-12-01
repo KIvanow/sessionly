@@ -872,14 +872,13 @@ fn shell(
         .find(|i| changed(i))
         .map(|&i| look.marks[i].seen.at);
     // Where others work too, a command that took a while, or ran beside
-    // another session or another of this session's own, changed for sure
-    // only what its text says.
+    // another session, changed for sure only what its text says.
     let by_text = command.sure
         && first.is_some_and(|first| {
             // From when the look before began to the end of this one: a
             // file saved while either was under way is in it.
             let took = now.saturating_sub(first) + began.elapsed().as_millis() as u64;
-            took > QUICK_MS || look.running(now) || others_at_work(dir, &root, first, now)
+            took > QUICK_MS || others_at_work(dir, &root, first, now)
         });
     // Its text as it began and as it ended: another hook may have changed it.
     let text = format!("{}\n{}", mine.command, command.text);
@@ -901,7 +900,9 @@ fn shell(
                 .max()
                 .unwrap_or(mine.seen.at)
                 / 1000;
-            from.head != to.head
+            // Where the files stayed as they were, there is nothing to tell.
+            from.tree != to.tree
+                && from.head != to.head
                 && !match git.made_since(from.head.as_deref(), to.head.as_deref(), since) {
                     Ok(made) => made,
                     // Unknown: told by no one now, and left for another to tell.
@@ -2820,10 +2821,8 @@ mod tests {
     }
 
     #[test]
-    fn a_quick_command_beside_another_of_the_session_tells_only_its_own() {
+    fn a_start_never_ended_leaves_a_quick_command_counted_whole() {
         let repo = Repo::new();
-        let line = "a line long enough to tell whose it is";
-        let writes = format!("cat > b.txt <<'EOF'\n{line}\nEOF\nsleep 5");
         let at = |id: &str, command: &str, ended: bool, now: u64| {
             let event = Event::Shell {
                 root: &repo.root,
@@ -2835,14 +2834,29 @@ mod tests {
             step(&repo.dir, event, now)
         };
         let t = repo.now.get() + 100_000;
-        assert_eq!(at("writes", &writes, false, t), None);
-        assert_eq!(at("ls", "ls", false, t + 100), None);
-        repo.write("b.txt", &format!("{line}\n"));
-        assert_eq!(at("ls", "ls", true, t + 600), None);
+        // Turned down: its end never comes.
+        assert_eq!(at("denied", "rm -rf build", false, t), None);
+        let sed = "sed -i s/two/2/ old.txt";
+        assert_eq!(at("sed", sed, false, t + 60_000), None);
+        repo.write("old.txt", "one\n2\n");
         assert_eq!(
-            repo.changes(at("writes", &writes, true, t + 5000)),
-            [file("b.txt", "A", &[&format!("+{line}")])]
+            repo.changes(at("sed", sed, true, t + 60_500)),
+            [file("old.txt", "M", &["-two", "+2"])]
         );
+    }
+
+    #[test]
+    fn a_commit_that_changes_no_file_says_nothing() {
+        let repo = Repo::new();
+        repo.git(&["branch", "older"]);
+        repo.write("hello.py", "def greet():\n    pass\n");
+        repo.commit("second");
+        let at = |id: &str, ended: bool, now: u64| shell_at(&repo, &repo.root, id, ended, now);
+        let t = repo.now.get() / 1000 * 1000 + 100_000;
+        assert_eq!(at("a", false, t), None);
+        // HEAD moves to a commit made long before, and every file is as it was.
+        repo.git(&["reset", "--quiet", "--soft", "older"]);
+        assert_eq!(at("a", true, t + 1000), None);
     }
 
     #[test]
