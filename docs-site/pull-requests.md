@@ -853,7 +853,8 @@ stored, and at **Match again** where its lines can be matched again. None of the
     above its share). A turn run from such a worktree names its branch, and
     then that pull request is charged what its branches say: the names cannot tell how much
     of its work they missed. A server charges the sessions it holds again, as it starts,
-    when this way of charging changes. A report from an Action too old to say what the pull
+    when this way of charging changes, and every hour those an older one beside it, while
+    it is replaced, charged again its own way. A report from an Action too old to say what the pull
     request is based on is taken to be based on `main` or `master`. A Claude Code session
     uploaded before turns were kept by branch is charged whole, as the other agents' are,
     until its machine uploads it again.

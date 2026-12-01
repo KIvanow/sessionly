@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { countHashedLines, migrationAt, openDb, type Db } from "../src/db.ts";
 import { DEFAULT_ORG } from "../src/auth.ts";
 import { newOrg, testDb, testDbUrl, tokenFor } from "./helpers.ts";
-import { attribute, breakdown, charge, chargeAgain, CHARGED_AS, CURRENT_ACTION, MAX_ROUND_AUTHORS, MAX_ROUND_NAMES, MAX_ROUNDS, type Claim, historyChange, holdPullSessions, MATCH_AT_ONCE, olderAction, type PullAt, splitReviews, unsplitPulls, UNKNOWN_REPORTER, UNWEIGHED, weigh, weighKept, weighKeptSome, writers, type SessionAt } from "../src/pulls.ts";
+import { attribute, breakdown, charge, chargeAgain, CHARGED_AS, CURRENT_ACTION, MAX_ROUND_AUTHORS, MAX_ROUND_NAMES, MAX_ROUNDS, type Claim, historyChange, holdPullSessions, MATCH_AT_ONCE, olderAction, type PullAt, splitReviews, unsplitPulls, UNCHARGED, UNKNOWN_REPORTER, UNWEIGHED, weigh, weighKept, weighKeptSome, writers, type SessionAt } from "../src/pulls.ts";
 import { unionLines } from "../src/contributed.ts";
 
 // Hashes are 16 hex digits; these stand for lines.
@@ -1726,6 +1726,10 @@ test("a line opened in two pull requests survives once between them, wherever it
   assert.equal(await weighAll(), 0);
   const [back] = await db.query(`SELECT charged_usd, charged_as_usd FROM pull_sessions WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
   assert.deepEqual([Number(back!.charged_usd), Number(back!.charged_as_usd)], [Number(charged!.charged_usd), Number(charged!.charged_usd)]);
+  // one charged by a later way is left as it is: a server from before does not undo it
+  await db.query(`UPDATE pull_sessions SET charged_as = $3 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id, CHARGED_AS + 1]);
+  assert.equal(await weighAll(), 0);
+  await db.query(`UPDATE pull_sessions SET charged_as = $3 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id, CHARGED_AS]);
   // and all of a repository's charged the way before, the ones charged nothing too, are charged again once
   await db.query(`UPDATE pull_sessions SET charged_as = 1 WHERE repo = $1`, [repo]);
   assert.equal(await weighAll(), 1);
@@ -1777,6 +1781,19 @@ test("a line opened in two pull requests survives once between them, wherever it
   await weighAll(1);
   const after = await db.query(`SELECT session_id, opened_kept FROM pull_sessions WHERE session_id IN ('c-old', 'c-solo') ORDER BY session_id`);
   assert.deepEqual(after.map((row) => [row.session_id, Number(row.opened_kept)]), [["c-old", 0], ["c-solo", 5]]);
+  // the hour's looking for those a server from before charged again passes over one that weighing
+  // leaves as it was (what it opened with not kept): it would be met every hour
+  await db.query(`UPDATE pull_sessions SET charged_usd = 999 WHERE session_id = 'c-solo'`);
+  const recharge = async () => {
+    let batches = 0;
+    let next: SessionAt | null = null;
+    while ((next = await db.asOrg(DEFAULT_ORG, (tx): Promise<SessionAt | null> => weighKeptSome(tx, next, 1, UNCHARGED)))) batches += 1;
+    return batches;
+  };
+  assert.equal(await recharge(), 1);
+  assert.equal(await recharge(), 0);
+  const stuck = await db.query(`SELECT DISTINCT s.session_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE ${UNWEIGHED}`);
+  assert.deepEqual(stuck.map((row) => row.session_id), ["c-halves"]);
 });
 
 test("a session's cost is split between the pull requests it has lines in by what it contributed to each", () => {
@@ -1849,6 +1866,9 @@ test("a session's cost is split between the pull requests it has lines in by wha
     row("c", lines("c.ts", 12, 13)),
   ]);
   assert.ok(hair.reduce((sum, one) => sum! + one!, 0)! <= 6.37);
+  // and of one that names no branch, shared by lines
+  const sevenths = charge({ cost_usd: 790.09, by_branch: null }, [1, 2, 3, 4, 5, 6, 7].map((n) => row(`p${n}`, lines(`${n}.ts`, n))));
+  assert.ok(sevenths.reduce((sum, one) => sum! + one!, 0)! <= 790.09);
   // turns that add up to more than was spent, with no such one beside them: what the branches say,
   // brought down alike, nine and three to six and two
   assert.deepEqual(usd(charge({ cost_usd: 8, by_branch: [{ branch: "a", usd: 9 }, { branch: "b", usd: 3 }] }, [row("a", lines("a.ts", 1)), row("b", lines("b.ts", 2))])), [6, 2]);

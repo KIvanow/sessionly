@@ -559,6 +559,7 @@ export function charge(
   // What each would be charged of a session that names no branches.
   const whole = rows.map(() => 0);
   byLines(cost, every, whole);
+  whole.splice(0, whole.length, ...atMost(cost, whole));
   // Turns that name no branch at all say no more than a session that names none.
   if (named.size === 0) return whole;
   const basedOn = (row: (typeof rows)[number], branch: string) => (row.base_ref != null ? row.base_ref === branch : DEFAULT_BASES.includes(branch));
@@ -1827,7 +1828,7 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
   const rows = await db.query(
     `SELECT o.repo, o.number, o.machine_id, o.source, o.session_id, o.lines, o.weight, o.matched,
             o.opened_lines, o.opened_weight, o.opened_matched, o.opened_kept, o.opened_here, o.contributed, o.contributed_lines,
-            o.charged_usd, o.charged_as, o.charged_as_usd, r.state <> 'closed' AS live, r.first_event = 'opened' AS from_open, r.head_ref, r.base_ref
+            o.charged_usd, ${chargedNow("o")} AS charged_now, r.state <> 'closed' AS live, r.first_event = 'opened' AS from_open, r.head_ref, r.base_ref
      FROM jsonb_to_recordset($2::jsonb) AS k(machine_id text, source text, session_id text)
      JOIN pull_sessions o ON o.org_id = $1 AND o.machine_id = k.machine_id AND o.source = k.source AND o.session_id = k.session_id
      JOIN pull_requests r ON r.org_id = o.org_id AND r.repo = o.repo AND r.number = o.number
@@ -1910,9 +1911,7 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
         unchanged(row.opened_here, here) &&
         row.contributed_lines != null &&
         unchanged(row.charged_usd, charged[i]!) &&
-        row.charged_as === CHARGED_AS &&
-        // (the same to the bit, as `UNWEIGHED` asks, or it is met again and again)
-        (row.charged_as_usd == null ? row.charged_usd == null : row.charged_usd != null && num(row.charged_as_usd) === num(row.charged_usd))
+        row.charged_now === true
       )
         return;
       changed.push({
@@ -1967,14 +1966,24 @@ export async function chargeSession(db: OrgDb, key: SessionKey): Promise<void> {
 }
 
 /**
+ * A session of a pull request (`pull_sessions` as `t`) charged as `charge`
+ * works now, or by a later way (a server from before leaves what a later
+ * one charged as it is), and not charged again since by a server from
+ * before: that leaves what this one came to (`charged_as_usd`) as it was.
+ */
+const chargedNow = (t: string) => `coalesce(${t}.charged_as >= ${CHARGED_AS} AND ${t}.charged_as_usd IS NOT DISTINCT FROM ${t}.charged_usd, false)`;
+
+/** A session of a pull request (`pull_sessions s`) to be charged again: not charged as `chargedNow` says. */
+export const UNCHARGED = `NOT ${chargedNow("s")}`;
+
+/**
  * A session of a pull request (`pull_sessions s`, of `pull_requests r`) kept
  * before something `weighAgain` works out was: what its opening lines still
- * there count as, or what it contributed and is charged, or charged another
- * way than `charge` has now (`CHARGED_AS`), or charged again since by a
- * server from before (it left what this one came to as it was).
+ * there count as, or what it contributed and is charged, or charged as
+ * `UNCHARGED` says.
  */
 export const UNWEIGHED = `(r.first_event = 'opened' AND s.opened_matched IS NOT NULL AND s.opened_kept IS NULL) OR s.contributed_lines IS NULL
-  OR s.charged_as IS DISTINCT FROM ${CHARGED_AS} OR s.charged_as_usd IS DISTINCT FROM s.charged_usd`;
+  OR ${UNCHARGED}`;
 
 /** A session, as `weighKeptSome` goes through them in order. */
 export type SessionAt = { machine_id: string; source: string; session_id: string };
@@ -1987,12 +1996,13 @@ export type SessionAt = { machine_id: string; source: string; session_id: string
  * after `after`, in order, one transaction a time, so that the
  * organisation's reports wait for no more than one. The last one
  * taken, for the next call to go on from, or null when none is left. One
- * that weighing leaves as it was is not met again.
+ * that weighing leaves as it was is not met again. Those `which` says
+ * are of these, `UNWEIGHED` unless said.
  */
-export async function weighKeptSome(db: OrgDb, after: SessionAt | null = null, atOnce = 50): Promise<SessionAt | null> {
+export async function weighKeptSome(db: OrgDb, after: SessionAt | null = null, atOnce = 50, which = UNWEIGHED): Promise<SessionAt | null> {
   const some = await db.query<SessionAt>(
     `SELECT DISTINCT s.machine_id, s.source, s.session_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number)
-     WHERE s.org_id = $1 AND (${UNWEIGHED})
+     WHERE s.org_id = $1 AND (${which})
        AND ($2::jsonb IS NULL OR (s.machine_id, s.source, s.session_id) >
              ($2::jsonb->>'machine_id', $2::jsonb->>'source', $2::jsonb->>'session_id'))
      ORDER BY s.machine_id, s.source, s.session_id LIMIT $3`,
