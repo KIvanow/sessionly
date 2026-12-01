@@ -5292,10 +5292,13 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
         world.measure_for(T0 + 8 * DAY, budget);
         assert_eq!(world.target("b").failures, 0, "taken for too slow");
         assert!(world.at("b", "7d").is_some(), "left no time");
-        // And the first repository's readings did fail: the newest session
-        // is read on another sync, not taken for too slow.
+        // And the first repository was not read whole: the newest session is
+        // read on another sync, not taken for too slow, and the oldest waits.
+        // (On a machine too slow to reach the failing command in 2 s, the
+        // first reading is cut short instead, which leaves the same.)
         assert!(world.at("s7", "7d").is_none(), "no reading failed");
         assert_eq!(world.target("s7").failures, 0);
+        assert_eq!(world.target("s0").failures, 1);
     }
 
     #[cfg(unix)]
