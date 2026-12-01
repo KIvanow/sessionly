@@ -17,50 +17,47 @@ use std::path::{Path, PathBuf};
 /// Longer than any version; what is longer is not one.
 const MOST: usize = 64;
 
-/// What a binary's name says it was built for, after its version: a system
-/// or a processor, whichever comes first (`linux-x86_64`, `aarch64-apple-darwin`).
-const PLATFORMS: &[&str] = &[
-    "linux", "darwin", "macos", "apple", "windows", "win32", "pc", "unknown", "freebsd", "x86_64",
-    "amd64", "x64", "aarch64", "arm64", "armv7", "i686",
-];
-
-/// How the part of a version after its numbers begins, where it has one. A
-/// name whose platform is none of `PLATFORMS` is told from a version by this.
+/// How the part of a version after its numbers begins, where it has one
+/// (`alpha.2`). What follows the numbers in a file's name and begins some
+/// other way is not of the version: what it was built for, as a rule.
 const BEFORE_RELEASE: &[&str] = &[
     "alpha", "beta", "rc", "pre", "preview", "dev", "nightly", "canary",
 ];
+
+/// What the link to the Grok in use is called in its `bin`: `agent` is the
+/// one Grok's own docs say an update moves.
+const LINKS: &[&str] = &["grok", "grok.exe", "agent", "agent.exe"];
 
 /// The version of the Grok CLI installed with `grok_home` as its folder
 /// (`$GROK_HOME`, else `~/.grok`), or none where it cannot be told.
 ///
 /// Grok writes the version it runs as to `.metadata_version` as it starts,
-/// beside the docs it unpacks: that is the one a hook is called by, however
-/// it was installed, and the only thing to go by when it is a system package.
-/// Without that file, its own installer and npm keep the binary under a name
-/// with its version (`grok-<version>-<platform>`, `grok-<version>`) and point
-/// `bin/grok` at the one to start next. The file is gone by first: a link may
-/// be left from an install no longer used, or moved by an update while the
-/// Grok that calls the hook still runs as the version before.
+/// beside the docs it unpacks, however it was installed: that is all there
+/// is to go by when it is a system package. Without that file, its own
+/// installer and npm keep the binary under a name with its version and point
+/// a link in `bin` at the one to start next (see `linked`).
+///
+/// Neither says which Grok calls the hook. Every Grok with this folder
+/// writes the one file, and a link is moved by an update: a Grok left open
+/// while a newer one is installed and started is taken for the newer one by
+/// a session it starts after that. Only asking the Grok that runs would
+/// tell, and nothing is run here.
 pub fn grok_version(grok_home: &Path) -> Option<String> {
     let bin = grok_home.join("bin");
-    written(&grok_home.join(".metadata_version")).or_else(|| {
-        ["grok", "grok.exe"]
-            .iter()
-            .find_map(|name| linked(&bin.join(name)))
-    })
+    written(&grok_home.join(".metadata_version"))
+        .or_else(|| LINKS.iter().find_map(|name| linked(&bin.join(name))))
 }
 
-/// The version in the name of the file `link` points at. A link to a name
-/// with no version in it (`grok-latest`) is followed once more. One that
-/// leads to no file is of an install that is gone.
+/// The version in where `link` leads, through however many links: in the
+/// file's name (`grok-0.1.203-linux-x86_64`, `grok-1.0.97`) or else its
+/// folder's (`versions/1.0.77/grok`). One that leads to no file is of an
+/// install that is gone. No further up is looked: a folder above may be
+/// named for the version of something else.
 fn linked(link: &Path) -> Option<String> {
-    let target = fs::read_link(link).ok()?;
-    fs::metadata(link).ok()?;
-    let named = |path: &Path| version_from_binary_name(&path.file_name()?.to_string_lossy());
-    named(&target).or_else(|| {
-        let alias = link.parent()?.join(&target);
-        named(&fs::read_link(alias).ok()?)
-    })
+    fs::read_link(link).ok()?;
+    let file = fs::canonicalize(link).ok()?;
+    let named = |path: &Path| version_in_name(&path.file_name()?.to_string_lossy());
+    named(&file).or_else(|| named(file.parent()?))
 }
 
 /// The version a file holds and nothing else, as `.metadata_version` does.
@@ -74,29 +71,48 @@ fn written(path: &Path) -> Option<String> {
     version(text.trim())
 }
 
-/// `grok-0.1.203-linux-x86_64` is `0.1.203`, `grok-0.1.220-alpha.2-darwin-arm64`
-/// is `0.1.220-alpha.2`, and `grok-1.0.97`, as npm names it, is `1.0.97`: the
-/// version is what comes before the platform, or all of it where there is
-/// none. What is left of a platform this does not know is no version.
-fn version_from_binary_name(name: &str) -> Option<String> {
-    let rest = name.strip_prefix("grok-")?;
-    let rest = rest.strip_suffix(".exe").unwrap_or(rest);
-    let parts: Vec<&str> = rest.split('-').collect();
-    let platform = parts
-        .iter()
-        .position(|part| PLATFORMS.contains(part))
-        .unwrap_or(parts.len());
-    // Its numbers, and at most what it is before: more is of a platform not known.
-    let known = match parts[..platform] {
-        [_] => true,
-        [_, before_release] => {
-            let first = before_release.split('.').next().unwrap_or_default();
-            let word = first.trim_end_matches(|c: char| c.is_ascii_digit());
-            word.is_empty() || BEFORE_RELEASE.contains(&word.to_ascii_lowercase().as_str())
-        }
-        _ => false,
+/// The first version in a name: `0.1.203` in `grok-0.1.203-linux-x86_64`,
+/// `0.1.220-alpha.2` in `grok-0.1.220-alpha.2-darwin-arm64`, `1.0.97` in
+/// `grok-1.0.97`. Its numbers stand apart from what is before them, and what
+/// follows them is the version's only where it begins as such a part does.
+fn version_in_name(name: &str) -> Option<String> {
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    let bytes = name.as_bytes();
+    let joined =
+        |at: usize| at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'.');
+    // Apart from what is before them, but for a `v` that is.
+    let apart = |at: usize| !joined(at) || (bytes[at - 1] == b'v' && !joined(at - 1));
+    let start = (0..bytes.len()).find(|&at| bytes[at].is_ascii_digit() && apart(at))?;
+    // Numbers with dots between, to the last dot that has a number after it.
+    let mut end = start;
+    while end < bytes.len()
+        && (bytes[end].is_ascii_digit()
+            || (bytes[end] == b'.' && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)))
+    {
+        end += 1;
+    }
+    let numbers = &name[start..end];
+    let rest = &name[end..];
+    // Then nothing, another part, or the file's ending.
+    let ending = |rest: &str| {
+        rest.strip_prefix('.')
+            .is_some_and(|ending| ending.bytes().all(|b| b.is_ascii_alphabetic()))
     };
-    version(&parts[..platform].join("-")).filter(|_| known)
+    if !(rest.is_empty() || rest.starts_with(['-', '_', '+']) || ending(rest)) {
+        return None;
+    }
+    let before_release = rest.strip_prefix('-').and_then(|after| {
+        let part = after.split('-').next().unwrap_or_default();
+        let first = part.split('.').next().unwrap_or_default();
+        let word = first.trim_end_matches(|c: char| c.is_ascii_digit());
+        BEFORE_RELEASE
+            .contains(&word.to_ascii_lowercase().as_str())
+            .then_some(part)
+    });
+    match before_release {
+        Some(part) => version(&format!("{numbers}-{part}")),
+        None => version(numbers),
+    }
 }
 
 /// `text` if it reads as a version: two to four numbers with dots between,
@@ -117,8 +133,13 @@ fn version(text: &str) -> Option<String> {
     reads.then(|| text.to_string())
 }
 
+/// Where the versions sessions of `source` started on are kept, in Sessionly's folder.
+pub fn dir(data_dir: &Path, source: &str) -> PathBuf {
+    data_dir.join("agent-versions").join(source)
+}
+
 /// The file the version a session started on is kept in, in a source's
-/// directory of them: the version and nothing else.
+/// directory of them (`dir`): the version and nothing else.
 pub fn file(dir: &Path, stem: &str) -> PathBuf {
     dir.join(stem)
 }
@@ -154,51 +175,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_binary_s_name_says_its_version() {
+    fn a_name_says_its_version() {
         let cases = [
             ("grok-0.1.203-linux-x86_64", Some("0.1.203")),
             ("grok-1.0.77-darwin-arm64", Some("1.0.77")),
             ("grok-0.1.220-alpha.2-linux-x86_64", Some("0.1.220-alpha.2")),
             ("grok-1.0.77-linux-x86_64-musl", Some("1.0.77")),
             ("grok-1.0.77-windows-x86_64.exe", Some("1.0.77")),
-            // as npm names it: no platform
+            // as npm names it: nothing after the version
             ("grok-1.0.97", Some("1.0.97")),
             ("grok-0.1.220-alpha.4", Some("0.1.220-alpha.4")),
             ("grok-2.0.0-rc.1", Some("2.0.0-rc.1")),
-            ("grok-2.0.0-rc1", Some("2.0.0-rc1")),
-            ("grok-2.0.0-20261201", Some("2.0.0-20261201")),
-            // the processor before the system
+            ("grok-2.0.0-rc1.exe", Some("2.0.0-rc1")),
+            ("grok-2.0.0-Beta.3-win-x64", Some("2.0.0-Beta.3")),
+            // What it was built for is not of the version, known or not, in any order.
             ("grok-1.0.77-aarch64-apple-darwin", Some("1.0.77")),
-            ("grok-1.0.77-arm64-darwin", Some("1.0.77")),
-            ("grok-1.0.77-amd64-linux", Some("1.0.77")),
             (
                 "grok-2.0.0-rc.1-x86_64-unknown-linux-gnu",
                 Some("2.0.0-rc.1"),
             ),
-            ("grok-2.0.0-freebsd-aarch64-musl", Some("2.0.0")),
-            // A platform this knows no part of is not taken for the version's end.
-            ("grok-2.0.0-plan9-riscv64", None),
-            ("grok-2.0.0-rc.1-plan9-riscv64", None),
+            ("grok-2.0.0-386-linux", Some("2.0.0")),
+            ("grok-2.0.0-plan9-riscv64", Some("2.0.0")),
+            ("grok-2.0.0-rc.1-plan9-riscv64", Some("2.0.0-rc.1")),
+            ("grok-1.0.77-linux-x86_64.bak", Some("1.0.77")),
+            ("grok_v1.0.77", Some("1.0.77")),
+            // a folder named for it
+            ("1.0.77", Some("1.0.77")),
+            ("v1.0.77", Some("1.0.77")),
+            ("rev1.0.77", None),
             ("grok-latest", None),
-            ("grok-latest-linux-x86_64", None),
             ("grok-linux-x86_64", None),
-            ("grok-", None),
             ("grok", None),
             ("", None),
-            ("claude-1.0.0-linux-x86_64", None),
             ("grok-1.0 7-linux-x86_64", None),
+            ("grok-1.0.77.tar.gz", None),
             ("grok-1-linux-x86_64", None),
             ("grok-1.0.x-linux-x86_64", None),
+            ("grok-1.0.77beta-linux", None),
+            ("grok-1.2.3.4.5-linux", None),
+            ("node18.2", None),
         ];
         for (name, expected) in cases {
-            assert_eq!(
-                version_from_binary_name(name).as_deref(),
-                expected,
-                "{name}"
-            );
+            assert_eq!(version_in_name(name).as_deref(), expected, "{name}");
         }
         let long = format!("grok-1.{}-linux-x86_64", "0".repeat(MOST));
-        assert_eq!(version_from_binary_name(&long), None);
+        assert_eq!(version_in_name(&long), None);
     }
 
     /// `home/bin/<name>` pointing at `target`, which is there, as an install in use is.
@@ -238,13 +259,24 @@ mod tests {
         link(home, "grok-latest", "../downloads/grok-0.2.5-linux-x86_64");
         assert_eq!(grok_version(home).as_deref(), Some("0.2.5"));
 
+        // through more links than one, to a folder named for it, by the
+        // name Grok's docs give the link
+        link(home, "grok-stable", "../versions/0.2.6/grok");
+        link(home, "grok-latest", "grok-stable");
+        assert_eq!(grok_version(home).as_deref(), Some("0.2.6"));
+        fs::remove_file(home.join("bin/grok")).unwrap();
+        assert_eq!(grok_version(home), None);
+        link(home, "agent", "grok-latest");
+        assert_eq!(grok_version(home).as_deref(), Some("0.2.6"));
+        fs::remove_file(home.join("bin/agent")).unwrap();
+
         // The install it was of is gone: the link says nothing of what runs now.
         link(home, "grok", "../downloads/grok-0.3.0-linux-x86_64");
         fs::remove_file(home.join("downloads/grok-0.3.0-linux-x86_64")).unwrap();
         assert_eq!(grok_version(home), None);
 
         // not a link: nothing is run to ask it
-        fs::remove_file(home.join("bin/grok")).unwrap();
+        let _ = fs::remove_file(home.join("bin/grok"));
         fs::write(home.join("bin/grok"), "#!/bin/sh\n").unwrap();
         assert_eq!(grok_version(home), None);
 

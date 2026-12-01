@@ -59,7 +59,7 @@ impl SourceDirs {
             imported: data_dir.join("imported").join(source),
             facts: data_dir.join("transcript-facts").join(source),
             worktrees: data_dir.join("worktrees").join(source),
-            versions: data_dir.join("agent-versions").join(source),
+            versions: crate::installed::dir(data_dir, source),
         }
     }
 }
@@ -241,6 +241,23 @@ fn permission_requests<'a>(captures: impl Iterator<Item = &'a PathBuf>) -> u64 {
     asked
 }
 
+/// The version the hooks kept as a session started (see `installed`), where
+/// there is one. Grok's hooks are not told of a subagent's own session
+/// starting: while one stands alone it has the version of the session that
+/// started it, which the importer noted (`import_grok::parents`).
+fn kept_version(dirs: &SourceDirs, stem: &str) -> Option<String> {
+    let kept = |stem: &str| crate::installed::noted(&crate::installed::file(&dirs.versions, stem));
+    kept(stem).or_else(|| {
+        if dirs.source != crate::paths::GROK {
+            return None;
+        }
+        let stem_of = |id: &String| crate::capture::file_stem(Some(id));
+        let parents = crate::import_grok::parents(&dirs.imported);
+        let (_, parent) = parents.iter().find(|(child, _)| stem_of(child) == stem)?;
+        kept(&stem_of(parent))
+    })
+}
+
 /// Build a session from its hook capture, its import, or both.
 ///
 /// For Claude Code a capture that saw the session from its start is the
@@ -255,6 +272,7 @@ fn permission_requests<'a>(captures: impl Iterator<Item = &'a PathBuf>) -> u64 {
 /// session that spawned it (`subagent_raw`).
 fn build(
     dirs: &SourceDirs,
+    stem: &str,
     raw: Option<&PathBuf>,
     imported: Option<&PathBuf>,
     subagent_raw: &[PathBuf],
@@ -281,6 +299,12 @@ fn build(
             if raw.is_some() || !subagent_raw.is_empty() {
                 built.session.counts.permission_requests =
                     permission_requests(raw.into_iter().chain(subagent_raw));
+            }
+        }
+        // What the agent's files do not say of its version, the hooks may have kept.
+        if let Some(built) = &mut built {
+            if built.session.agent_version.is_none() {
+                built.session.agent_version = kept_version(dirs, stem);
             }
         }
         return Ok(built);
@@ -413,15 +437,9 @@ impl Pass<'_> {
             }
         }
         let source = raw.or(imported).cloned().unwrap_or_default();
-        Ok(match build(self.dirs, raw, imported, subagent_raw) {
+        Ok(match build(self.dirs, stem, raw, imported, subagent_raw) {
             Ok(Some(mut built)) => {
                 built.session.machine_id = self.machine_id.to_string();
-                // Grok's files do not say its version: what the hooks kept as
-                // the session started does, whatever became of its capture.
-                if self.dirs.source == crate::paths::GROK && built.session.agent_version.is_none() {
-                    let kept = crate::installed::file(&self.dirs.versions, stem);
-                    built.session.agent_version = crate::installed::noted(&kept);
-                }
                 // Files are named after their session. Anything else (a copy,
                 // a renamed file) must not overwrite the real session.
                 let expected = crate::capture::file_stem(Some(&built.session.session_id));
@@ -966,10 +984,17 @@ mod tests {
         assert_eq!(sync(&mut anew, false), (2, 0));
         assert_eq!(version(&anew, "g1").as_deref(), Some("1.0.77"));
 
+        // A subagent standing alone has the version of the session that started it.
+        fs::write(dirs.raw.join("r1.jsonl"), line("r1", None)).unwrap();
+        let parents = BTreeMap::from([("r1".to_string(), "g1".to_string())]);
+        crate::import_grok::save_parents(&dirs.imported, &parents).unwrap();
+        sync(&mut ledger, false);
+        assert_eq!(version(&ledger, "r1").as_deref(), Some("1.0.77"));
+
         // What is kept cannot be read: the session is built all the same, with none.
         fs::remove_file(&kept).unwrap();
         fs::create_dir(&kept).unwrap();
-        assert_eq!(sync(&mut ledger, true), (2, 0));
+        assert_eq!(sync(&mut ledger, true), (3, 0));
         assert_eq!(version(&ledger, "g1"), None);
     }
 

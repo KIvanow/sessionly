@@ -185,32 +185,31 @@ fn where_it_runs(record: &mut Value) {
     installed_version(&data_dir, record, crate::paths::grok_home);
 }
 
-/// What Grok says a session's start is, where it is a new one. A saved
-/// session opened again starts too (`load`), with whatever Grok is installed by then.
-const NEW_SESSION: &[&str] = &["new", "startup"];
-
 /// Grok says its version neither in its session files nor to its hooks, so
 /// as a Grok session starts the one installed here is kept for it (see
 /// `installed`), in a file of the session's own and not in the record. A
 /// session is built with it from there (`sync`). Only a new session's start
-/// is gone by: one the hooks first see partway, or opened again later, may
-/// have started on another version, and has none.
+/// is gone by (`new`, of the two Grok names: a saved session opened again
+/// starts too, as `load`, with whatever Grok is installed by then). One the
+/// hooks first see partway, or opened again later, may have started on
+/// another version, and has none.
 fn installed_version(data_dir: &Path, record: &Value, grok_home: impl FnOnce() -> Option<PathBuf>) {
     let new = record["source"] == crate::paths::GROK
         && record["hook"] == "SessionStart"
-        && record["payload"]["source"]
-            .as_str()
-            .is_some_and(|source| NEW_SESSION.contains(&source));
+        && record["payload"]["source"] == "new";
     let Some(session_id) = record["session_id"].as_str().filter(|_| new) else {
         return;
     };
-    if let Some(version) = grok_home().and_then(|home| crate::installed::grok_version(&home)) {
-        let dir = crate::sync::SourceDirs::in_data_dir(data_dir, crate::paths::GROK).versions;
-        // A hook must not fail: without the file the session has no version.
-        let _ = crate::installed::note(
-            &crate::installed::file(&dir, &file_stem(Some(session_id))),
-            &version,
-        );
+    let Some(version) = grok_home().and_then(|home| crate::installed::grok_version(&home)) else {
+        return;
+    };
+    let dir = crate::installed::dir(data_dir, crate::paths::GROK);
+    let kept = crate::installed::file(&dir, &file_stem(Some(session_id)));
+    if let Err(err) = crate::installed::note(&kept, &version) {
+        // As a capture that failed is: a session starts once, and this is
+        // all that says why it has no version.
+        let line = format!("{} agent version: {err:#}\n", Utc::now().to_rfc3339());
+        let _ = append(&data_dir.join("raw").join("_errors.log"), line.as_bytes());
     }
 }
 
@@ -532,6 +531,7 @@ mod tests {
         for payload in [claude, grok] {
             capture(&data.join("raw"), &mut payload.as_bytes(), "t", unasked).unwrap();
         }
+        assert_eq!((kept("c1"), kept("g5")), (None, None));
         assert!(!data.join("agent-versions/claude-code").exists());
 
         // Where it cannot be told the event is stored all the same, with none kept.
@@ -542,6 +542,14 @@ mod tests {
         let (path, _) = capture(&data.join("raw"), &mut start.as_bytes(), "t", nowhere).unwrap();
         assert!(path.exists());
         assert_eq!(kept("g6"), None);
+
+        // Kept nowhere, it is said why: the session starts only once.
+        installed("1.0.90");
+        fs::remove_dir_all(data.join("agent-versions")).unwrap();
+        fs::write(data.join("agent-versions"), "in the way").unwrap();
+        event("g7", "SessionStart", Some("new"));
+        let errors = fs::read_to_string(data.join("raw/_errors.log")).unwrap();
+        assert!(errors.contains("agent version"), "{errors}");
     }
 
     #[test]

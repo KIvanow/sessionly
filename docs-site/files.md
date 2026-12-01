@@ -17,6 +17,7 @@ Files and folders there are created readable only by you (0600 and 0700).
 | `imported/<tool>/<session>.jsonl` | Sessions rebuilt by `sessionly import`. See [Past sessions](past-sessions.md). |
 | `transcript-facts/<tool>/<session>.json` | Cost, usage, models and branch kept from a transcript, which the agent may delete. |
 | `worktrees/<tool>/<session>.jsonl` | The other worktrees of its repository a session's files were in, and the repository, noted while they were there. See [What an upload contains](upload-contents.md). |
+| `agent-versions/<tool>/<session>` | The version of the agent a session started on, where only the hooks could note it: [Grok](cursor-and-grok.md)'s. |
 | `ledger.db` | The ledger (SQLite): one record a session. See [The session record](session-record.md). |
 | `snapshots/<session>/` | The comparison of the working tree around shell commands, while a session runs. See [Shell edits](shell-edits.md). |
 | `auto.log`, `auto.log.old` | A line for each [automatic sync](cli.md#automatic-sync). |
@@ -38,6 +39,10 @@ Files and folders there are created readable only by you (0600 and 0700).
   rebuild while the worktrees are there notes them again. Once they are removed, a rebuild
   without the file uploads their files by the paths they have on the disk, and they no
   longer match its pull requests.
+- **`agent-versions/` is a source too, of one thing:** the version of Grok a session started
+  on, kept as it started. Deleting a session's file there keeps the session, and the ledger
+  keeps the version until the session is next rebuilt. After that it has none: a session
+  starts once, and its version is not noted again.
 - **`config.json` holds the machine's id and the token.** Without it the machine gets a new
   id, and sessions uploaded again are new sessions to the server, beside the old ones.
 
