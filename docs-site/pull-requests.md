@@ -844,11 +844,20 @@ stored, and at **Match again** where its lines can be matched again. None of the
     another), the branch names are what is off there, not the work: that pull request is
     charged as the other agents' sessions are, its share of the whole session by lines, or
     what was spent on its base where that is more, while the session's other pull requests
-    are still charged what their branches say. (Where that comes to more than the session
-    cost, all are brought down alike.) A report from an Action too old to say what
-    the pull request is based on is taken to be based on `main` or `master`. A Claude Code
-    session uploaded before turns were kept by branch is charged whole, as the other
-    agents' are, until its machine uploads it again.
+    are still charged what their branches say. Where that comes to more than the session
+    cost, the branch names are what is off again: the work of such a pull request was spent
+    under another one's branch (a worktree on its own branch, say, while the turns ran from
+    the checkout of an earlier pull request's, so all they name is that one's). Such a pull
+    request keeps its share by lines, and the others are brought down, by what their
+    branches say, to what is left (and with them what such a one was charged of its base
+    above its share). A turn run from such a worktree names its branch, and
+    then that pull request is charged what its branches say: the names cannot tell how much
+    of its work they missed. A server charges the sessions it holds again, as it starts,
+    when this way of charging changes, and every hour those an older one beside it, while
+    it is replaced, charged again its own way. A report from an Action too old to say what the pull
+    request is based on is taken to be based on `main` or `master`. A Claude Code session
+    uploaded before turns were kept by branch is charged whole, as the other agents' are,
+    until its machine uploads it again.
   - **The cost of a line.** Divided by the agent lines the pull request has now (of the
     sessions that have a cost figure, a line that is in two pull requests counting in the
     one that had it first), the cost gives the cost of an agent line. The **cost of a line that got through

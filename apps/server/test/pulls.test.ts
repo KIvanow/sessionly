@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { countHashedLines, migrationAt, openDb, type Db } from "../src/db.ts";
 import { DEFAULT_ORG } from "../src/auth.ts";
 import { newOrg, testDb, testDbUrl, tokenFor } from "./helpers.ts";
-import { attribute, breakdown, charge, chargeAgain, CURRENT_ACTION, MAX_ROUND_AUTHORS, MAX_ROUND_NAMES, MAX_ROUNDS, type Claim, historyChange, holdPullSessions, MATCH_AT_ONCE, olderAction, type PullAt, splitReviews, unsplitPulls, UNKNOWN_REPORTER, weigh, weighKept, weighKeptSome, writers, type SessionAt } from "../src/pulls.ts";
+import { attribute, breakdown, charge, chargeAgain, CHARGED_AS, CURRENT_ACTION, MAX_ROUND_AUTHORS, MAX_ROUND_NAMES, MAX_ROUNDS, type Claim, historyChange, holdPullSessions, MATCH_AT_ONCE, olderAction, type PullAt, splitReviews, unsplitPulls, UNCHARGED, UNKNOWN_REPORTER, UNWEIGHED, weigh, weighKept, weighKeptSome, writers, type SessionAt } from "../src/pulls.ts";
 import { unionLines } from "../src/contributed.ts";
 
 // Hashes are 16 hex digits; these stand for lines.
@@ -1514,6 +1514,9 @@ test("what was spent on a pull request: its sessions' cost, split by the lines e
   // the lines of the one taken back are not kept past it, nor is what it was charged; that it had two is
   const kept = await db.query(`SELECT session_id, lines, matched IS NULL AND contributed IS NULL AS forgotten, charged_usd FROM pull_sessions WHERE repo = $1 AND number = 3 ORDER BY session_id`, [repo]);
   assert.deepEqual(kept.map((row) => [row.session_id, Number(row.lines), row.forgotten, row.charged_usd]), [["c-gone", 2, true, null], ["c-none", 3, false, null], ["c-whole", 5, false, 2]]);
+  // and it is not then taken to be charged another way, to be charged again
+  const [unweighed] = await db.query(`SELECT count(*) AS n FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE s.repo = $1 AND (${UNWEIGHED})`, [repo]);
+  assert.equal(Number(unweighed!.n), 0);
   const shares = Object.fromEntries(c.sessions.map((s: any) => [s.session_id, [s.hashed_lines, s.cost_share_usd]]));
   assert.deepEqual(shares, { "c-whole": [5, 2], "c-none": [3, null], "c-gone": [null, null] });
 
@@ -1709,6 +1712,36 @@ test("a line opened in two pull requests survives once between them, wherever it
   };
   assert.equal(await weighAll(), 1);
   assert.equal(await weighAll(), 0);
+  // one charged another way than now (before the way was kept, or as it was before it changed) is
+  // charged again, once
+  const [charged] = await db.query(`SELECT session_id, charged_usd FROM pull_sessions WHERE repo = $1 AND number = 1 AND charged_usd IS NOT NULL LIMIT 1`, [repo]);
+  await db.query(`UPDATE pull_sessions SET charged_usd = 999, charged_as = NULL WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
+  assert.equal(await weighAll(), 1);
+  assert.equal(await weighAll(), 0);
+  const [again] = await db.query(`SELECT charged_usd, charged_as FROM pull_sessions WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
+  assert.deepEqual([Number(again!.charged_usd), Number(again!.charged_as)], [Number(charged!.charged_usd), CHARGED_AS]);
+  // and one a server from before charged again its own way since: what it came to is not what this one's did
+  await db.query(`UPDATE pull_sessions SET charged_usd = 999 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
+  assert.equal(await weighAll(), 1);
+  assert.equal(await weighAll(), 0);
+  const [back] = await db.query(`SELECT charged_usd, charged_as_usd FROM pull_sessions WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
+  assert.deepEqual([Number(back!.charged_usd), Number(back!.charged_as_usd)], [Number(charged!.charged_usd), Number(charged!.charged_usd)]);
+  // one charged by a later way is left as it is: a server from before does not go through it again,
+  // even where that one was charged again since by a server from before that
+  await db.query(`UPDATE pull_sessions SET charged_as = $3, charged_usd = 999 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id, CHARGED_AS + 1]);
+  assert.equal(await weighAll(), 0);
+  // and where it charges it again itself, it leaves the way and what that came to, for the later one to find
+  await db.asOrg(DEFAULT_ORG, async (tx) => {
+    await holdPullSessions(tx);
+    await chargeAgain(tx, [{ machine_id: "m1", source: "claude-code", session_id: String(charged!.session_id) }]);
+  });
+  const [later] = await db.query(`SELECT charged_usd, charged_as, charged_as_usd FROM pull_sessions WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id]);
+  assert.deepEqual([Number(later!.charged_usd), Number(later!.charged_as), Number(later!.charged_as_usd)], [Number(charged!.charged_usd), CHARGED_AS + 1, Number(charged!.charged_usd)]);
+  await db.query(`UPDATE pull_sessions SET charged_as = $3 WHERE repo = $1 AND number = 1 AND session_id = $2`, [repo, charged!.session_id, CHARGED_AS]);
+  // and all of a repository's charged the way before, the ones charged nothing too, are charged again once
+  await db.query(`UPDATE pull_sessions SET charged_as = 1 WHERE repo = $1`, [repo]);
+  assert.equal(await weighAll(), 1);
+  assert.equal(await weighAll(), 0);
   assert.deepEqual([(await cost(1)).per_surviving_line_usd, (await cost(2)).per_surviving_line_usd], [0.6, null]);
   await db.query(`UPDATE pull_sessions SET opened_kept = NULL WHERE repo = $1 AND number = 2`, [repo]);
   assert.equal((await call(tokens.admin, "POST", "/prs/match", { repo, number: 2 })).status, 200);
@@ -1756,6 +1789,19 @@ test("a line opened in two pull requests survives once between them, wherever it
   await weighAll(1);
   const after = await db.query(`SELECT session_id, opened_kept FROM pull_sessions WHERE session_id IN ('c-old', 'c-solo') ORDER BY session_id`);
   assert.deepEqual(after.map((row) => [row.session_id, Number(row.opened_kept)]), [["c-old", 0], ["c-solo", 5]]);
+  // the hour's looking for those a server from before charged again passes over one that weighing
+  // leaves as it was (what it opened with not kept): it would be met every hour
+  await db.query(`UPDATE pull_sessions SET charged_usd = 999 WHERE session_id = 'c-solo'`);
+  const recharge = async () => {
+    let batches = 0;
+    let next: SessionAt | null = null;
+    while ((next = await db.asOrg(DEFAULT_ORG, (tx): Promise<SessionAt | null> => weighKeptSome(tx, next, 1, UNCHARGED)))) batches += 1;
+    return batches;
+  };
+  assert.equal(await recharge(), 1);
+  assert.equal(await recharge(), 0);
+  const stuck = await db.query(`SELECT DISTINCT s.session_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE ${UNWEIGHED}`);
+  assert.deepEqual(stuck.map((row) => row.session_id), ["c-halves"]);
 });
 
 test("a session's cost is split between the pull requests it has lines in by what it contributed to each", () => {
@@ -1800,8 +1846,60 @@ test("a session's cost is split between the pull requests it has lines in by wha
   assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3), 0, "develop"), row("renamed", lines("b.ts", 4, 5), 0, "develop")])), [6, 4]);
   // one of two lines in ten: a fifth of all it cost, and what was spent on main is still no one's
   assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3, 4, 5, 6, 7, 8), 0, "develop"), row("renamed", lines("b.ts", 9, 10), 0, "develop")])), [6, 2]);
-  // more than was spent between them: both are brought down alike (nine and four of ten)
-  assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3)), row("renamed", lines("b.ts", 4, 5), 0, "develop")])), [6.923077, 3.076923]);
+  // more than was spent between them (nine and four of ten): it is the names that are off, and the
+  // renamed one keeps its share by lines, two of five; the other has what is left
+  assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3)), row("renamed", lines("b.ts", 4, 5), 0, "develop")])), [6, 4]);
+  // one with what was spent on its base above its share is brought down with the others to that share
+  // and no further: three and a third kept, and the eight and a third over it brought to five
+  assert.deepEqual(
+    usd(charge(turns, [row("feat", lines("a.ts", 1, 2, 3), 0, "develop"), row("late", lines("b.ts", 4)), row("renamed", lines("c.ts", 5, 6), 0, "develop")])),
+    [4.090909, 2.575758, 3.333333],
+  );
+  // a renamed one of one line beside two whose branches say what they cost, far from their lines:
+  // it keeps its share, and the two keep what their branches say, brought down alike to what is left
+  const far = { cost_usd: 100, by_branch: [{ branch: "a", usd: 90 }, { branch: "b", usd: 10 }] };
+  const wide = (n: number, from: number) => Array.from({ length: n }, (_, k) => from + k);
+  assert.deepEqual(
+    usd(charge(far, [row("a", lines("a.ts", ...wide(10, 0))), row("b", lines("b.ts", ...wide(100, 100))), row("renamed", lines("c.ts", 999), 0, "develop")])),
+    [89.189189, 9.90991, 0.900901],
+  );
+  // all of them such ones: their shares by lines, never more than it cost, however they round
+  const thirds = charge({ cost_usd: 10, by_branch: [{ branch: "tmp", usd: 10 }] }, [row("x", lines("a.ts", 1)), row("y", lines("b.ts", 2)), row("z", lines("c.ts", 3))]);
+  assert.ok(thirds.reduce((sum, one) => sum! + one!, 0)! <= 10);
+  assert.deepEqual(usd(thirds), [3.333333, 3.333333, 3.333333]);
+  // nor where what the branches say, brought down, would round a hair over it
+  const hair = charge({ cost_usd: 6.37, by_branch: [{ branch: "a", usd: 14.19 }, { branch: "main", usd: 3.94 }] }, [
+    row("a", lines("a.ts", 1, 2, 3, 4, 5, 6)),
+    row("b", lines("b.ts", 7, 8, 9, 10, 11)),
+    row("c", lines("c.ts", 12, 13)),
+  ]);
+  assert.ok(hair.reduce((sum, one) => sum! + one!, 0)! <= 6.37);
+  // and of one that names no branch, shared by lines
+  const sevenths = charge({ cost_usd: 790.09, by_branch: null }, [1, 2, 3, 4, 5, 6, 7].map((n) => row(`p${n}`, lines(`${n}.ts`, n))));
+  assert.ok(sevenths.reduce((sum, one) => sum! + one!, 0)! <= 790.09);
+  // turns that add up to more than was spent, with no such one beside them: what the branches say,
+  // brought down alike, nine and three to six and two
+  assert.deepEqual(usd(charge({ cost_usd: 8, by_branch: [{ branch: "a", usd: 9 }, { branch: "b", usd: 3 }] }, [row("a", lines("a.ts", 1)), row("b", lines("b.ts", 2))])), [6, 2]);
+  // one session, eight pull requests, each from a worktree on its own branch while its turns ran from
+  // the checkout of the first: all they name is that one's branch, and main. Each is charged by its
+  // lines, as of a session that names none; before, the first was charged most of it
+  const checkout = { cost_usd: 790.09, by_branch: [{ branch: "outcome-linking", usd: 756.68 }, { branch: "main", usd: 33.41 }] };
+  const worktrees = [
+    row("outcome-linking", null, 4000, "main"),
+    row("outcome-linking-phase-2", null, 3134, "main"),
+    row("outcome-linking-phase-3", null, 2734, "main"),
+    row("outcome-linking-phase-4", null, 1000, "main"),
+    row("outcome-linking-phase-5", null, 800, "main"),
+    row("outcome-linking-phase-5-alerts", null, 1356, "main"),
+    row("release-0.10.0", null, 50, "main"),
+    row("demo-later-commits", null, 20, "main"),
+  ];
+  const cents = (charged: (number | null)[]) => charged.map((one) => one && Math.round(one * 100) / 100);
+  assert.deepEqual(cents(charge(checkout, worktrees)), [241.36, 189.11, 164.97, 60.34, 48.27, 81.82, 3.02, 1.21]);
+  assert.deepEqual(cents(charge(checkout, worktrees)), cents(charge({ cost_usd: 790.09, by_branch: null }, worktrees)));
+  // where what was spent on no pull request's branch can be the second's, nothing is over: the first
+  // keeps what was spent on its branch, and its share of main
+  assert.deepEqual(cents(charge({ cost_usd: 1390.09, by_branch: [...checkout.by_branch, { branch: "scratch", usd: 600 }] }, worktrees.slice(0, 2))), [775.41, 610.67]);
   // a report that does not say what it is based on is taken to be based on main
   assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1))])), [9]);
   assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1), 0, "develop")])), [6]);
@@ -1822,7 +1920,7 @@ test("a session's cost is split between the pull requests it has lines in by wha
   assert.deepEqual(usd(charge(again, [row("one", lines("a.ts", 1, 2)), row("two", lines("a.ts", 1, 2, 3))])), [8, 2]);
   // never more than it cost, whatever the turns add up to, or with one that names no branch beside them
   assert.deepEqual(usd(charge({ ...turns, cost_usd: 4 }, [row("feat", lines("a.ts", 1), 0, "develop")])), [4]);
-  assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1)), row(null, lines("b.ts", 2), 0, "develop")])), [6.428571, 3.571429]);
+  assert.deepEqual(usd(charge(turns, [row("feat", lines("a.ts", 1)), row(null, lines("b.ts", 2), 0, "develop")])), [5, 5]);
   // turns that name no branch say no more than the session does
   assert.deepEqual(usd(charge({ cost_usd: 10, by_branch: [{ branch: null, usd: 10 }] }, [row("feat", lines("a.ts", 1))])), [10]);
   // and beside turns that name one, what they cost is shared out by lines: no name says nothing of where the work went

@@ -464,6 +464,16 @@ export interface Spent {
 const DEFAULT_BASES = ["main", "master"];
 
 /**
+ * The way `charge` works now, kept with what each session is charged
+ * (`pull_sessions.charged_as`, and what it came to, `charged_as_usd`): one
+ * more each time the way changes, so that what was charged before is
+ * charged again (see `UNWEIGHED`). 2: one on
+ * whose own branch nothing was spent keeps its share by lines where all is
+ * more than was spent, and the others are brought down.
+ */
+export const CHARGED_AS = 2;
+
+/**
  * What a session is charged to each of the pull requests it contributed
  * lines to (`rows`, in the order they had their lines), split between them as
  * the lines it contributed to each at any time (`contributed`) count, a line
@@ -499,8 +509,16 @@ const DEFAULT_BASES = ["main", "master"];
  * lines are there. It is charged as of a session that names no branches,
  * its share of all the session cost by lines, or what was spent on its base
  * where that is more: a cent spent on `main` does not make the names say
- * what it cost. The others are charged what their branches say; where all
- * that comes to more than was spent, all are brought down alike. Null for a
+ * what it cost. The others are charged what their branches say. Where all
+ * that comes to more than was spent, the names are what is off again: the
+ * work of such a one was spent on a branch the names give to another (a
+ * worktree on its own branch, its turns run from the checkout of an
+ * earlier pull request's: all they name is that one's). Such ones keep
+ * their share by lines, and what is left is shared by what the branches
+ * say between the others, and what such a one has of its base above its
+ * share. (A turn run from such a worktree names its branch, and then it is
+ * charged what that says: the names cannot say how much of a pull
+ * request's work they missed.) Never more than was spent. Null for a
  * session with no cost figure, or none.
  */
 export function charge(
@@ -539,8 +557,9 @@ export function charge(
     if (all > 0) weights.forEach((weight, i) => (charged[i]! += (spent * weight) / all));
   };
   // What each would be charged of a session that names no branches.
-  const whole = rows.map(() => 0);
-  byLines(cost, every, whole);
+  const shares = rows.map(() => 0);
+  byLines(cost, every, shares);
+  const whole = atMost(cost, shares);
   // Turns that name no branch at all say no more than a session that names none.
   if (named.size === 0) return whole;
   const basedOn = (row: (typeof rows)[number], branch: string) => (row.base_ref != null ? row.base_ref === branch : DEFAULT_BASES.includes(branch));
@@ -556,10 +575,32 @@ export function charge(
   }
   byLines(unnamed, every, charged);
   // One with lines of the session's and nothing spent on its own branch: the branches do not say what it cost.
-  for (const i of every) if (rows[i]!.head_ref == null || !named.has(rows[i]!.head_ref!)) charged[i] = Math.max(charged[i]!, whole[i]!);
-  // Never more than was spent, whatever the turns add up to, or with such a one beside them.
+  const kept = rows.map((row, i) => (row.head_ref == null || !named.has(row.head_ref) ? whole[i]! : 0));
+  kept.forEach((one, i) => (charged[i] = Math.max(charged[i]!, one)));
+  // Never more than was spent, whatever the turns add up to, or with such a one beside them: such a
+  // one keeps its share by lines (its work was spent under another's name), and what the branches
+  // say beyond it is brought down to what is left. (Its share by lines is of the cost, so never more
+  // than it, but for rounding.)
   const total = charged.reduce((sum, one) => sum + one, 0);
-  return total > cost && total > 0 ? charged.map((one) => (one * cost) / total) : charged;
+  if (total <= cost) return charged;
+  const floor = kept.reduce((sum, one) => sum + one, 0);
+  if (floor >= cost) return atMost(cost, kept);
+  const left = (cost - floor) / (total - floor);
+  return atMost(cost, charged.map((one, i) => kept[i]! + (one - kept[i]!) * left));
+}
+
+/** These brought down alike to no more than `cost` where they add up to more: by a hair of rounding, say. */
+function atMost(cost: number, charged: number[]): number[] {
+  const total = charged.reduce((sum, one) => sum + one, 0);
+  if (total <= cost) return charged;
+  const down = charged.map((one) => (one * cost) / total);
+  // (Brought down so, they may still round a hair over: that is taken off the most.)
+  const over = down.reduce((sum, one) => sum + one, 0) - cost;
+  if (over > 0) {
+    const most = down.indexOf(Math.max(...down));
+    down[most] = Math.max(0, down[most]! - over);
+  }
+  return down;
 }
 
 const FEEDBACK_KINDS = ["review", "inline", "conversation"];
@@ -1683,7 +1724,7 @@ async function keepSessions(db: OrgDb, repo: string, number: number, sessions: K
   // changing under it.
   const had = await db.query(
     `SELECT s.machine_id, s.source, s.session_id, s.lines, s.opened_lines, s.matched, s.opened_matched, s.contributed, s.gone, s.gone_opened,
-            (r.first_event = 'opened' AND s.opened_matched IS NOT NULL AND s.opened_kept IS NULL) OR s.contributed_lines IS NULL AS unweighed
+            (${UNWEIGHED}) AS unweighed
      FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number)
      WHERE s.org_id = $1 AND s.repo = $2 AND s.number = $3`,
     [db.orgId, repo, number],
@@ -1787,7 +1828,7 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
   const rows = await db.query(
     `SELECT o.repo, o.number, o.machine_id, o.source, o.session_id, o.lines, o.weight, o.matched,
             o.opened_lines, o.opened_weight, o.opened_matched, o.opened_kept, o.opened_here, o.contributed, o.contributed_lines,
-            o.charged_usd, r.state <> 'closed' AS live, r.first_event = 'opened' AS from_open, r.head_ref, r.base_ref
+            o.charged_usd, o.charged_as, o.charged_as_usd, ${chargedNow("o")} AS charged_now, r.state <> 'closed' AS live, r.first_event = 'opened' AS from_open, r.head_ref, r.base_ref
      FROM jsonb_to_recordset($2::jsonb) AS k(machine_id text, source text, session_id text)
      JOIN pull_sessions o ON o.org_id = $1 AND o.machine_id = k.machine_id AND o.source = k.source AND o.session_id = k.session_id
      JOIN pull_requests r ON r.org_id = o.org_id AND r.repo = o.repo AND r.number = o.number
@@ -1869,7 +1910,8 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
         unchanged(row.opened_kept, still) &&
         unchanged(row.opened_here, here) &&
         row.contributed_lines != null &&
-        unchanged(row.charged_usd, charged[i]!)
+        unchanged(row.charged_usd, charged[i]!) &&
+        row.charged_now === true
       )
         return;
       changed.push({
@@ -1886,6 +1928,11 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
         contributed: row.contributed_lines == null && row.contributed == null ? gave[i]!.contributed : null,
         contributed_lines: gave[i]!.lines,
         charged_usd: charged[i]!,
+        // Of one charged by a later way, the way and what it came to are left as they were: the later
+        // server finds what this one charged differs, and charges it again.
+        ...(num(row.charged_as) > CHARGED_AS
+          ? { charged_as: num(row.charged_as), charged_as_usd: row.charged_as_usd == null ? null : num(row.charged_as_usd) }
+          : { charged_as: CHARGED_AS, charged_as_usd: charged[i]! }),
       });
     });
   }
@@ -1893,11 +1940,12 @@ async function weighAgain(db: OrgDb, touched: { machine_id: unknown; source: unk
   await db.query(
     `UPDATE pull_sessions o SET weight = c.weight, opened_weight = c.opened_weight, opened_kept = c.opened_kept,
             opened_here = c.opened_here, contributed = coalesce(c.contributed, o.contributed),
-            contributed_lines = c.contributed_lines, charged_usd = c.charged_usd
+            contributed_lines = c.contributed_lines, charged_usd = c.charged_usd,
+            charged_as = c.charged_as, charged_as_usd = c.charged_as_usd
      FROM jsonb_to_recordset($2::jsonb)
        AS c(repo text, number integer, machine_id text, source text, session_id text, weight double precision,
             opened_weight double precision, opened_kept double precision, opened_here integer, contributed jsonb,
-            contributed_lines integer, charged_usd double precision)
+            contributed_lines integer, charged_usd double precision, charged_as integer, charged_as_usd double precision)
      WHERE o.org_id = $1 AND o.repo = c.repo AND o.number = c.number AND o.machine_id = c.machine_id
        AND o.source = c.source AND o.session_id = c.session_id`,
     [db.orgId, JSON.stringify(changed)],
@@ -1923,11 +1971,26 @@ export async function chargeSession(db: OrgDb, key: SessionKey): Promise<void> {
 }
 
 /**
+ * A session of a pull request (`pull_sessions` as `t`) charged as `charge`
+ * works now, and not charged again since by a server from before: that
+ * leaves what this one came to (`charged_as_usd`) as it was. Or charged by
+ * a later way: that is the later server's to go through again, and this
+ * one, a server from before to it, leaves it as it is.
+ */
+const chargedNow = (t: string) =>
+  `coalesce(${t}.charged_as > ${CHARGED_AS} OR (${t}.charged_as = ${CHARGED_AS} AND ${t}.charged_as_usd IS NOT DISTINCT FROM ${t}.charged_usd), false)`;
+
+/** A session of a pull request (`pull_sessions s`) to be charged again: not charged as `chargedNow` says. */
+export const UNCHARGED = `NOT ${chargedNow("s")}`;
+
+/**
  * A session of a pull request (`pull_sessions s`, of `pull_requests r`) kept
  * before something `weighAgain` works out was: what its opening lines still
- * there count as, or what it contributed and is charged.
+ * there count as, or what it contributed and is charged, or charged as
+ * `UNCHARGED` says.
  */
-export const UNWEIGHED = `(r.first_event = 'opened' AND s.opened_matched IS NOT NULL AND s.opened_kept IS NULL) OR s.contributed_lines IS NULL`;
+export const UNWEIGHED = `(r.first_event = 'opened' AND s.opened_matched IS NOT NULL AND s.opened_kept IS NULL) OR s.contributed_lines IS NULL
+  OR ${UNCHARGED}`;
 
 /** A session, as `weighKeptSome` goes through them in order. */
 export type SessionAt = { machine_id: string; source: string; session_id: string };
@@ -1935,16 +1998,18 @@ export type SessionAt = { machine_id: string; source: string; session_id: string
 /**
  * Some of the sessions of pull requests that were kept before what their
  * opening lines still there count as was (`opened_kept`), or before what
- * they contributed and are charged was (`contributed_lines`), weighed and
- * charged again: those after `after`, in order, one transaction a time, so
- * that the organisation's reports wait for no more than one. The last one
+ * they contributed and are charged was (`contributed_lines`), or charged
+ * another way than now (`charged_as`), weighed and charged again: those
+ * after `after`, in order, one transaction a time, so that the
+ * organisation's reports wait for no more than one. The last one
  * taken, for the next call to go on from, or null when none is left. One
- * that weighing leaves as it was is not met again.
+ * that weighing leaves as it was is not met again. Those `which` says
+ * are of these, `UNWEIGHED` unless said.
  */
-export async function weighKeptSome(db: OrgDb, after: SessionAt | null = null, atOnce = 50): Promise<SessionAt | null> {
+export async function weighKeptSome(db: OrgDb, after: SessionAt | null = null, atOnce = 50, which = UNWEIGHED): Promise<SessionAt | null> {
   const some = await db.query<SessionAt>(
     `SELECT DISTINCT s.machine_id, s.source, s.session_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number)
-     WHERE s.org_id = $1 AND (${UNWEIGHED})
+     WHERE s.org_id = $1 AND (${which})
        AND ($2::jsonb IS NULL OR (s.machine_id, s.source, s.session_id) >
              ($2::jsonb->>'machine_id', $2::jsonb->>'source', $2::jsonb->>'session_id'))
      ORDER BY s.machine_id, s.source, s.session_id LIMIT $3`,

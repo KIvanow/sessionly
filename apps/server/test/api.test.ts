@@ -862,6 +862,54 @@ test("a name or a time an older server kept as anything but a string is none, an
   assert.deepEqual(mergeOutcomes({}, { session: { ended_at: odd }, outcomes: [age] } as unknown as Upload), {});
 });
 
+test("of the sessions charged before the way they were charged was kept, only those that name a branch are charged again", async (t) => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { migrationAt } = await import("../src/db.ts");
+  const { testDbUrl } = await import("./helpers.ts");
+  const fresh = await testDbUrl();
+  const folder = fresh === "memory://" ? mkdtempSync(join(tmpdir(), "sessionly-charged-")) : undefined;
+  t.after(() => folder && rmSync(folder, { recursive: true, force: true }));
+  const url = folder ? `file:${join(folder, "db")}` : fresh;
+  const old = await openDb(url, { migrations: migrationAt("ALTER TABLE pull_sessions ADD COLUMN charged_as") });
+  let closed = false;
+  t.after(() => closed || old.close());
+  const spent = (byBranch: unknown) => JSON.stringify({ session: { cost: { total_usd: 1, by_branch: byBranch } } });
+  await old.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, payload) VALUES
+       ('default', 'm1', 'claude-code', 'named', 'ann@example.com', 'metadata', $1::jsonb),
+       ('default', 'm1', 'claude-code', 'unnamed', 'ann@example.com', 'metadata', $2::jsonb),
+       ('default', 'm1', 'claude-code', 'odd', 'ann@example.com', 'metadata', $3::jsonb),
+       ('default', 'm1', 'codex', 'whole', 'ann@example.com', 'metadata', '{"session":{"cost":{"total_usd":1}}}')`,
+    [spent([{ branch: "feat", usd: 1 }]), spent([{ branch: null, usd: 1 }]), spent("none")],
+  );
+  await old.query(
+    `INSERT INTO pull_requests (org_id, repo, number, author, state, first_event, last_event, first_files, last_files, attribution)
+     VALUES ('default', 'github.com/acme/web', 1, 'ann', 'open', 'opened', 'opened', '[]', '[]',
+             '{"first":{"lines":0,"agent_lines":0},"now":{"lines":0,"agent_lines":0,"by":[]},"by":[]}')`,
+  );
+  // (and one whose session is gone)
+  await old.query(
+    `INSERT INTO pull_sessions (org_id, repo, number, machine_id, source, session_id, lines, weight)
+     SELECT 'default', 'github.com/acme/web', 1, machine_id, source, session_id, 1, 1 FROM sessions
+     UNION ALL SELECT 'default', 'github.com/acme/web', 1, 'm1', 'claude-code', 'gone', 1, 1`,
+  );
+  await old.query(`UPDATE pull_sessions SET charged_usd = 0.5 WHERE session_id = 'whole'`);
+  await old.close();
+  closed = true;
+  const now = await openDb(url);
+  t.after(() => now.close());
+  const rows = await now.query<{ session_id: string; charged_as: unknown; charged_as_usd: unknown }>(
+    `SELECT session_id, charged_as, charged_as_usd FROM pull_sessions ORDER BY session_id`,
+  );
+  const n = (value: unknown) => (value == null ? null : Number(value));
+  assert.deepEqual(
+    rows.map((row) => [row.session_id, n(row.charged_as), n(row.charged_as_usd)]),
+    [["gone", 2, null], ["named", null, null], ["odd", 2, null], ["unnamed", 2, null], ["whole", 2, 0.5]],
+  );
+});
+
 test("checkpoints a server from before them kept in the payload are summed after the upgrade", async (t) => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

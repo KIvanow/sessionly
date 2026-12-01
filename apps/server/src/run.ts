@@ -22,7 +22,7 @@ import { createApp, type Accounts, type Extension, type Hosting, type Options } 
 import { PROVIDER_LABELS, PROVIDER_NAMES, providerSettings } from "./auth.ts";
 import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
 import { tidy } from "./limits.ts";
-import { type PullAt, type SessionAt, splitReviews, UNSPLIT, unsplitPulls, UNWEIGHED, weighKeptSome } from "./pulls.ts";
+import { type PullAt, type SessionAt, splitReviews, UNCHARGED, UNSPLIT, unsplitPulls, UNWEIGHED, weighKeptSome } from "./pulls.ts";
 import { telemetryFrom } from "./telemetry.ts";
 
 export interface RunOptions {
@@ -290,32 +290,59 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   setInterval(keepingOutcomes, 60 * 60_000).unref();
 
   // Pull requests' sessions kept before what their opening lines still there
-  // count as was, or before what each contributed and is charged was: weighed
-  // and charged now, beside the requests, so that no figure stays measured
-  // the old way. What failed is tried again later.
-  const weighing = () =>
-    void (async () => {
-      const orgs = await db.query<{ org_id: string }>(
-        `SELECT DISTINCT s.org_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE ${UNWEIGHED}`,
-      );
-      // One organisation's that fails holds up no other's: the rest are gone through, and it is tried again later.
-      let failed = false;
-      for (const { org_id } of orgs) {
-        try {
-          let after: SessionAt | null = null;
-          do after = await db.asOrg(org_id, (tx) => weighKeptSome(tx, after));
-          while (after);
-        } catch (err) {
-          failed = true;
-          console.error(`weighing the pull requests' surviving lines of ${org_id} failed:`, err);
-        }
+  // count as was, or before what each contributed and is charged was, or
+  // charged another way than now: weighed and charged now, beside the
+  // requests, so that no figure stays measured the old way. What failed is
+  // tried again later. And those charged again since by a server from before
+  // this, beside it while it is replaced or gone back to, looked for every
+  // hour (`UNCHARGED`): that is tried again the hour after. One going
+  // through them at a time.
+  let weighingNow = false;
+  // Whether any organisation's failed. (`UNCHARGED` asks nothing of the pull request.)
+  const weighSome = async (which: string, what: string): Promise<boolean> => {
+    const orgs = await db.query<{ org_id: string }>(
+      which === UNCHARGED
+        ? `SELECT DISTINCT s.org_id FROM pull_sessions s WHERE ${which}`
+        : `SELECT DISTINCT s.org_id FROM pull_sessions s JOIN pull_requests r USING (org_id, repo, number) WHERE ${which}`,
+    );
+    // One organisation's that fails holds up no other's: the rest are gone through, and it is tried again later.
+    let failed = false;
+    for (const { org_id } of orgs) {
+      try {
+        let after: SessionAt | null = null;
+        do after = await db.asOrg(org_id, (tx) => weighKeptSome(tx, after, undefined, which));
+        while (after);
+      } catch (err) {
+        failed = true;
+        console.error(`${what} of ${org_id} failed:`, err);
       }
-      if (failed) setTimeout(weighing, 10 * 60_000).unref();
-    })().catch((err) => {
-      console.error("weighing pull requests' surviving lines failed:", err);
-      setTimeout(weighing, 10 * 60_000).unref();
-    });
+    }
+    return failed;
+  };
+  const weighing = (): void => {
+    // (The hour's going through: this waits for its turn.)
+    if (weighingNow) return void setTimeout(weighing, 10 * 60_000).unref();
+    weighingNow = true;
+    void weighSome(UNWEIGHED, "weighing the pull requests' surviving lines")
+      .catch((err) => {
+        console.error("weighing pull requests' surviving lines failed:", err);
+        return true;
+      })
+      .then((failed) => {
+        weighingNow = false;
+        if (failed) setTimeout(weighing, 10 * 60_000).unref();
+      });
+  };
   weighing();
+  setInterval(() => {
+    if (weighingNow) return;
+    weighingNow = true;
+    void weighSome(UNCHARGED, "charging the pull requests' sessions again")
+      .catch((err) => console.error("charging pull requests' sessions again failed:", err))
+      .finally(() => {
+        weighingNow = false;
+      });
+  }, 60 * 60_000).unref();
 
   // Pull requests whose reviewers and rounds by who asked are to be worked
   // out (stored before they were, or by an earlier rule): gone through now,
