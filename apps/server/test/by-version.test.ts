@@ -123,10 +123,10 @@ test("sessions are kept by the version of their agent exactly", async () => {
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=2.1.30"), []);
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=2.1.30%25"), []);
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=2.1.30_"), []);
-  assert.deepEqual(await ids(tokens.admin, "agent_version_is=(unknown)"), ["g-none", "g-null"]);
+  assert.deepEqual(await ids(tokens.admin, "agent_version_is=(unknown)&tool=grok"), ["g-none", "g-null"]);
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=(unknown)&tool=codex"), []);
   // an empty one is no filter
-  assert.equal((await ids(tokens.admin, "agent_version_is=")).length, 9);
+  assert.deepEqual(await ids(tokens.admin, "agent_version_is=&tool=codex"), ["x-own", "x-same"]);
   // a `+` is sent as any address has it: left as it is, it is a blank
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=1.0.77%2Bbuild.5"), ["g-built"]);
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=1.0.77+build.5"), []);
@@ -157,9 +157,11 @@ test("a version is asked for as a session has it, and found as it is kept", asyn
   }
   assert.deepEqual(await ids(tokens.admin, `agent_version_is=${kept.slice(0, 63)}`), []);
   // with blanks around it, the group of those that name none is still that one
-  assert.deepEqual(await ids(tokens.admin, "agent_version_is=%20(unknown)%20"), ["g-none", "g-null"]);
+  assert.deepEqual(await ids(tokens.admin, "tool=grok&agent_version_is=%20(unknown)%20"), ["g-none", "g-null"]);
   // and nothing but blanks is no filter, as an empty one is
-  assert.equal((await ids(tokens.admin, "agent_version_is=%20%09")).length, 10);
+  assert.deepEqual(await ids(tokens.admin, "tool=codex&agent_version_is=%20%09"), ["x-own", "x-same"]);
+  // a long run of blanks inside one takes no longer than it is long
+  assert.deepEqual(await ids(tokens.admin, `agent_version_is=x${"+".repeat(12_000)}x`), []);
 });
 
 test("files, and what other agents' sessions did later, are of the version asked for", async () => {

@@ -18,23 +18,13 @@ import {
   type Upload,
 } from "@sessionly/schema";
 import type { Principal } from "./auth.ts";
-import type { OrgDb } from "./db.ts";
+import { asKeptVersion, type OrgDb } from "./db.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 
 const UNKNOWN = "(unknown)";
 
 /** The version a session's agent named, as SQL of a session: null where it named none, or is not read from its payload yet. */
 const NAMED_VERSION = `nullif(agent_version, '')`;
-
-/**
- * A version as the database keeps one of a payload (`agentVersionOf` in
- * db.ts): no blanks around it, and no more than 64 characters. So one asked
- * for as a session has it is found as it is kept.
- */
-function asKept(version: string): string {
-  const bare = (text: string) => text.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, "");
-  return bare(Array.from(bare(version)).slice(0, 64).join(""));
-}
 
 export class Conflict extends Error {}
 
@@ -656,9 +646,13 @@ function where(viewer: Principal, filters: Filters): { sql: string; params: unkn
   else if (filters.model_is) conditions.push(`primary_model = ${bind(filters.model_is)}`);
   if (filters.tool) conditions.push(`source = ${bind(filters.tool)}`);
   // One not read from its payload yet (null) names none that is known, as a summary by version has it.
-  const version = asKept(filters.agent_version_is ?? "");
-  if (version === UNKNOWN) conditions.push(`${NAMED_VERSION} IS NULL`);
-  else if (version) conditions.push(`agent_version = ${bind(version)}`);
+  // What is asked for is cut as a version is kept, by the database as it does that: nothing but blanks is no filter.
+  if (filters.agent_version_is) {
+    const asked = asKeptVersion(`${bind(filters.agent_version_is)}::text`);
+    conditions.push(
+      `CASE ${asked} WHEN '' THEN true WHEN '${UNKNOWN}' THEN ${NAMED_VERSION} IS NULL ELSE agent_version = ${asked} END`,
+    );
+  }
   if (filters.runtime === "local") conditions.push(`runtime IS NULL`);
   else if (filters.runtime) conditions.push(`runtime = ${bind(filters.runtime)}`);
   if (filters.q) {
