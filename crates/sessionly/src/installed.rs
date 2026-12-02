@@ -86,17 +86,20 @@ pub fn file(dir: &Path, stem: &str) -> PathBuf {
 /// session starts once, and what is noted of it later is of a later Grok.
 ///
 /// The file is there whole or not at all, and of two hooks of one session
-/// at once the first's is kept (`paths::create_private`). One that is there
-/// and holds no version (from a Sessionly that wrote it otherwise, or a disk
-/// that filled) is written over.
+/// at once the first's is kept (`paths::create_private`). What has the name
+/// already is never written over, even where no version can be read from
+/// it: it may be one that could not be read just now. That is an error, for
+/// the hook to note.
 pub fn note(file: &Path, version: &str) -> io::Result<()> {
     if noted(file).is_some() || crate::paths::create_private(file, version.as_bytes())? {
         return Ok(());
     }
-    if noted(file).is_some() {
-        return Ok(());
+    match noted(file) {
+        Some(_) => Ok(()),
+        None => Err(io::Error::other(
+            "its file is there and no version is read from it",
+        )),
     }
-    crate::paths::replace_private(file, version.as_bytes())
 }
 
 /// The version kept for a session, if one is and it reads as one. It is not
@@ -176,13 +179,12 @@ mod tests {
             assert_eq!((mode(&kept), mode(&versions)), (0o600, 0o700));
         }
 
-        // A file that holds no version, as a hook stopped halfway left them
-        // once, does not keep one from being written.
+        // A file that holds no version is left as it is, and said: it may
+        // be a version that could not be read just now.
         for left in ["", "{}"] {
             fs::write(&kept, left).unwrap();
-            assert_eq!(noted(&kept), None);
-            note(&kept, "1.0.90").unwrap();
-            assert_eq!(noted(&kept).as_deref(), Some("1.0.90"), "{left}");
+            assert!(note(&kept, "1.0.90").is_err());
+            assert_eq!(fs::read_to_string(&kept).unwrap(), left);
         }
         // Nothing but the sessions' files is left behind.
         let left: Vec<_> = fs::read_dir(&versions)

@@ -215,6 +215,12 @@ fn installed_version(data_dir: &Path, record: &Value, grok_home: impl FnOnce() -
     else {
         return;
     };
+    let dir = crate::installed::dir(data_dir, crate::paths::GROK);
+    let file = crate::installed::file(&dir, &stem);
+    // Started before (a subagent gone on with): nothing is asked of Grok's folder.
+    if crate::installed::noted(&file).is_some() {
+        return;
+    }
     // A session starts once, and this is all that says why it has no version.
     let unkept = |why: &str| {
         log_error(
@@ -227,8 +233,7 @@ fn installed_version(data_dir: &Path, record: &Value, grok_home: impl FnOnce() -
     let Some(version) = grok_home().and_then(|home| crate::installed::grok_version(&home)) else {
         return unkept("Grok's .metadata_version is not there, or says no version");
     };
-    let dir = crate::installed::dir(data_dir, crate::paths::GROK);
-    if let Err(err) = crate::installed::note(&crate::installed::file(&dir, &stem), &version) {
+    if let Err(err) = crate::installed::note(&file, &version) {
         unkept(&format!("{err:#}"));
     }
 }
@@ -611,6 +616,10 @@ mod tests {
         event("g8", "SessionStart", Some("new"));
         assert_eq!(kept("g8"), None);
         assert!(errors().contains(" agent version of g8: Grok's .metadata_version"));
+        assert_eq!(errors().lines().count(), 2);
+        // One that has its version is not asked about again, nor said to have none.
+        subagent("g1", Some("r1"));
+        event("g1", "SessionStart", Some("new"));
         assert_eq!(errors().lines().count(), 2);
 
         // Kept nowhere, it is said why: the session starts only once.
