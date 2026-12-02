@@ -605,6 +605,12 @@ export interface Filters {
   model_is?: string;
   /** The agent exactly: `claude-code`, `cursor`, `grok`, `codex` or `opencode`. */
   tool?: string;
+  /**
+   * The version of the agent exactly, as a summary by version names it after
+   * the agent: `(unknown)` for sessions that name none. Of every agent with
+   * that version, unless `tool` says which.
+   */
+  agent_version_is?: string;
   /** Where it ran: `cloud`, or `local` for a person's own machine. */
   runtime?: string;
   /** Substring of the title, repository, branch, or anything in the record. */
@@ -636,6 +642,9 @@ function where(viewer: Principal, filters: Filters): { sql: string; params: unkn
   if (filters.model_is === UNKNOWN) conditions.push(`primary_model IS NULL`);
   else if (filters.model_is) conditions.push(`primary_model = ${bind(filters.model_is)}`);
   if (filters.tool) conditions.push(`source = ${bind(filters.tool)}`);
+  // One not read from its payload yet (null) names none that is known, as a summary by version has it.
+  if (filters.agent_version_is === UNKNOWN) conditions.push(`coalesce(agent_version, '') = ''`);
+  else if (filters.agent_version_is) conditions.push(`agent_version = ${bind(filters.agent_version_is)}`);
   if (filters.runtime === "local") conditions.push(`runtime IS NULL`);
   else if (filters.runtime) conditions.push(`runtime = ${bind(filters.runtime)}`);
   if (filters.q) {
@@ -657,6 +666,8 @@ const GROUP_KEY: Record<GroupBy, string> = {
   model: `coalesce(primary_model, '${UNKNOWN}')`,
   tool: `source`,
   runtime: `coalesce(runtime, 'local')`,
+  // The agent, a blank, the version: an agent's name has no blank in it, and a version begins with none.
+  agent_version: `source || ' ' || coalesce(nullif(agent_version, ''), '${UNKNOWN}')`,
   day: `coalesce(to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), '${UNKNOWN}')`,
 };
 

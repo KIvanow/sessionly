@@ -188,6 +188,7 @@ function filtersFrom(query: Record<string, string>): Filters {
     model: query.model || undefined,
     model_is: query.model_is || undefined,
     tool: query.tool || undefined,
+    agent_version_is: query.agent_version_is || undefined,
     runtime: whereItRan(query.runtime),
     q: query.q || undefined,
     since: time(query.since, "since"),
@@ -733,8 +734,8 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   api.get("/summary", async (c) => {
     const query = c.req.query();
     const by = (query.by ?? "user") as GroupBy;
-    if (!["user", "repo", "model", "tool", "day", "runtime"].includes(by)) {
-      throw new BadRequest("by must be user, repo, model, tool, day or runtime");
+    if (!["user", "repo", "model", "tool", "day", "runtime", "agent_version"].includes(by)) {
+      throw new BadRequest("by must be user, repo, model, tool, day, runtime or agent_version");
     }
     return c.json(await summarize(c.get("db"), c.get("principal"), by, filtersFrom(query)));
   });

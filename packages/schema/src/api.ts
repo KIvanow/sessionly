@@ -280,8 +280,13 @@ export interface Totals {
   outcomes_30d: OutcomesAt;
 }
 
-/** `runtime` groups by where sessions ran: `local` or `cloud`. */
-export type GroupBy = "user" | "repo" | "model" | "tool" | "day" | "runtime";
+/**
+ * `runtime` groups by where sessions ran: `local` or `cloud`. `agent_version`
+ * by the agent and the version of it they ran on, as `claude-code 2.1.302`:
+ * the agent, a blank, and the version, or `(unknown)` for sessions that
+ * name none.
+ */
+export type GroupBy = "user" | "repo" | "model" | "tool" | "day" | "runtime" | "agent_version";
 
 export interface Summary {
   /** Largest cost first; days oldest first. */
