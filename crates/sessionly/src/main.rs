@@ -17,6 +17,7 @@ mod import_codex;
 mod import_cursor;
 mod import_grok;
 mod import_opencode;
+mod installed;
 mod jsonl;
 mod ledger;
 mod normalize;

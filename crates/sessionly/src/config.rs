@@ -212,45 +212,22 @@ impl Config {
         anyhow::bail!("could not create {}", path.display())
     }
 
-    /// Write to a file of our own next to `path`, readable only by the owner
-    /// (the config can hold a token).
-    fn write_private(&self, path: &Path) -> Result<std::path::PathBuf> {
-        if let Some(dir) = path.parent() {
-            crate::paths::create_private_dir(dir)?;
-        }
-        let unique = format!(
-            "json.{}.{}.tmp",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        );
-        let tmp = path.with_extension(unique);
-        fs::write(&tmp, serde_json::to_string_pretty(self)? + "\n")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        }
-        Ok(tmp)
+    /// The config as it is written: readable only by the owner where it is
+    /// (it can hold a token).
+    fn text(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(self)? + "\n")
     }
 
     /// Create the config file if it does not exist yet. Returns false if
     /// another process created it first.
     fn create(&self, path: &Path) -> Result<bool> {
-        let tmp = self.write_private(path)?;
-        // A hard link fails if the target exists, and the file appears complete.
-        let linked = fs::hard_link(&tmp, path);
-        let _ = fs::remove_file(&tmp);
-        match linked {
-            Ok(()) => Ok(true),
-            Err(_) if path.exists() => Ok(false),
-            Err(err) => Err(err).with_context(|| format!("creating {}", path.display())),
-        }
+        crate::paths::create_private(path, self.text()?.as_bytes())
+            .with_context(|| format!("creating {}", path.display()))
     }
 
     /// Write the config, replacing the file in one step.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let tmp = self.write_private(path)?;
-        fs::rename(&tmp, path)?;
+        crate::paths::replace_private(path, self.text()?.as_bytes())?;
         Ok(())
     }
 }

@@ -35,7 +35,7 @@ not in the ledger.
 
 | | Read from | Has | Does not have |
 |---|---|---|---|
-| **Grok** | `~/.grok/sessions/<directory>/<session>/` (or under `$GROK_HOME`) | prompts, tool calls with their outcome, files and lines changed, times, model, tokens, Grok's own cost figure, and subagents | permission prompts (a call that was not allowed counts as failed) |
+| **Grok** | `~/.grok/sessions/<directory>/<session>/` (or under `$GROK_HOME`) | prompts, tool calls with their outcome, files and lines changed, times, model, tokens, Grok's own cost figure, and subagents. With the hooks: its version | permission prompts (a call that was not allowed counts as failed); its version for a session the hooks did not see |
 | **Cursor** | `~/.cursor/projects/<project>/agent-transcripts/`, plus the hook capture | prompts and the minute each was sent, tool calls with their input, files and lines changed, subagents. For turns the hooks saw: exact times, how long each tool call took and whether it failed, the model, and tokens | anything but prompts, tool calls and files for turns that ran before the hooks were installed; Cursor's own cost figure |
 
 Grok runs a subagent as a session of its own, in a folder of its own, and its hooks capture it
@@ -50,6 +50,24 @@ before this is taken out of the ledger at the next sync once its parent is in, a
 from the server at the next upload, as a Codex subagent's thread is. That takes the ledger's
 record of the upload: one that a newer Sessionly rebuilt since (a change to its layout does
 that) has none, and the copy on the server stays until it is deleted there.
+
+Grok says its version neither in a session's files nor to the hooks, so as a new session
+starts the hooks keep the version installed for it, in a file of the session's own under
+`agent-versions/grok` in Sessionly's folder. That is the version the session started on, and it
+stays when the raw capture is deleted. It is read from the `.metadata_version` file in Grok's
+folder, which Grok sets to its own version each time it starts, before any session (seen with
+Grok 1.0.77). Nothing is run to ask it, and no other file of Grok's is read for it.
+Where the file is not there or does not say a version, the session has none, and
+`raw/_errors.log` says so.
+
+A session the hooks did not see start has no version, and none is made up for it: not for one
+begun before Sessionly kept versions, and not when a saved session is opened again after Grok
+was updated. A subagent's own session has the version installed when it was started, which
+the session that started it tells the hooks.
+
+The version is that of the Grok started last, which is not always the one running. A Grok left
+open while a newer one is installed and started still runs as the older, and what it starts
+after that is noted with the newer version.
 
 What Cursor's transcripts leave out, it tells the hooks: when a prompt was sent and its turn
 ended, the model, and the tokens the turn used. A turn the hooks saw is paired with its prompt

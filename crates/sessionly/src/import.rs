@@ -480,13 +480,7 @@ impl AgentHomes {
         let existing = |path: Option<PathBuf>| path.filter(|p| p.is_dir());
         AgentHomes {
             claude_projects: existing(transcript::claude_config_dir().map(|d| d.join("projects"))),
-            grok_sessions: existing(
-                std::env::var_os("GROK_HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-                    .or(home.as_ref().map(|h| h.join(".grok")))
-                    .map(|d| d.join("sessions")),
-            ),
+            grok_sessions: existing(crate::paths::grok_home().map(|d| d.join("sessions"))),
             cursor_projects: existing(home.as_ref().map(|h| h.join(".cursor").join("projects"))),
             codex_home: existing(crate::paths::codex_home()),
             opencode_db: crate::paths::opencode_db().filter(|path| path.is_file()),

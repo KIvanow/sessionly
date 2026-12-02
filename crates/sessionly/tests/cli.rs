@@ -10,6 +10,7 @@ fn sessionly(home: &Path) -> Command {
     cmd.env("HOME", home)
         .env("SESSIONLY_HOME", home.join("data"))
         .env_remove("CODEX_HOME")
+        .env_remove("GROK_HOME")
         .env_remove("OPENCODE_DB")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
@@ -113,6 +114,7 @@ fn capture_without_a_home_writes_nothing() {
         .env_remove("USERPROFILE")
         .env_remove("SESSIONLY_HOME")
         .env_remove("CODEX_HOME")
+        .env_remove("GROK_HOME")
         .env_remove("OPENCODE_DB")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME");
@@ -209,6 +211,7 @@ fn the_installed_command_really_runs_capture() {
         .env("HOME", home.path())
         .env("SESSIONLY_HOME", home.path().join("data"))
         .env_remove("CODEX_HOME")
+        .env_remove("GROK_HOME")
         .env_remove("OPENCODE_DB")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
@@ -240,6 +243,7 @@ fn the_installed_command_really_runs_capture() {
         .env("HOME", home.path())
         .env("SESSIONLY_HOME", home.path().join("data"))
         .env_remove("CODEX_HOME")
+        .env_remove("GROK_HOME")
         .env_remove("OPENCODE_DB")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME");
@@ -359,6 +363,80 @@ fn capture_then_show() {
         .output()
         .unwrap();
     assert!(!missing.status.success());
+}
+
+/// Grok says its version nowhere a session leaves it, so the hooks keep the
+/// one installed as a session starts, from the file Grok writes of itself.
+#[test]
+fn a_grok_session_has_the_version_installed_when_its_hooks_ran() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let grok = home.path().join(".grok");
+    let session = grok.join("sessions/%2Fwork/g1");
+    fs::create_dir_all(&session).unwrap();
+    fs::write(grok.join(".metadata_version"), "1.0.77").unwrap();
+    let update = |at: u64, update: serde_json::Value| {
+        json!({ "timestamp": at, "method": "_x.ai/session/update",
+                "params": { "sessionId": "g1", "update": update } })
+        .to_string()
+            + "\n"
+    };
+    let rows = [
+        update(
+            1_794_212_700,
+            json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "hello" },
+                    "_meta": { "modelId": "grok-4.7", "promptIndex": 0 } }),
+        ),
+        update(1_794_212_730, json!({ "sessionUpdate": "turn_completed" })),
+    ];
+    fs::write(session.join("updates.jsonl"), rows.concat()).unwrap();
+    fs::write(
+        session.join("summary.json"),
+        json!({ "info": { "id": "g1", "cwd": "/work" }, "created_at": "2026-11-09T08:25:00Z",
+                "updated_at": "2026-11-09T08:26:00Z" })
+        .to_string(),
+    )
+    .unwrap();
+
+    capture(
+        home.path(),
+        json!({ "session_id": "g1", "sessionId": "g1", "hook_event_name": "SessionStart",
+                "hookEventName": "SessionStart", "source": "new", "workspaceRoot": "/work" }),
+    );
+    // Grok is updated, and the session opened again: it started on the first.
+    fs::write(grok.join(".metadata_version"), "1.0.90").unwrap();
+    capture(
+        home.path(),
+        json!({ "session_id": "g1", "sessionId": "g1", "hook_event_name": "SessionStart",
+                "hookEventName": "SessionStart", "source": "load", "workspaceRoot": "/work" }),
+    );
+    let record = json_of(home.path(), &["show", "g1", "--json"]);
+    assert_eq!(record["source"], "grok");
+    assert_eq!(record["agent_version"], "1.0.77");
+
+    // Opened again on the later Grok it starts a subagent, which runs as a
+    // session of its own and is told to the hooks by the one that started it.
+    let event = |id: &str, hook: &str| {
+        json!({ "session_id": id, "sessionId": id, "hook_event_name": hook,
+                "hookEventName": hook, "workspaceRoot": "/work" })
+    };
+    let mut started = event("g1", "SubagentStart");
+    started["subagentId"] = json!("r1");
+    capture(home.path(), started);
+    let mut prompt = event("r1", "UserPromptSubmit");
+    prompt["prompt"] = json!("look into it");
+    capture(home.path(), prompt);
+    capture(home.path(), event("r1", "Stop"));
+    // Grok's folders gone, the ledger is made anew from what Sessionly keeps:
+    // the subagent stands alone, with the version it was started on, and the
+    // session has its own still.
+    fs::remove_dir_all(grok.join("sessions")).unwrap();
+    fs::remove_file(grok.join(".metadata_version")).unwrap();
+    assert!(run(home.path(), &["sync", "--force"]).status.success());
+    let subagent = json_of(home.path(), &["show", "r1", "--json"]);
+    assert_eq!(subagent["agent_version"], "1.0.90");
+    let record = json_of(home.path(), &["show", "g1", "--json"]);
+    assert_eq!(record["agent_version"], "1.0.77");
 }
 
 #[test]
