@@ -18,10 +18,13 @@ import {
   type Upload,
 } from "@sessionly/schema";
 import type { Principal } from "./auth.ts";
-import type { OrgDb } from "./db.ts";
+import { asKeptVersion, type OrgDb } from "./db.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 
 const UNKNOWN = "(unknown)";
+
+/** The version a session's agent named, as SQL of a session: null where it named none, or is not read from its payload yet. */
+const NAMED_VERSION = `nullif(agent_version, '')`;
 
 export class Conflict extends Error {}
 
@@ -605,6 +608,12 @@ export interface Filters {
   model_is?: string;
   /** The agent exactly: `claude-code`, `cursor`, `grok`, `codex` or `opencode`. */
   tool?: string;
+  /**
+   * The version of the agent exactly, as a summary by version names it after
+   * the agent: `(unknown)` for sessions that name none. Of every agent with
+   * that version, unless `tool` says which.
+   */
+  agent_version_is?: string;
   /** Where it ran: `cloud`, or `local` for a person's own machine. */
   runtime?: string;
   /** Substring of the title, repository, branch, or anything in the record. */
@@ -636,6 +645,14 @@ function where(viewer: Principal, filters: Filters): { sql: string; params: unkn
   if (filters.model_is === UNKNOWN) conditions.push(`primary_model IS NULL`);
   else if (filters.model_is) conditions.push(`primary_model = ${bind(filters.model_is)}`);
   if (filters.tool) conditions.push(`source = ${bind(filters.tool)}`);
+  // One not read from its payload yet (null) names none that is known, as a summary by version has it.
+  // What is asked for is cut as a version is kept, by the database as it does that: nothing but blanks is no filter.
+  if (filters.agent_version_is) {
+    const asked = asKeptVersion(`${bind(filters.agent_version_is)}::text`);
+    conditions.push(
+      `CASE ${asked} WHEN '' THEN true WHEN '${UNKNOWN}' THEN ${NAMED_VERSION} IS NULL ELSE agent_version = ${asked} END`,
+    );
+  }
   if (filters.runtime === "local") conditions.push(`runtime IS NULL`);
   else if (filters.runtime) conditions.push(`runtime = ${bind(filters.runtime)}`);
   if (filters.q) {
@@ -651,14 +668,21 @@ function where(viewer: Principal, filters: Filters): { sql: string; params: unkn
   return { sql: `WHERE ${conditions.join(" AND ")}`, params };
 }
 
+/** What a summary can be grouped by, and what a group's key is then, as SQL of a session. */
 const GROUP_KEY: Record<GroupBy, string> = {
   user: `owner_email`,
   repo: `coalesce(repo, '${UNKNOWN}')`,
   model: `coalesce(primary_model, '${UNKNOWN}')`,
   tool: `source`,
-  runtime: `coalesce(runtime, 'local')`,
   day: `coalesce(to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), '${UNKNOWN}')`,
+  runtime: `coalesce(runtime, 'local')`,
+  // The agent, a blank, the version: none of the agents' names has a blank in it, and a version begins with
+  // none. The agent is also the one in the group's `tools`, for whoever would not take the key apart.
+  agent_version: `source || ' ' || coalesce(${NAMED_VERSION}, '${UNKNOWN}')`,
 };
+
+/** The groupings a summary takes, as they are named when one that is not is asked for. */
+export const GROUPINGS = Object.keys(GROUP_KEY) as GroupBy[];
 
 /**
  * What each session is charged to pull requests (`pull_sessions.charged_usd`,
