@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp, type Accounts, type Extension, type Hosting, type Options } from "./app.ts";
 import { PROVIDER_LABELS, PROVIDER_NAMES, providerSettings } from "./auth.ts";
-import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
+import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, readAgentVersions, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
 import { tidy } from "./limits.ts";
 import { type PullAt, type SessionAt, splitReviews, UNCHARGED, UNSPLIT, unsplitPulls, UNWEIGHED, weighKeptSome } from "./pulls.ts";
 import { telemetryFrom } from "./telemetry.ts";
@@ -259,19 +259,25 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
       : undefined,
   });
 
-  // Sessions from before their line hashes were counted: counted now, beside the requests.
-  // What could not be counted (a statement that failed, the database gone for a moment) is tried again later.
-  const counting = () =>
-    void countHashedLines(db)
-      .then(({ failed }) => failed > 0)
-      .catch((err) => {
-        console.error("counting sessions' line hashes failed:", err);
-        return true;
-      })
-      .then((again) => {
-        if (again) setTimeout(counting, 10 * 60_000).unref();
-      });
-  counting();
+  // Sessions from before their line hashes were counted, and from before the agent's version was kept beside
+  // the payload: read now, beside the requests. One after the other, the first time and each time after:
+  // each holds the sessions it reads, and passes over those the other holds. What could not be read (a
+  // statement that failed, the database gone for a moment) is tried again later, both together.
+  const reading = () => {
+    const left = (what: string, read: () => Promise<{ failed: number }>) =>
+      read()
+        .then(({ failed }) => failed > 0)
+        .catch((err) => {
+          console.error(`${what} failed:`, err);
+          return true;
+        });
+    void (async () => {
+      const uncounted = await left("counting sessions' line hashes", () => countHashedLines(db));
+      const unversioned = await left("reading sessions' agent versions", () => readAgentVersions(db));
+      if (uncounted || unversioned) setTimeout(reading, 10 * 60_000).unref();
+    })();
+  };
+  reading();
 
   // Sessions whose outcome counts a server from before them kept in the payload alone: kept now, beside the
   // requests, and every hour after, for what one still running stores meanwhile (a rolling upgrade, or one

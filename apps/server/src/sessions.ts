@@ -355,6 +355,7 @@ export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal
     rw_measured_at: rewrite?.measured_at ?? null,
     checkpoints: JSON.stringify(checkpoints),
     outcomes: JSON.stringify(outcomes),
+    // `hashed_lines` and `agent_version` are not here: the database keeps them itself as a payload is stored.
     payload: JSON.stringify(payload),
     // A copy made by `importDemo` (demo.ts). Any other upload of the session makes it its uploader's.
     copied: copy,

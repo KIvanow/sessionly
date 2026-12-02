@@ -406,6 +406,27 @@ const OUTCOMES_TO_KEEP = `coalesce(payload->'outcomes', '[]'::jsonb) <> ('[]'::j
      || CASE WHEN outcomes ? '7d' THEN (outcomes->'7d') || '{"checkpoint":"7d"}'::jsonb ELSE '[]'::jsonb END
      || CASE WHEN outcomes ? '30d' THEN (outcomes->'30d') || '{"checkpoint":"30d"}'::jsonb ELSE '[]'::jsonb END)`;
 
+/**
+ * What is kept as a session's agent version (`sessions.agent_version`), as
+ * SQL of its `payload`: the upload's `session.agent_version` with no blanks,
+ * tabs or line ends around it, and at most 64 characters, cut and then
+ * trimmed again so that it never ends in one: an upload is checked to send
+ * text or nothing as a version, not how long it is or what is in it. ''
+ * where it is not text, which only a payload stored otherwise than as an
+ * upload can hold. The payload is opened
+ * once: `OFFSET 0` keeps the database from writing the reading of it out
+ * in each place its result is used. A migration made the database's own function of this: one that
+ * changes it has to make that function again, and read the sessions
+ * already here again.
+ */
+function agentVersionOf(payload: string): string {
+  // The vertical tab by its number: Postgres 16 reads `\v` as the letter.
+  const blanks = String.raw`E' \t\n\r\f\x0b'`;
+  return `(SELECT CASE WHEN jsonb_typeof(sent.version) = 'string'
+                       THEN btrim(left(btrim(sent.version #>> '{}', ${blanks}), 64), ${blanks}) ELSE '' END
+           FROM (SELECT ${payload} #> '{session,agent_version}' AS version OFFSET 0) AS sent)`;
+}
+
 // Each entry runs once, in order. Add to the end; never edit an entry that
 // has shipped.
 const MIGRATIONS: string[] = [
@@ -1070,6 +1091,24 @@ const MIGRATIONS: string[] = [
      SELECT 1 FROM sessions x
      WHERE x.org_id = p.org_id AND x.machine_id = p.machine_id AND x.source = p.source AND x.session_id = p.session_id
        AND jsonb_path_exists(x.payload, '$.session.cost.by_branch[*] ? (@.branch.type() == "string")'))`,
+  // The version of the agent's CLI a session ran on (the upload's
+  // `session.agent_version`), beside the payload so that what counts
+  // sessions by version does not open it (`agentVersionOf`). Kept by the
+  // database itself whenever a payload is stored, as `hashed_lines` is and
+  // for the same reason. Null: not read yet, of a session already here,
+  // which is read after the server has started (`readAgentVersions`). '':
+  // read, and the session names none (Grok's before its hooks kept it,
+  // Cursor's without hooks), or names something that is not text.
+  `ALTER TABLE sessions ADD COLUMN agent_version text`,
+  // Those not read yet, in the order they are read in: each lot is found without going through the rest.
+  `CREATE INDEX sessions_unversioned ON sessions (org_id, machine_id, source, session_id) WHERE agent_version IS NULL`,
+  `CREATE FUNCTION sessions_agent_version() RETURNS trigger LANGUAGE plpgsql AS $f$
+   BEGIN
+     NEW.agent_version := ${agentVersionOf("NEW.payload")};
+     RETURN NEW;
+   END $f$`,
+  `CREATE TRIGGER sessions_agent_version BEFORE INSERT OR UPDATE OF payload ON sessions
+   FOR EACH ROW EXECUTE FUNCTION sessions_agent_version()`,
 ];
 
 /**
@@ -1135,33 +1174,70 @@ const OUTCOME_AGES = ["1d", "7d", "30d"] as const;
 
 /**
  * Count the line hashes of the sessions stored before the count was kept,
- * some at a time so that nothing waits on it for long. Run after the server
- * has started, and again while any are left; several copies doing it at
- * once count each session once. Those with lines in a pull request come
+ * some at a time (`readFromPayloads`). Run after the server has started,
+ * and again while any are left. Those with lines in a pull request come
  * first: until one is counted, a pull request says its share is not known.
- * A batch that fails (payloads can be large) is tried again as a smaller
- * one, down to one session; a session that fails alone is passed over, and
- * is among the `failed`, to be tried the next time.
+ */
+export async function countHashedLines(db: Db, atOnce = 50): Promise<{ counted: number; failed: number }> {
+  const inPulls = `AND EXISTS (SELECT 1 FROM pull_sessions p WHERE p.org_id = u.org_id AND p.machine_id = u.machine_id
+                               AND p.source = u.source AND p.session_id = u.session_id)`;
+  const { read, failed } = await readFromPayloads(db, atOnce, {
+    column: "hashed_lines",
+    value: `(SELECT coalesce(sum(jsonb_array_length(l->'hashes')), 0)
+             FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'lines') = 'array' THEN s.payload->'lines' ELSE '[]'::jsonb END) AS l
+             WHERE jsonb_typeof(l->'hashes') = 'array')`,
+    first: [inPulls, ""],
+    unread: (id) => `The line hashes of session ${id} could not be counted:`,
+  });
+  return { counted: read, failed };
+}
+
+/**
+ * Read the agent's version of the sessions stored before it was kept beside
+ * the payload, some at a time (`readFromPayloads`). Run after the server
+ * has started, and again while any are left. What it keeps is what the
+ * database keeps as a payload is stored (the `sessions_agent_version` trigger).
+ */
+export function readAgentVersions(db: Db, atOnce = 50): Promise<{ read: number; failed: number }> {
+  return readFromPayloads(db, atOnce, {
+    column: "agent_version",
+    value: agentVersionOf("s.payload"),
+    first: [""],
+    unread: (id) => `The agent's version of session ${id} could not be read:`,
+  });
+}
+
+/**
+ * Set a column of `sessions` that is null from each one's payload, some
+ * sessions at a time so that nothing waits on it for long. Several copies
+ * doing it at once read each session once. `value` is the column's, as SQL
+ * of the session `s`. `first` is which sessions in turn, each as SQL to
+ * add to a `WHERE` of the session `u`, '' for all that are left. A batch
+ * that fails (payloads can be large) is tried again as a smaller one, down
+ * to one session; a session that fails alone is passed over, and is among
+ * the `failed`, to be tried the next time.
  *
  * It waits for no session another transaction holds: that one may be
  * deleting several sessions, in an order of its own (stopping a
  * repository), and the two could each wait for the other. A session held is
  * passed over and is among the `failed` too.
  */
-export async function countHashedLines(db: Db, atOnce = 50): Promise<{ counted: number; failed: number }> {
-  const inPulls = `AND EXISTS (SELECT 1 FROM pull_sessions p WHERE p.org_id = u.org_id AND p.machine_id = u.machine_id
-                               AND p.source = u.source AND p.session_id = u.session_id)`;
+async function readFromPayloads(
+  db: Db,
+  atOnce: number,
+  of: { column: string; value: string; first: string[]; unread: (sessionId: string) => string },
+): Promise<{ read: number; failed: number }> {
   type Key = { org_id: string; machine_id: string; source: string; session_id: string };
-  let counted = 0;
+  let read = 0;
   let failed = 0;
-  for (const which of [inPulls, ""]) {
+  for (const which of of.first) {
     let some = atOnce;
     // The last session looked at: the next ones are those after it, so one that fails is not met again.
     let last: Key | undefined;
     for (;;) {
       const keys = await db.query<Key>(
         `SELECT u.org_id, u.machine_id, u.source, u.session_id FROM sessions u
-         WHERE u.hashed_lines IS NULL ${which}
+         WHERE u.${of.column} IS NULL ${which}
            AND ($1::jsonb IS NULL OR (u.org_id, u.machine_id, u.source, u.session_id) >
                  ($1::jsonb->>'org_id', $1::jsonb->>'machine_id', $1::jsonb->>'source', $1::jsonb->>'session_id'))
          ORDER BY u.org_id, u.machine_id, u.source, u.session_id LIMIT $2`,
@@ -1180,20 +1256,17 @@ export async function countHashedLines(db: Db, atOnce = 50): Promise<{ counted: 
             [JSON.stringify(keys)],
           );
           const rows = await tx.query(
-            `UPDATE sessions s SET hashed_lines =
-               (SELECT coalesce(sum(jsonb_array_length(l->'hashes')), 0)
-                FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'lines') = 'array' THEN s.payload->'lines' ELSE '[]'::jsonb END) AS l
-                WHERE jsonb_typeof(l->'hashes') = 'array')
+            `UPDATE sessions s SET ${of.column} = ${of.value}
              FROM jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
              WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source
-               AND s.session_id = k.session_id AND s.hashed_lines IS NULL
+               AND s.session_id = k.session_id AND s.${of.column} IS NULL
              RETURNING 1`,
             [JSON.stringify(free)],
           );
           // One deleted meanwhile is counted with them: the next time, it is not there to try.
           return { rows, held: keys.length - free.length };
         }, PATIENT);
-        counted += rows.length;
+        read += rows.length;
         failed += held;
         last = keys[keys.length - 1];
         some = Math.min(atOnce, some * 2);
@@ -1202,13 +1275,13 @@ export async function countHashedLines(db: Db, atOnce = 50): Promise<{ counted: 
           some = Math.max(1, Math.floor(keys.length / 2));
           continue;
         }
-        console.error(`The line hashes of session ${keys[0]!.session_id} could not be counted:`, err);
+        console.error(of.unread(keys[0]!.session_id), err);
         failed += 1;
         last = keys[0];
       }
     }
   }
-  return { counted, failed };
+  return { read, failed };
 }
 
 /**
