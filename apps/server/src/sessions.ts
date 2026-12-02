@@ -23,6 +23,19 @@ import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 
 const UNKNOWN = "(unknown)";
 
+/** The version a session's agent named, as SQL of a session: null where it named none, or is not read from its payload yet. */
+const NAMED_VERSION = `nullif(agent_version, '')`;
+
+/**
+ * A version as the database keeps one of a payload (`agentVersionOf` in
+ * db.ts): no blanks around it, and no more than 64 characters. So one asked
+ * for as a session has it is found as it is kept.
+ */
+function asKept(version: string): string {
+  const bare = (text: string) => text.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, "");
+  return bare(Array.from(bare(version)).slice(0, 64).join(""));
+}
+
 export class Conflict extends Error {}
 
 /**
@@ -643,8 +656,9 @@ function where(viewer: Principal, filters: Filters): { sql: string; params: unkn
   else if (filters.model_is) conditions.push(`primary_model = ${bind(filters.model_is)}`);
   if (filters.tool) conditions.push(`source = ${bind(filters.tool)}`);
   // One not read from its payload yet (null) names none that is known, as a summary by version has it.
-  if (filters.agent_version_is === UNKNOWN) conditions.push(`coalesce(agent_version, '') = ''`);
-  else if (filters.agent_version_is) conditions.push(`agent_version = ${bind(filters.agent_version_is)}`);
+  const version = asKept(filters.agent_version_is ?? "");
+  if (version === UNKNOWN) conditions.push(`${NAMED_VERSION} IS NULL`);
+  else if (version) conditions.push(`agent_version = ${bind(version)}`);
   if (filters.runtime === "local") conditions.push(`runtime IS NULL`);
   else if (filters.runtime) conditions.push(`runtime = ${bind(filters.runtime)}`);
   if (filters.q) {
@@ -670,7 +684,7 @@ const GROUP_KEY: Record<GroupBy, string> = {
   runtime: `coalesce(runtime, 'local')`,
   // The agent, a blank, the version: none of the agents' names has a blank in it, and a version begins with
   // none. The agent is also the one in the group's `tools`, for whoever would not take the key apart.
-  agent_version: `source || ' ' || coalesce(nullif(agent_version, ''), '${UNKNOWN}')`,
+  agent_version: `source || ' ' || coalesce(${NAMED_VERSION}, '${UNKNOWN}')`,
 };
 
 /** The groupings a summary takes, as they are named when one that is not is asked for. */

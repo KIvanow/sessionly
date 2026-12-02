@@ -145,3 +145,69 @@ test("what a summary can be grouped by is said where it is asked for something e
   assert.equal(refused.status, 400);
   assert.match(JSON.stringify(refused.body), /by must be user, repo, model, tool, day, runtime or agent_version/);
 });
+
+test("a version is asked for as a session has it, and found as it is kept", async () => {
+  // longer than is kept, and with blanks around it: kept cut, and found by all of it as by what is kept
+  const long = `7.${"1".repeat(80)}`;
+  await put(tokens.ann, upload("opencode", "o-long", ` ${long}\n`, 0));
+  const kept = long.slice(0, 64);
+  assert.deepEqual(Object.keys(await groups(tokens.admin, "&tool=opencode")), [`opencode ${kept}`]);
+  for (const asked of [long, kept, ` ${long}\n`, `\t${kept} `]) {
+    assert.deepEqual(await ids(tokens.admin, `agent_version_is=${encodeURIComponent(asked)}`), ["o-long"], asked);
+  }
+  assert.deepEqual(await ids(tokens.admin, `agent_version_is=${kept.slice(0, 63)}`), []);
+  // with blanks around it, the group of those that name none is still that one
+  assert.deepEqual(await ids(tokens.admin, "agent_version_is=%20(unknown)%20"), ["g-none", "g-null"]);
+  // and nothing but blanks is no filter, as an empty one is
+  assert.equal((await ids(tokens.admin, "agent_version_is=%20%09")).length, 10);
+});
+
+test("files, and what other agents' sessions did later, are of the version asked for", async () => {
+  const ended = "2026-11-10T10:30:00Z";
+  const later = (source: string, fixes: number) => ({
+    checkpoint: "7d",
+    lines_tracked: 40,
+    fix_commits: fixes,
+    likely_fix_commits: fixes,
+    lines_fixed: fixes,
+    rework_commits: 0,
+    lines_reworked: 0,
+    revert_commits: 0,
+    lines_reverted: 0,
+    relanded: false,
+    computed_at: "2026-11-18T10:30:00Z",
+    age_seconds: 8 * 86_400,
+    ended_at: ended,
+    late: false,
+    scope: "head_and_default",
+    by_agent: [{ source, fix_commits: fixes, likely_fix_commits: fixes, lines_fixed: fixes, rework_commits: 0, lines_reworked: 0, revert_commits: 0, lines_reverted: 0 }],
+  });
+  const worked = (id: string, version: string | undefined, path: string, outcome: unknown): Upload => {
+    const body = upload("opencode", id, version, 0);
+    Object.assign(body.session!, { repo: { root: "~/src/web", remote: "github.com/acme/web" }, files: [{ path, writes: 1, lines_added: 3 }] });
+    return { ...body, outcomes: [outcome] } as Upload;
+  };
+  await put(tokens.ann, worked("o-one", "1.0.0", "src/one.ts", later("cursor", 1)));
+  await put(tokens.bob, worked("o-two", "2.0.0", "src/two.ts", later("codex", 2)));
+  await put(tokens.bob, worked("o-none", undefined, "src/none.ts", later("grok", 4)));
+
+  const files = async (token: string, filters: string) =>
+    ((await get(token, `/files?tool=opencode&${filters}`)).body.files as any[]).map((f) => f.path).sort();
+  assert.deepEqual(await files(tokens.admin, "agent_version_is=1.0.0"), ["src/one.ts"]);
+  assert.deepEqual(await files(tokens.admin, "agent_version_is=2.0.0"), ["src/two.ts"]);
+  assert.deepEqual(await files(tokens.admin, "agent_version_is=(unknown)"), ["src/none.ts"]);
+  assert.deepEqual(await files(tokens.admin, "agent_version_is=3.0.0"), []);
+  assert.deepEqual(await files(tokens.ann, "agent_version_is=2.0.0"), []);
+  assert.deepEqual(await files(tokens.admin, "since=2026-11-01"), ["src/none.ts", "src/one.ts", "src/two.ts"]);
+
+  // each version's group has what was done to its own sessions, and the total all of it
+  const summary = (await get(tokens.admin, "/summary?by=agent_version&tool=opencode&since=2026-11-01")).body;
+  const fixedBy = (totals: any) => totals.outcomes_7d.by_agent.map((b: any) => [b.source, b.fix_commits]);
+  const group = (key: string) => summary.groups.find((g: any) => g.key === key);
+  assert.deepEqual(fixedBy(group("opencode 1.0.0")), [["cursor", 1]]);
+  assert.deepEqual(fixedBy(group("opencode 2.0.0")), [["codex", 2]]);
+  assert.deepEqual(fixedBy(group("opencode (unknown)")), [["grok", 4]]);
+  assert.deepEqual(fixedBy(summary.total), [["codex", 2], ["cursor", 1], ["grok", 4]]);
+  const one = (await get(tokens.admin, "/summary?by=tool&agent_version_is=2.0.0")).body;
+  assert.deepEqual([fixedBy(one.total), fixedBy(one.groups[0])], [[["codex", 2]], [["codex", 2]]]);
+});

@@ -47,7 +47,7 @@ curl -H "Authorization: Bearer $SESSIONLY_TOKEN" https://sessionly.example.com/a
 | `user_is` | filed under exactly that address |
 | `repo_is`, `model_is` | of exactly that repository, or with exactly that main model; `(unknown)` for those with none |
 | `tool` | from one agent: `claude-code`, `cursor`, `grok`, `codex` or `opencode` |
-| `agent_version_is` | that ran on exactly that version of their agent, as a summary by `agent_version` names it after the agent; `(unknown)` for those that name none. Of every agent with that version: add `tool` for one agent's. A `+` in a version is written `%2B`, as in any address: left as it is, it is read as a blank |
+| `agent_version_is` | that ran on exactly that version of their agent, as a summary by `agent_version` names it after the agent; `(unknown)` for those that name none. Of every agent with that version: add `tool` for one agent's. Blanks around it are left out, and what is past 64 characters, as of the version that is kept. A `+` in a version is written `%2B`, as in any address: left as it is, it is read as a blank |
 | `runtime` | `cloud`, or `local` for those on people's machines |
 | `q` | with the text in the title, repository, branch, session id, a prompt or a file's path |
 | `since`, `until` | that started at or after `since`, and before `until`: a date or a time |
