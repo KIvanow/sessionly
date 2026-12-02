@@ -410,8 +410,10 @@ const OUTCOMES_TO_KEEP = `coalesce(payload->'outcomes', '[]'::jsonb) <> ('[]'::j
  * What is kept as a session's agent version (`sessions.agent_version`), as
  * SQL of its `payload`: the upload's `session.agent_version` with no blanks,
  * tabs or line ends around it, and at most 64 characters, cut and then
- * trimmed again so that it never ends in one. '' where it is not text:
- * nothing checks what an upload sends as a version. The payload is opened
+ * trimmed again so that it never ends in one: an upload is checked to send
+ * text or nothing as a version, not how long it is or what is in it. ''
+ * where it is not text, which only a payload stored otherwise than as an
+ * upload can hold. The payload is opened
  * once: `OFFSET 0` keeps the database from writing the reading of it out
  * in each place its result is used. A migration made the database's own function of this: one that
  * changes it has to make that function again, and read the sessions
