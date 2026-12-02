@@ -18,7 +18,8 @@ import {
   type Upload,
 } from "@sessionly/schema";
 import type { Principal } from "./auth.ts";
-import { asKeptVersion, type OrgDb } from "./db.ts";
+import type { OrgDb } from "./db.ts";
+import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 
 const UNKNOWN = "(unknown)";
@@ -630,7 +631,7 @@ export interface Filters {
 /** An admin sees everyone's sessions, and so does a viewer of the organisation a repository is shown in. */
 const seesAll = (p: Principal): boolean => p.role === "admin" || p.role === "viewer";
 
-function where(viewer: Principal, filters: Filters): { sql: string; params: unknown[] } {
+export function where(viewer: Principal, filters: Filters): { sql: string; params: unknown[] } {
   const params: unknown[] = [];
   const bind = (value: unknown) => `$${params.push(value)}`;
   const like = (text: string) => bind(`%${text.replace(/[\\%_]/g, "\\$&")}%`);

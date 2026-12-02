@@ -294,6 +294,114 @@ export interface Summary {
   total: Totals;
 }
 
+/**
+ * Which agents, and which versions of them, people and machines run
+ * (`GET /inventory`): of the sessions the one asking may see, by the version
+ * each started on. Nothing of a session but its agent, version, person,
+ * machine and times is in it.
+ */
+export interface Inventory {
+  generated_at: string;
+  /** How many days a version has been seen for before a machine on an older one is behind. */
+  grace_days: number;
+  /** After how many days without a session an agent on a machine is no longer in use there. */
+  inactive_days: number;
+  /** Sessions whose version the server has not read yet, just after an upgrade: in none of the rest. */
+  pending_sessions: number;
+  agents: InventoryAgent[];
+  /** One for each person's machine, and one for each person's cloud sessions. Those behind first. */
+  machines: InventoryMachine[];
+  /** Where an agent on a machine went from one version to another, newest first: no more than `events_limit` (50, at most 500). */
+  events: VersionEvent[];
+}
+
+export interface InventoryAgent {
+  /** `claude-code`, `cursor`, `grok`, `codex` or `opencode`. */
+  agent: string;
+  /**
+   * The newest version seen on a person's machine, which the others are
+   * measured against: of releases, or of versions from before a release
+   * where there is no other. Null where none can be put in order. Not of
+   * every version there is: of those these sessions ran on.
+   */
+  newest: string | null;
+  newest_first_seen: string | null;
+  /** People with a session on it. */
+  newest_seen_by: number;
+  /** Every version seen, the newest first; those that cannot be put in order after, the last seen first. */
+  versions: InventoryVersion[];
+  /** Sessions that name no version. */
+  unversioned_sessions: number;
+}
+
+export interface InventoryVersion {
+  version: string;
+  sessions: number;
+  people: number;
+  machines: number;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface InventoryMachine {
+  owner_email: string;
+  /** Made up by `sessionly` on the machine, and no name of it; `cloud` for all of a person's cloud sessions. */
+  machine_id: string;
+  runtime: "cloud" | null;
+  last_active: string;
+  /** Each agent with a session there, by name. */
+  agents: InventoryInstall[];
+}
+
+/**
+ * - `current`: on the newest version, or a newer one, or an older one while the newest is new (`grace_days`).
+ * - `behind`: on an older one than the newest, which has been seen for `grace_days` or more.
+ * - `inactive`: no session for `inactive_days`: not said to be behind.
+ * - `unknown_order`: its version, or every other, cannot be put in order.
+ * - `unrecorded`: its last session names no version.
+ * - `cloud`: run by a platform, which chooses the version: never behind.
+ */
+export type InstallStatus = "current" | "behind" | "inactive" | "unknown_order" | "unrecorded" | "cloud";
+
+/** An agent on a machine, as of its last session there. */
+export interface InventoryInstall {
+  agent: string;
+  /** The version its last session started on; null where that names none. */
+  version: string | null;
+  status: InstallStatus;
+  /** How many newer versions were seen on people's machines; null where it cannot be told, or is not asked (cloud). */
+  behind_by: number | null;
+  /** The first and last sessions on this version, on this machine, and how many there were. */
+  first_seen: string;
+  last_seen: string;
+  sessions: number;
+  /** The version before this one and when this one was first seen after it; null where there was none. */
+  previous_version: string | null;
+  upgraded_at: string | null;
+}
+
+export interface VersionEvent {
+  at: string;
+  owner_email: string;
+  machine_id: string;
+  agent: string;
+  from: string;
+  to: string;
+  /** `changed` where the two cannot be put in order. */
+  direction: "upgrade" | "downgrade" | "changed";
+}
+
+/** Sessions and people by version over time (`GET /inventory/timeline`), the oldest first. Days and weeks (from Monday) are UTC's. */
+export interface VersionTimeline {
+  bucket: "day" | "week";
+  buckets: {
+    /** The day it starts on, `2026-11-09`. */
+    start: string;
+    /** `version` null for sessions that name none. */
+    versions: { agent: string; version: string | null; sessions: number; people: number }[];
+  }[];
+}
+
 export interface SessionRow {
   machine_id: string;
   /** The agent the session ran in: `claude-code`, `cursor`, `grok`, `codex` or `opencode`. */

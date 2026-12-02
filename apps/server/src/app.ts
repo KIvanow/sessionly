@@ -14,6 +14,7 @@ import {
 } from "./auth.ts";
 import type { Db, OrgDb } from "./db.ts";
 import { exportLines } from "./export.ts";
+import { EVENTS, GRACE_DAYS, INACTIVE_DAYS, inventory, versionTimeline } from "./inventory.ts";
 import { allowed, exportKey, onceEvery } from "./limits.ts";
 import { openRoutes } from "./open.ts";
 import { emailFrom, forgetAccount, listUsers, orgName, removeUser, UserProblem } from "./users.ts";
@@ -739,6 +740,23 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
       throw new BadRequest(`by must be ${GROUPINGS.slice(0, -1).join(", ")} or ${GROUPINGS.at(-1)}`);
     }
     return c.json(await summarize(c.get("db"), c.get("principal"), by, filtersFrom(query)));
+  });
+
+  api.get("/inventory", async (c) => {
+    const query = c.req.query();
+    const options = {
+      graceDays: wholeNumber(query.grace_days, GRACE_DAYS, 3650, "grace_days"),
+      inactiveDays: wholeNumber(query.inactive_days, INACTIVE_DAYS, 3650, "inactive_days"),
+      eventsLimit: wholeNumber(query.events_limit, EVENTS.limit, EVENTS.most, "events_limit"),
+    };
+    return c.json(await inventory(c.get("db"), c.get("principal"), filtersFrom(query), options));
+  });
+
+  api.get("/inventory/timeline", async (c) => {
+    const query = c.req.query();
+    const bucket = query.bucket || "week";
+    if (bucket !== "day" && bucket !== "week") throw new BadRequest("bucket must be day or week");
+    return c.json(await versionTimeline(c.get("db"), c.get("principal"), filtersFrom(query), bucket));
   });
 
   api.get("/sessions", async (c) => {

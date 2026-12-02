@@ -6,6 +6,7 @@ import { mkdirSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 import type { Upload } from "@sessionly/schema";
+import { asKeptVersion } from "./kept-version.ts";
 import { mergeOutcomes } from "./sessions.ts";
 
 /** Anything a statement can be sent to. */
@@ -423,17 +424,6 @@ function agentVersionOf(payload: string): string {
   return `(SELECT CASE WHEN jsonb_typeof(sent.version) = 'string'
                        THEN ${asKeptVersion("sent.version #>> '{}'")} ELSE '' END
            FROM (SELECT ${payload} #> '{session,agent_version}' AS version OFFSET 0) AS sent)`;
-}
-
-/**
- * `text`, as SQL, the way a version is kept: no blanks around it, and no
- * more than 64 characters. For what is asked for too, so that it is found
- * as it is kept. The SQL is in a migration: it stays as it is.
- */
-export function asKeptVersion(text: string): string {
-  // The vertical tab by its number: Postgres 16 reads `\v` as the letter.
-  const blanks = String.raw`E' \t\n\r\f\x0b'`;
-  return `btrim(left(btrim(${text}, ${blanks}), 64), ${blanks})`;
 }
 
 // Each entry runs once, in order. Add to the end; never edit an entry that
