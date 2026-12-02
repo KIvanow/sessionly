@@ -412,7 +412,8 @@ const OUTCOMES_TO_KEEP = `coalesce(payload->'outcomes', '[]'::jsonb) <> ('[]'::j
  * tabs or line ends around it, and at most 64 characters, cut and then
  * trimmed again so that it never ends in one. '' where it is not text:
  * nothing checks what an upload sends as a version. The payload is opened
- * once. A migration made the database's own function of this: one that
+ * once: `OFFSET 0` keeps the database from writing the reading of it out
+ * in each place its result is used. A migration made the database's own function of this: one that
  * changes it has to make that function again, and read the sessions
  * already here again.
  */
@@ -421,7 +422,7 @@ function agentVersionOf(payload: string): string {
   const blanks = String.raw`E' \t\n\r\f\x0b'`;
   return `(SELECT CASE WHEN jsonb_typeof(sent.version) = 'string'
                        THEN btrim(left(btrim(sent.version #>> '{}', ${blanks}), 64), ${blanks}) ELSE '' END
-           FROM (SELECT ${payload} #> '{session,agent_version}' AS version) AS sent)`;
+           FROM (SELECT ${payload} #> '{session,agent_version}' AS version OFFSET 0) AS sent)`;
 }
 
 // Each entry runs once, in order. Add to the end; never edit an entry that

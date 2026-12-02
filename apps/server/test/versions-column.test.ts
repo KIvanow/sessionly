@@ -56,11 +56,11 @@ test("a session's agent version is kept beside its payload as it is stored", asy
   assert.equal(await put(upload("claude-code", "c1", "2.1.302")), 200);
   assert.equal(await put(upload("grok", "g-none")), 200);
   assert.equal(await put(upload("cursor", "u-null", null)), 200);
-  assert.deepEqual(await versions(db), { c1: "2.1.302", "g-none": "", "u-null": "" });
+  assert.deepEqual(await versions(db, `WHERE machine_id = 'm1'`), { c1: "2.1.302", "g-none": "", "u-null": "" });
   // sent again with another: the session has one version, the one it was last sent with
   assert.equal(await put(upload("claude-code", "c1", "2.1.310")), 200);
   assert.equal(await put(upload("grok", "g-none", "1.0.77")), 200);
-  assert.deepEqual(await versions(db), { c1: "2.1.310", "g-none": "1.0.77", "u-null": "" });
+  assert.deepEqual(await versions(db, `WHERE machine_id = 'm1'`), { c1: "2.1.310", "g-none": "1.0.77", "u-null": "" });
 });
 
 // What a payload holds as a version, whoever stored it, and what is kept of it.
