@@ -302,7 +302,7 @@ export interface Summary {
  */
 export interface Inventory {
   generated_at: string;
-  /** How many days a version has been seen for before a machine on an older one is behind. */
+  /** How many days a version has been seen for before a machine on an older one is behind it. */
   grace_days: number;
   /** After how many days without a session an agent on a machine is no longer in use there. */
   inactive_days: number;
@@ -354,8 +354,8 @@ export interface InventoryMachine {
 }
 
 /**
- * - `current`: on the newest version, or a newer one, or an older one while the newest is new (`grace_days`).
- * - `behind`: on an older one than the newest, which has been seen for `grace_days` or more.
+ * - `current`: on the newest version, or a newer one, or an older one while every newer one is new (`grace_days`).
+ * - `behind`: a version newer than its own has been seen for `grace_days` or more.
  * - `inactive`: no session for `inactive_days`: not said to be behind.
  * - `unknown_order`: its version, or every other, cannot be put in order.
  * - `unrecorded`: its last session names no version.

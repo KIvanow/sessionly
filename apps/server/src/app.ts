@@ -206,8 +206,9 @@ function whereItRan(value: string | undefined): string | undefined {
 
 function wholeNumber(value: string | undefined, fallback: number, max: number, name: string): number {
   if (value === undefined || value === "") return fallback;
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 0) throw new BadRequest(`${name} must be a whole number`);
+  // Digits and nothing else: a blank is not 0, nor `1e2` a hundred.
+  const n = /^[0-9]+$/.test(value) ? Number(value) : NaN;
+  if (!Number.isInteger(n)) throw new BadRequest(`${name} must be a whole number`);
   return Math.min(n, max);
 }
 
@@ -340,9 +341,11 @@ export function dashboardPolicy(telemetry?: Telemetry | null): string {
 /**
  * Reading pull requests takes several statements, whose figures and
  * sessions have to be of one moment: a report stored between two of them
- * would otherwise leave lines of before beside costs of after.
+ * would otherwise leave lines of before beside costs of after. So does an
+ * inventory, whose machines and changes are read apart.
  */
-const readsPulls = (method: string, path: string): boolean => method === "GET" && /\/prs(?:\/[a-z]+){0,2}$/.test(path);
+const readsAsOne = (method: string, path: string): boolean =>
+  method === "GET" && /\/(?:prs(?:\/[a-z]+){0,2}|inventory)$/.test(path);
 
 /** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
 const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy)$/ };
@@ -615,7 +618,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
         // A handler that threw has been answered for already (see onError).
         // What it wrote before throwing must not stay.
         if (c.error) throw new Undo();
-      }, { snapshot: readsPulls(c.req.method, c.req.path) });
+      }, { snapshot: readsAsOne(c.req.method, c.req.path) });
     } catch (err) {
       if (!(err instanceof Undo)) throw err;
     }

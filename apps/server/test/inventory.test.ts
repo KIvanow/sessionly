@@ -198,9 +198,47 @@ test("nobody is behind a version that has only just been seen, nor on a machine 
   assert.equal(install(await inventory(t.admin, "?grace_days=3"), "ann/m1", "claude-code").status, "current");
   assert.equal(install(await inventory(t.admin, "?inactive_days=2"), "ann/m1", "claude-code").status, "inactive");
 
-  for (const bad of ["grace_days=-1", "grace_days=soon", "inactive_days=1.5", "events_limit=x"]) {
+  // a blank is not 0, which would have everyone behind
+  for (const bad of ["grace_days=-1", "grace_days=soon", "inactive_days=1.5", "events_limit=x", "grace_days=%20", "inactive_days=+", "grace_days=1e1"]) {
     assert.equal((await call(t.admin, "GET", `/inventory?${bad}`)).status, 400, bad);
   }
+});
+
+test("a machine is behind once any newer version has been there to take, and in use while a session of it goes on", async () => {
+  const t = await team("inv-often");
+  // a release every few days: the newest is always new
+  await put(t.ann, upload("claude-code", "o1", "2.1.100", { days: 2 }));
+  await put(t.bob, upload("claude-code", "o2", "2.1.200", { days: 90, machine: "m2" }));
+  await put(t.bob, upload("claude-code", "o3", "2.1.302", { days: 1, machine: "m2" }));
+  await put(t.bob, upload("claude-code", "o4", "2.1.301", { days: 3, machine: "m3" }));
+  assert.deepEqual(standings(await inventory(t.admin)), {
+    "ann/m1 claude-code": ["2.1.100", "behind", 3],
+    "bob/m2 claude-code": ["2.1.302", "current", 0],
+    // the one newer than it came yesterday
+    "bob/m3 claude-code": ["2.1.301", "current", 1],
+  });
+  assert.equal(install(await inventory(t.admin, "?grace_days=91"), "ann/m1", "claude-code").status, "current");
+
+  // started long ago and gone on with an hour ago: in use, and behind like any
+  const long = upload("codex", "o5", "0.160.0", { days: 40 });
+  long.session!.ended_at = ago(0, -60);
+  await put(t.ann, long);
+  await put(t.bob, upload("codex", "o6", "0.169.0", { days: 20, machine: "m2" }));
+  const all = await inventory(t.admin);
+  assert.deepEqual([install(all, "ann/m1", "codex").status, install(all, "ann/m1", "codex").last_seen], ["behind", ago(40)]);
+  assert.equal(install(await inventory(t.admin, "?inactive_days=0"), "ann/m1", "codex").status, "inactive");
+
+  // a runtime that is no platform known is a person's machine, in all of it
+  const odd = (id: string, version: string, days: number) => {
+    const body = upload("grok", id, version, { days, machine: "m8" });
+    Object.assign(body.session!, { runtime: { kind: "unknown", id: null } });
+    return body;
+  };
+  await put(t.ann, odd("o7", "1.0.70", 12));
+  await put(t.ann, odd("o8", "1.0.77", 11));
+  const odds = await inventory(t.admin, "?tool=grok");
+  assert.deepEqual([odds.machines[0]!.runtime, odds.agents[0]!.newest, install(odds, "ann/m8", "grok").previous_version], [null, "1.0.77", "1.0.70"]);
+  assert.deepEqual(odds.events.map((e) => [e.from, e.to]), [["1.0.70", "1.0.77"]]);
 });
 
 test("a cloud session's version is its platform's: shown, never behind, and no measure for the rest", async () => {
@@ -448,5 +486,6 @@ test("a session that says no start is seen as it came", async () => {
   const on = install(all, "ann/m1", "cursor");
   assert.ok(Math.abs(Date.parse(on.first_seen) - Date.now()) < 60_000);
   assert.deepEqual([on.status, on.first_seen, all.machines[0]!.last_active], ["current", on.last_seen, on.last_seen]);
-  assert.equal((await timeline(t.admin, "?bucket=day")).buckets[0]!.start, new Date().toISOString().slice(0, 10));
+  // by the day it came on, which may be gone by now
+  assert.equal((await timeline(t.admin, "?bucket=day")).buckets[0]!.start, on.first_seen.slice(0, 10));
 });
