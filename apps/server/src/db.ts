@@ -406,24 +406,26 @@ const OUTCOMES_TO_KEEP = `coalesce(payload->'outcomes', '[]'::jsonb) <> ('[]'::j
      || CASE WHEN outcomes ? '7d' THEN (outcomes->'7d') || '{"checkpoint":"7d"}'::jsonb ELSE '[]'::jsonb END
      || CASE WHEN outcomes ? '30d' THEN (outcomes->'30d') || '{"checkpoint":"30d"}'::jsonb ELSE '[]'::jsonb END)`;
 
-// Each entry runs once, in order. Add to the end; never edit an entry that
-// has shipped.
 /**
  * What is kept as a session's agent version (`sessions.agent_version`), as
  * SQL of its `payload`: the upload's `session.agent_version` with no blanks,
  * tabs or line ends around it, and at most 64 characters, cut and then
  * trimmed again so that it never ends in one. '' where it is not text:
- * nothing checks what an upload sends as a version. A migration made the
- * database's own function of this: one that changes it has to make that
- * function again, and read the sessions already here again.
+ * nothing checks what an upload sends as a version. The payload is opened
+ * once. A migration made the database's own function of this: one that
+ * changes it has to make that function again, and read the sessions
+ * already here again.
  */
 function agentVersionOf(payload: string): string {
-  const blanks = String.raw`E' \t\n\r\f\v'`;
-  const sent = `${payload} #> '{session,agent_version}'`;
-  return `CASE WHEN jsonb_typeof(${sent}) = 'string'
-               THEN btrim(left(btrim(${payload} #>> '{session,agent_version}', ${blanks}), 64), ${blanks}) ELSE '' END`;
+  // The vertical tab by its number: Postgres 16 reads `\v` as the letter.
+  const blanks = String.raw`E' \t\n\r\f\x0b'`;
+  return `(SELECT CASE WHEN jsonb_typeof(sent.version) = 'string'
+                       THEN btrim(left(btrim(sent.version #>> '{}', ${blanks}), 64), ${blanks}) ELSE '' END
+           FROM (SELECT ${payload} #> '{session,agent_version}' AS version) AS sent)`;
 }
 
+// Each entry runs once, in order. Add to the end; never edit an entry that
+// has shipped.
 const MIGRATIONS: string[] = [
   `CREATE TABLE tokens (
      id           text PRIMARY KEY,
@@ -1095,7 +1097,8 @@ const MIGRATIONS: string[] = [
   // read, and the session names none (Grok's before its hooks kept it,
   // Cursor's without hooks), or names something that is not text.
   `ALTER TABLE sessions ADD COLUMN agent_version text`,
-  `CREATE INDEX sessions_unversioned ON sessions (org_id) WHERE agent_version IS NULL`,
+  // Those not read yet, in the order they are read in: each lot is found without going through the rest.
+  `CREATE INDEX sessions_unversioned ON sessions (org_id, machine_id, source, session_id) WHERE agent_version IS NULL`,
   `CREATE FUNCTION sessions_agent_version() RETURNS trigger LANGUAGE plpgsql AS $f$
    BEGIN
      NEW.agent_version := ${agentVersionOf("NEW.payload")};

@@ -69,6 +69,12 @@ const ODD: [id: string, sent: unknown, kept: string][] = [
   ["line-end", "2.1.302\r\n", "2.1.302"],
   ["tabs", "\t\n 1.0.77\t", "1.0.77"],
   ["only-blanks", " \t\n", ""],
+  // a letter at either end is the version's own, whatever the database takes for a blank
+  ["v-first", "v1.4.0", "v1.4.0"],
+  ["v-last", " 0.0.0-dev\n", "0.0.0-dev"],
+  ["only-v", "v", "v"],
+  ["letters", "tnrfvx0b", "tnrfvx0b"],
+  ["other-blanks", "\u000b\f1.0\f\u000b", "1.0"],
   ["cut-at-blanks", "1.2.3" + " ".repeat(70) + "x", "1.2.3"],
   ["blank-within", "0.2.5 (abc1234)", "0.2.5 (abc1234)"],
   ["empty", "", ""],
