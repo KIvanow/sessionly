@@ -66,6 +66,11 @@ test("a session's agent version is kept beside its payload as it is stored", asy
 // What a payload holds as a version, whoever stored it, and what is kept of it.
 const ODD: [id: string, sent: unknown, kept: string][] = [
   ["blanks", "  0.169.0 ", "0.169.0"],
+  ["line-end", "2.1.302\r\n", "2.1.302"],
+  ["tabs", "\t\n 1.0.77\t", "1.0.77"],
+  ["only-blanks", " \t\n", ""],
+  ["cut-at-blanks", "1.2.3" + " ".repeat(70) + "x", "1.2.3"],
+  ["blank-within", "0.2.5 (abc1234)", "0.2.5 (abc1234)"],
   ["empty", "", ""],
   ["long", "9".repeat(200), "9".repeat(64)],
   ["number", 3, ""],
@@ -114,22 +119,29 @@ test("sessions from before the version was kept beside the payload have it after
     [id, JSON.stringify(payload)],
   ];
   const old = await openDb(url, { migrations: migrationAt("ALTER TABLE sessions ADD COLUMN agent_version") });
-  await old.query(`INSERT INTO orgs (id, name) VALUES ('old-versions', 'Old')`);
-  await old.query(...insert("s1", { session: { agent_version: "2.1.302" } }));
-  await old.query(...insert("s2", { session: {} }));
-  await old.query(...insert("s3", { session: { agent_version: "0.169.0" } }));
-  await old.close();
+  try {
+    await old.query(`INSERT INTO orgs (id, name) VALUES ('old-versions', 'Old')`);
+    await old.query(...insert("s1", { session: { agent_version: "2.1.302" } }));
+    await old.query(...insert("s2", { session: {} }));
+    await old.query(...insert("s3", { session: { agent_version: "0.169.0" } }));
+  } finally {
+    await old.close();
+  }
 
   const upgraded = await openDb(url);
-  t.after(() => upgraded.close());
-  const mine = `WHERE org_id = 'old-versions'`;
-  // not read by the upgrade itself, which would open every payload at once, but once the server is up
-  assert.deepEqual(await versions(upgraded, mine), { s1: null, s2: null, s3: null });
-  // a server from before this, still running beside the new one, names no such column: the database keeps it
-  await upgraded.query(...insert("s4", { session: { agent_version: "3.27.22" } }));
-  await upgraded.query(`UPDATE sessions SET payload = '{"session":{"agent_version":"2.1.310"}}' ${mine} AND session_id = 's1'`);
-  assert.deepEqual(await versions(upgraded, mine), { s1: "2.1.310", s2: null, s3: null, s4: "3.27.22" });
-  assert.deepEqual(await readAgentVersions(upgraded, 1), { read: 2, failed: 0 });
-  assert.deepEqual(await versions(upgraded, mine), { s1: "2.1.310", s2: "", s3: "0.169.0", s4: "3.27.22" });
-  assert.deepEqual(await readAgentVersions(upgraded), { read: 0, failed: 0 });
+  // closed before its folder goes: what `after` is told runs in the order it was told
+  try {
+    const mine = `WHERE org_id = 'old-versions'`;
+    // not read by the upgrade itself, which would open every payload at once, but once the server is up
+    assert.deepEqual(await versions(upgraded, mine), { s1: null, s2: null, s3: null });
+    // a server from before this, still running beside the new one, names no such column: the database keeps it
+    await upgraded.query(...insert("s4", { session: { agent_version: "3.27.22" } }));
+    await upgraded.query(`UPDATE sessions SET payload = '{"session":{"agent_version":"2.1.310"}}' ${mine} AND session_id = 's1'`);
+    assert.deepEqual(await versions(upgraded, mine), { s1: "2.1.310", s2: null, s3: null, s4: "3.27.22" });
+    assert.deepEqual(await readAgentVersions(upgraded, 1), { read: 2, failed: 0 });
+    assert.deepEqual(await versions(upgraded, mine), { s1: "2.1.310", s2: "", s3: "0.169.0", s4: "3.27.22" });
+    assert.deepEqual(await readAgentVersions(upgraded), { read: 0, failed: 0 });
+  } finally {
+    await upgraded.close();
+  }
 });

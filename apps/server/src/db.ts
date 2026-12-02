@@ -408,6 +408,22 @@ const OUTCOMES_TO_KEEP = `coalesce(payload->'outcomes', '[]'::jsonb) <> ('[]'::j
 
 // Each entry runs once, in order. Add to the end; never edit an entry that
 // has shipped.
+/**
+ * What is kept as a session's agent version (`sessions.agent_version`), as
+ * SQL of its `payload`: the upload's `session.agent_version` with no blanks,
+ * tabs or line ends around it, and at most 64 characters, cut and then
+ * trimmed again so that it never ends in one. '' where it is not text:
+ * nothing checks what an upload sends as a version. A migration made the
+ * database's own function of this: one that changes it has to make that
+ * function again, and read the sessions already here again.
+ */
+function agentVersionOf(payload: string): string {
+  const blanks = String.raw`E' \t\n\r\f\v'`;
+  const sent = `${payload} #> '{session,agent_version}'`;
+  return `CASE WHEN jsonb_typeof(${sent}) = 'string'
+               THEN btrim(left(btrim(${payload} #>> '{session,agent_version}', ${blanks}), 64), ${blanks}) ELSE '' END`;
+}
+
 const MIGRATIONS: string[] = [
   `CREATE TABLE tokens (
      id           text PRIMARY KEY,
@@ -1072,8 +1088,7 @@ const MIGRATIONS: string[] = [
        AND jsonb_path_exists(x.payload, '$.session.cost.by_branch[*] ? (@.branch.type() == "string")'))`,
   // The version of the agent's CLI a session ran on (the upload's
   // `session.agent_version`), beside the payload so that what counts
-  // sessions by version does not open it. Trimmed, and at most 64
-  // characters: nothing checks what an upload sends as one. Kept by the
+  // sessions by version does not open it (`agentVersionOf`). Kept by the
   // database itself whenever a payload is stored, as `hashed_lines` is and
   // for the same reason. Null: not read yet, of a session already here,
   // which is read after the server has started (`readAgentVersions`). '':
@@ -1081,11 +1096,9 @@ const MIGRATIONS: string[] = [
   // Cursor's without hooks), or names something that is not text.
   `ALTER TABLE sessions ADD COLUMN agent_version text`,
   `CREATE INDEX sessions_unversioned ON sessions (org_id) WHERE agent_version IS NULL`,
-  `CREATE INDEX sessions_agent_version ON sessions (org_id, source, agent_version)`,
   `CREATE FUNCTION sessions_agent_version() RETURNS trigger LANGUAGE plpgsql AS $f$
    BEGIN
-     NEW.agent_version := left(CASE WHEN jsonb_typeof(NEW.payload #> '{session,agent_version}') = 'string'
-                                    THEN btrim(NEW.payload #>> '{session,agent_version}') ELSE '' END, 64);
+     NEW.agent_version := ${agentVersionOf("NEW.payload")};
      RETURN NEW;
    END $f$`,
   `CREATE TRIGGER sessions_agent_version BEFORE INSERT OR UPDATE OF payload ON sessions
@@ -1182,8 +1195,7 @@ export async function countHashedLines(db: Db, atOnce = 50): Promise<{ counted: 
 export function readAgentVersions(db: Db, atOnce = 50): Promise<{ read: number; failed: number }> {
   return readFromPayloads(db, atOnce, {
     column: "agent_version",
-    value: `left(CASE WHEN jsonb_typeof(s.payload #> '{session,agent_version}') = 'string'
-                      THEN btrim(s.payload #>> '{session,agent_version}') ELSE '' END, 64)`,
+    value: agentVersionOf("s.payload"),
     first: [""],
     unread: (id) => `The agent's version of session ${id} could not be read:`,
   });
