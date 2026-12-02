@@ -660,16 +660,21 @@ function where(viewer: Principal, filters: Filters): { sql: string; params: unkn
   return { sql: `WHERE ${conditions.join(" AND ")}`, params };
 }
 
+/** What a summary can be grouped by, and what a group's key is then, as SQL of a session. */
 const GROUP_KEY: Record<GroupBy, string> = {
   user: `owner_email`,
   repo: `coalesce(repo, '${UNKNOWN}')`,
   model: `coalesce(primary_model, '${UNKNOWN}')`,
   tool: `source`,
-  runtime: `coalesce(runtime, 'local')`,
-  // The agent, a blank, the version: an agent's name has no blank in it, and a version begins with none.
-  agent_version: `source || ' ' || coalesce(nullif(agent_version, ''), '${UNKNOWN}')`,
   day: `coalesce(to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), '${UNKNOWN}')`,
+  runtime: `coalesce(runtime, 'local')`,
+  // The agent, a blank, the version: none of the agents' names has a blank in it, and a version begins with
+  // none. The agent is also the one in the group's `tools`, for whoever would not take the key apart.
+  agent_version: `source || ' ' || coalesce(nullif(agent_version, ''), '${UNKNOWN}')`,
 };
+
+/** The groupings a summary takes, as they are named when one that is not is asked for. */
+export const GROUPINGS = Object.keys(GROUP_KEY) as GroupBy[];
 
 /**
  * What each session is charged to pull requests (`pull_sessions.charged_usd`,

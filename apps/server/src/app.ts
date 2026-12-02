@@ -26,6 +26,7 @@ import {
   includeRepo,
   listExcluded,
   listFiles,
+  GROUPINGS,
   listSessions,
   RemovedPerson,
   RepoNameError,
@@ -734,8 +735,8 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   api.get("/summary", async (c) => {
     const query = c.req.query();
     const by = (query.by ?? "user") as GroupBy;
-    if (!["user", "repo", "model", "tool", "day", "runtime", "agent_version"].includes(by)) {
-      throw new BadRequest("by must be user, repo, model, tool, day, runtime or agent_version");
+    if (!GROUPINGS.includes(by)) {
+      throw new BadRequest(`by must be ${GROUPINGS.slice(0, -1).join(", ")} or ${GROUPINGS.at(-1)}`);
     }
     return c.json(await summarize(c.get("db"), c.get("principal"), by, filtersFrom(query)));
   });

@@ -71,6 +71,7 @@ before(async () => {
   await put(tokens.ann, upload("grok", "g-none", undefined, 32));
   await put(tokens.bob, upload("grok", "g-null", null, 64));
   await put(tokens.ann, upload("grok", "g-kept", "1.0.77", 128));
+  await put(tokens.ann, upload("grok", "g-built", "1.0.77+build.5", 0));
   await put(tokens.other, upload("claude-code", "c-theirs", "9.9.9", 256));
 });
 after(() => db.close());
@@ -83,9 +84,10 @@ test("a summary by agent version has a group for each agent's version, and one f
     "codex 0.169.0": [1, 16],
     "grok (unknown)": [2, 96],
     "grok 1.0.77": [1, 128],
+    "grok 1.0.77+build.5": [1, 0],
   });
   const summary = (await get(tokens.admin, "/summary?by=agent_version")).body;
-  assert.deepEqual([summary.total.sessions, summary.total.cost_usd], [8, 255]);
+  assert.deepEqual([summary.total.sessions, summary.total.cost_usd], [9, 255]);
   // largest cost first, as the other groupings are
   assert.deepEqual(summary.groups.map((g: any) => g.key).slice(0, 2), ["grok 1.0.77", "grok (unknown)"]);
   // a viewer sees the organisation's, a member their own, and nobody another organisation's
@@ -95,6 +97,7 @@ test("a summary by agent version has a group for each agent's version, and one f
     "claude-code 2.1.302": [1, 2],
     "grok (unknown)": [1, 32],
     "grok 1.0.77": [1, 128],
+    "grok 1.0.77+build.5": [1, 0],
   });
   assert.deepEqual(await groups(tokens.other), { "claude-code 9.9.9": [1, 256] });
 });
@@ -123,7 +126,10 @@ test("sessions are kept by the version of their agent exactly", async () => {
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=(unknown)"), ["g-none", "g-null"]);
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=(unknown)&tool=codex"), []);
   // an empty one is no filter
-  assert.equal((await ids(tokens.admin, "agent_version_is=")).length, 8);
+  assert.equal((await ids(tokens.admin, "agent_version_is=")).length, 9);
+  // a `+` is sent as any address has it: left as it is, it is a blank
+  assert.deepEqual(await ids(tokens.admin, "agent_version_is=1.0.77%2Bbuild.5"), ["g-built"]);
+  assert.deepEqual(await ids(tokens.admin, "agent_version_is=1.0.77+build.5"), []);
   // with the others, and for whoever asks
   assert.deepEqual(await ids(tokens.admin, "agent_version_is=2.1.302&user_is=ann@example.com"), ["c-new"]);
   assert.deepEqual(await ids(tokens.ann, "agent_version_is=2.1.302"), ["c-new"]);
