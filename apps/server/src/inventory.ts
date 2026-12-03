@@ -28,8 +28,22 @@ export const EVENTS = { limit: 50, most: 500 };
 
 const DAY_MS = 86_400_000;
 
-/** When a session counts as seen: as it started, or as it came where it says no start. */
-const SEEN = `coalesce(started_at, first_received_at)`;
+/**
+ * A time a machine gave, where it can be one: no agent these sessions are of
+ * was there before this, and a clock that says so has lost its time (1970,
+ * as one starts again from). What it gave is then as if it gave none.
+ */
+const told = (column: string) => `CASE WHEN ${column} >= '2020-01-01' THEN ${column} END`;
+
+/**
+ * When a session counts as seen: as it started, or as it came where it says
+ * no start. Never after it came: it had started by then, whatever a clock
+ * ahead of the time says, and one version would otherwise be new for years.
+ */
+const SEEN = `least(coalesce(${told("started_at")}, first_received_at), first_received_at)`;
+
+/** When a session was last going: as it ended, by the same rule, and not after now. */
+const ACTIVE = `greatest(${SEEN}, least(coalesce(${told("ended_at")}, ${SEEN}), now()))`;
 
 /** The sessions of one agent's version on one machine, or among one person's cloud sessions. */
 interface Seen {
@@ -62,33 +76,54 @@ const time = (value: unknown): string => iso(value)!;
 const LOCAL = `runtime IS DISTINCT FROM 'cloud'`;
 
 /**
+ * A version without what says nothing of which it is, as `parseVersion`
+ * reads one: its first word, with no `v` before it and no build after `+`.
+ * `1.0.77` and `1.0.77 (abc1234)` are one, and going between them no change.
+ */
+const NAMED = `split_part(regexp_replace(substring(agent_version from '^[^[:space:]]+'), '^[vV]', ''), '+', 1)`;
+
+/** The order sessions of an agent on a machine are in: as they were seen, and of two at one moment by their names. */
+const ORDER = `${SEEN}, session_id`;
+
+/**
  * Sessions on people's machines that name a version, each with the one
  * before it of that agent on that machine, where the two differ. A cloud
  * session is in none: its version is its platform's, and nobody's change.
  */
 const changes = (sessions: string) => `
-  SELECT seen_at, owner_email, machine_id, source, prev, version FROM (
-    SELECT ${SEEN} AS seen_at, owner_email, machine_id, source, session_id, agent_version AS version,
-           lag(agent_version) OVER (PARTITION BY owner_email, machine_id, source ORDER BY ${SEEN}, session_id) AS prev
+  SELECT seen_at, session_id, owner_email, machine_id, source, prev, version FROM (
+    SELECT ${SEEN} AS seen_at, owner_email, machine_id, source, session_id, agent_version AS version, ${NAMED} AS named,
+           lag(agent_version) OVER installed AS prev, lag(${NAMED}) OVER installed AS prev_named
     FROM sessions ${sessions} AND ${LOCAL} AND agent_version <> ''
-  ) each WHERE prev <> version`;
+    WINDOW installed AS (PARTITION BY owner_email, machine_id, source ORDER BY ${ORDER})
+  ) each WHERE prev_named <> named`;
+
+const installKey = (owner: unknown, machine: unknown, agent: unknown, cloud: boolean) =>
+  JSON.stringify([owner, machine, agent, cloud]);
 
 export async function inventory(
   db: OrgDb,
   viewer: Principal,
   filters: Filters,
-  options: { graceDays: number; inactiveDays: number; eventsLimit: number; now?: Date },
+  options: { graceDays: number; inactiveDays: number; eventsLimit: number },
 ): Promise<Inventory> {
   const { sql, params } = where(viewer, filters);
   const rows = await db.query<Record<string, unknown>>(
     `SELECT source, owner_email, machine_id, NOT (${LOCAL}) AS cloud, agent_version AS version,
-            count(*) AS sessions, min(${SEEN}) AS first_seen, max(${SEEN}) AS last_seen,
-            max(coalesce(ended_at, started_at, first_received_at)) AS last_active
+            count(*) AS sessions, min(${SEEN}) AS first_seen, max(${SEEN}) AS last_seen, max(${ACTIVE}) AS last_active
      FROM sessions ${sql} AND agent_version IS NOT NULL GROUP BY 1, 2, 3, 4, 5`,
     params,
   );
   const [pending] = await db.query<{ n: unknown }>(
     `SELECT count(*) AS n FROM sessions ${sql} AND agent_version IS NULL`,
+    params,
+  );
+  // The version each agent on each machine is on: of its last session that names one, in the order its changes are told in.
+  const current = await db.query<Record<string, unknown>>(
+    `SELECT DISTINCT ON (owner_email, machine_id, source, NOT (${LOCAL}))
+            owner_email, machine_id, source, NOT (${LOCAL}) AS cloud, agent_version AS version
+     FROM sessions ${sql} AND agent_version <> ''
+     ORDER BY owner_email, machine_id, source, NOT (${LOCAL}), ${SEEN} DESC, session_id DESC`,
     params,
   );
   const change = (row: Record<string, unknown>): Change => ({
@@ -100,13 +135,13 @@ export async function inventory(
     to: String(row.version),
   });
   const events = await db.query<Record<string, unknown>>(
-    `${changes(sql)} ORDER BY seen_at DESC, owner_email, machine_id, source LIMIT $${params.length + 1}`,
+    `${changes(sql)} ORDER BY seen_at DESC, session_id DESC, owner_email, machine_id, source LIMIT $${params.length + 1}`,
     [...params, options.eventsLimit],
   );
   // The last change of each agent on each machine: what it was on before what it is on.
   const last = await db.query<Record<string, unknown>>(
     `SELECT DISTINCT ON (owner_email, machine_id, source) * FROM (${changes(sql)}) changed
-     ORDER BY owner_email, machine_id, source, seen_at DESC`,
+     ORDER BY owner_email, machine_id, source, seen_at DESC, session_id DESC`,
     params,
   );
   const seen: Seen[] = rows.map((row) => ({
@@ -120,13 +155,18 @@ export async function inventory(
     last_seen: time(row.last_seen),
     last_active: time(row.last_active),
   }));
-  const now = options.now ?? new Date();
+  const now = new Date();
   return {
     generated_at: now.toISOString(),
     grace_days: options.graceDays,
     inactive_days: options.inactiveDays,
     pending_sessions: Number(pending?.n ?? 0),
-    ...inventoryOf(seen, last.map(change), { ...options, now }),
+    ...inventoryOf(seen, {
+      ...options,
+      now,
+      current: new Map(current.map((r) => [installKey(r.owner_email, r.machine_id, r.source, r.cloud === true), String(r.version)])),
+      previous: new Map(last.map((r) => [installKey(r.owner_email, r.machine_id, r.source, false), change(r)])),
+    }),
     events: events.map(change).map(
       (event): VersionEvent => ({ ...event, direction: direction(event.from, event.to) }),
     ),
@@ -140,12 +180,12 @@ function direction(from: string, to: string): VersionEvent["direction"] {
   return way > 0 ? "upgrade" : way < 0 ? "downgrade" : "changed";
 }
 
-/** What an agent's versions on machines are measured against. */
-interface Newest {
-  version: Parsed;
-  /** The versions measured against, each once with when it was first seen, in no order: releases, or those from before one where there is no release. */
-  ladder: { version: Parsed; first_seen: string }[];
-}
+/**
+ * The versions of an agent seen on people's machines that can be put in
+ * order, each once with when it was first seen, in no order. What an agent
+ * on a machine is measured against is from these.
+ */
+type Ladder = { version: Parsed; first_seen: string }[];
 
 /** By `compareVersions`, or by the numbers alone for a version from before a release against a release. */
 const against = (version: Parsed, other: Parsed): number =>
@@ -157,56 +197,76 @@ const people = (of: Seen[]): number => new Set(of.map((s) => s.owner_email)).siz
 const machineKey = (s: { owner_email: string; machine_id: string; cloud: boolean }) =>
   JSON.stringify([s.owner_email, s.machine_id, s.cloud]);
 
-/** The agents and machines of an inventory, from what was seen. Nothing here asks the database or the clock. */
-export function inventoryOf(
+/**
+ * The rungs newer than `version`. For a release, the releases after it: one
+ * person on a nightly does not put the rest behind. For a version from
+ * before a release, those like it after it too, and the releases past its
+ * numbers: it is not behind the release it is about to be.
+ */
+const newerThan = (version: Parsed, ladder: Ladder): Ladder =>
+  ladder.filter((rung) => (isPrerelease(version) || !isPrerelease(rung.version)) && against(version, rung.version) < 0);
+
+const into = <T>(groups: Map<string, T[]>, key: string, one: T) => {
+  const group = groups.get(key);
+  if (group) group.push(one);
+  else groups.set(key, [one]);
+};
+
+/**
+ * The agents and machines of an inventory, from what was seen. `current` is
+ * the version each agent on each machine is on, and `previous` the last
+ * change of each on a person's machine, both by `installKey`.
+ */
+function inventoryOf(
   seen: Seen[],
-  lastChanges: Change[],
-  options: { graceDays: number; inactiveDays: number; now: Date },
+  options: { graceDays: number; inactiveDays: number; now: Date; current: Map<string, string>; previous: Map<string, Change> },
 ): Pick<Inventory, "agents" | "machines"> {
-  const byAgent = new Map<string, Seen[]>();
-  const into = (groups: Map<string, Seen[]>, key: string, s: Seen) => {
-    const group = groups.get(key);
-    if (group) group.push(s);
-    else groups.set(key, [s]);
+  const read = new Map<string, Parsed | null>();
+  const parsed = (version: string): Parsed | null => {
+    if (!read.has(version)) read.set(version, parseVersion(version));
+    return read.get(version)!;
   };
+  const byAgent = new Map<string, Seen[]>();
   for (const s of seen) into(byAgent, s.agent, s);
 
-  const newest = new Map<string, Newest>();
+  const ladders = new Map<string, Ladder>();
   const agents: InventoryAgent[] = [...byAgent].sort(([a], [b]) => (a < b ? -1 : 1)).map(([agent, of]) => {
-    const named = of.filter((s) => s.version !== "");
+    const byVersion = new Map<string, Seen[]>();
+    for (const s of of) if (s.version !== "") into(byVersion, s.version, s);
     // On people's machines only: a platform's version may be one nobody can install.
-    const local = named.flatMap((s) => {
-      const version = s.cloud ? null : parseVersion(s.version);
-      return version ? [{ s, version }] : [];
-    });
-    const releases = local.filter((l) => !isPrerelease(l.version));
-    const ranked = releases.length ? releases : local;
-    const top = ranked.reduce<Parsed | null>((best, l) => (best && compareVersions(best, l.version) >= 0 ? best : l.version), null);
-    const onTop = top ? ranked.filter((l) => compareVersions(l.version, top) === 0).map((l) => l.s) : [];
-    const first = onTop.length ? earliest(onTop.map((s) => s.first_seen)) : null;
-    if (top && first) {
-      const ladder: Newest["ladder"] = [];
-      for (const l of ranked) {
-        const same = ladder.find((rung) => compareVersions(rung.version, l.version) === 0);
-        if (!same) ladder.push({ version: l.version, first_seen: l.s.first_seen });
-        else if (l.s.first_seen < same.first_seen) same.first_seen = l.s.first_seen;
+    const ladder: Ladder = [];
+    const rungs: { version: Parsed; on: Seen[] }[] = [];
+    for (const [text, on] of byVersion) {
+      const version = parsed(text);
+      const local = on.filter((s) => !s.cloud);
+      if (!version || !local.length) continue;
+      const first = earliest(local.map((s) => s.first_seen));
+      const at = ladder.findIndex((rung) => compareVersions(rung.version, version) === 0);
+      if (at < 0) {
+        ladder.push({ version, first_seen: first });
+        rungs.push({ version, on: local });
+      } else {
+        if (first < ladder[at]!.first_seen) ladder[at]!.first_seen = first;
+        rungs[at]!.on.push(...local);
       }
-      newest.set(agent, { version: top, ladder });
     }
-    const versions = [...new Set(named.map((s) => s.version))].map((version) => {
-      const on = named.filter((s) => s.version === version);
-      return {
-        version,
-        sessions: on.reduce((n, s) => n + s.sessions, 0),
-        people: people(on),
-        machines: new Set(on.map(machineKey)).size,
-        first_seen: earliest(on.map((s) => s.first_seen)),
-        last_seen: latest(on.map((s) => s.last_seen)),
-      };
-    });
-    const parsed = new Map(versions.map((v) => [v.version, parseVersion(v.version)]));
+    ladders.set(agent, ladder);
+    // The newest is of releases: of versions from before one only where no release is seen.
+    const releases = rungs.filter((rung) => !isPrerelease(rung.version));
+    const top = (releases.length ? releases : rungs).reduce<(typeof rungs)[number] | null>(
+      (best, rung) => (best && compareVersions(best.version, rung.version) >= 0 ? best : rung),
+      null,
+    );
+    const versions = [...byVersion].map(([version, on]) => ({
+      version,
+      sessions: on.reduce((n, s) => n + s.sessions, 0),
+      people: people(on),
+      machines: new Set(on.map(machineKey)).size,
+      first_seen: earliest(on.map((s) => s.first_seen)),
+      last_seen: latest(on.map((s) => s.last_seen)),
+    }));
     versions.sort((a, b) => {
-      const [x, y] = [parsed.get(a.version), parsed.get(b.version)];
+      const [x, y] = [parsed(a.version), parsed(b.version)];
       if (x && y) return compareVersions(y, x) || (a.version < b.version ? -1 : 1);
       if (x || y) return x ? -1 : 1;
       return a.last_seen === b.last_seen ? (a.version < b.version ? -1 : 1) : a.last_seen > b.last_seen ? -1 : 1;
@@ -214,32 +274,29 @@ export function inventoryOf(
     return {
       agent,
       // As it was first written, of those that are the same version written differently.
-      newest: onTop.length ? onTop.reduce((a, b) => (a.first_seen <= b.first_seen ? a : b)).version : null,
-      newest_first_seen: first,
-      newest_seen_by: people(onTop),
+      newest: top ? top.on.reduce((a, b) => (a.first_seen <= b.first_seen ? a : b)).version : null,
+      newest_first_seen: top ? earliest(top.on.map((s) => s.first_seen)) : null,
+      newest_seen_by: top ? people(top.on) : 0,
       versions,
       unversioned_sessions: of.reduce((n, s) => n + (s.version === "" ? s.sessions : 0), 0),
     };
   });
 
-  const previous = new Map(lastChanges.map((c) => [JSON.stringify([c.owner_email, c.machine_id, c.agent]), c]));
   const byMachine = new Map<string, Seen[]>();
   for (const s of seen) into(byMachine, machineKey(s), s);
   const machines: InventoryMachine[] = [...byMachine.values()].map((of) => {
     const { owner_email, machine_id, cloud } = of[0]!;
-    const installs: InventoryInstall[] = [...new Set(of.map((s) => s.agent))].sort().map((agent) => {
-      // What its last session started on: of two at one moment, the one that sorts last.
-      const ofAgent = of.filter((s) => s.agent === agent);
-      const on = ofAgent.reduce((a, b) =>
-        a.last_seen > b.last_seen || (a.last_seen === b.last_seen && a.version > b.version) ? a : b,
-      );
-      const lastActive = latest(ofAgent.map((s) => s.last_active));
-      const before = cloud ? undefined : previous.get(JSON.stringify([owner_email, machine_id, agent]));
-      const changed = before && before.to === on.version ? before : undefined;
+    const byInstall = new Map<string, Seen[]>();
+    for (const s of of) into(byInstall, s.agent, s);
+    const installs: InventoryInstall[] = [...byInstall].sort(([a], [b]) => (a < b ? -1 : 1)).map(([agent, ofAgent]) => {
+      // The version of its last session that names one: one that names none since says nothing of a change.
+      const version = options.current.get(installKey(owner_email, machine_id, agent, cloud)) ?? "";
+      const on = ofAgent.find((s) => s.version === version) ?? ofAgent[0]!;
+      const changed = cloud ? undefined : options.previous.get(installKey(owner_email, machine_id, agent, false));
       return {
         agent,
         version: on.version || null,
-        ...standing(on, lastActive, newest.get(agent), options),
+        ...standing(on, parsed(on.version), latest(ofAgent.map((s) => s.last_active)), ladders.get(agent) ?? [], options),
         first_seen: on.first_seen,
         last_seen: on.last_seen,
         sessions: on.sessions,
@@ -271,17 +328,18 @@ export function inventoryOf(
  */
 function standing(
   on: Seen,
+  version: Parsed | null,
   lastActive: string,
-  newest: Newest | undefined,
+  ladder: Ladder,
   options: { graceDays: number; inactiveDays: number; now: Date },
 ): { status: InstallStatus; behind_by: number | null } {
   if (on.cloud) return { status: "cloud", behind_by: null };
-  if (on.version === "") return { status: "unrecorded", behind_by: null };
-  const version = parseVersion(on.version);
-  const newer = version && newest ? newest.ladder.filter((rung) => against(version, rung.version) < 0) : null;
-  const behind_by = newer ? newer.length : null;
   const since = (time: string) => (options.now.getTime() - Date.parse(time)) / DAY_MS;
-  if (since(lastActive) > options.inactiveDays) return { status: "inactive", behind_by };
+  const unused = since(lastActive) > options.inactiveDays;
+  if (on.version === "") return { status: unused ? "inactive" : "unrecorded", behind_by: null };
+  const newer = version ? newerThan(version, ladder) : null;
+  const behind_by = newer ? newer.length : null;
+  if (unused) return { status: "inactive", behind_by };
   if (!newer) return { status: "unknown_order", behind_by };
   // Nobody is behind a version that has only just been seen: there is time to take it first. It is a
   // newer one having been there to take for that long that counts, not the newest: where a release

@@ -356,17 +356,17 @@ export interface InventoryMachine {
 /**
  * - `current`: on the newest version, or a newer one, or an older one while every newer one is new (`grace_days`).
  * - `behind`: a version newer than its own has been seen for `grace_days` or more.
- * - `inactive`: no session for `inactive_days`: not said to be behind.
+ * - `inactive`: no session going for `inactive_days`, whatever it is on: not said to be behind.
  * - `unknown_order`: its version, or every other, cannot be put in order.
- * - `unrecorded`: its last session names no version.
+ * - `unrecorded`: no session there names a version.
  * - `cloud`: run by a platform, which chooses the version: never behind.
  */
 export type InstallStatus = "current" | "behind" | "inactive" | "unknown_order" | "unrecorded" | "cloud";
 
-/** An agent on a machine, as of its last session there. */
+/** An agent on a machine, as of its last session there that names a version. */
 export interface InventoryInstall {
   agent: string;
-  /** The version its last session started on; null where that names none. */
+  /** The version the last session that names one started on; null where none does. */
   version: string | null;
   status: InstallStatus;
   /** How many newer versions were seen on people's machines; null where it cannot be told, or is not asked (cloud). */
@@ -387,7 +387,7 @@ export interface VersionEvent {
   agent: string;
   from: string;
   to: string;
-  /** `changed` where the two cannot be put in order. */
+  /** `changed` where the two cannot be put in order. The same version written another way is no event. */
   direction: "upgrade" | "downgrade" | "changed";
 }
 

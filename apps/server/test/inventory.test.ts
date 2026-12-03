@@ -290,8 +290,8 @@ test("a version from before a release is not the newest, and one that cannot be 
     "ann/m1 grok": ["1.0.77", "current", 0],
     // ahead of the release by its numbers
     "bob/m2 grok": ["1.1.0-nightly.3", "current", 0],
-    // of the release's numbers: about to be it
-    "bob/m3 grok": ["1.0.77-rc.1", "current", 0],
+    // not behind the release it is about to be, and behind the one like it that came after
+    "bob/m3 grok": ["1.0.77-rc.1", "behind", 1],
     "bob/m4 grok": ["latest", "unknown_order", null],
     "bob/m5 grok": ["1.0.77 (abc1234)", "current", 0],
     "bob/m6 grok": ["1.0.8", "behind", 1],
@@ -309,6 +309,98 @@ test("a version from before a release is not the newest, and one that cannot be 
     "bob/m2 codex": ["nightly", "unknown_order", null],
     "bob/m2 grok": ["0.1.220-alpha.10", "current", 0],
   });
+});
+
+test("one old release is no measure for those on what came after it", async () => {
+  const t = await team("inv-ahead");
+  await put(t.ann, upload("grok", "h1", "0.1.220-alpha.2", { days: 25 }));
+  await put(t.bob, upload("grok", "h2", "0.1.220-alpha.10", { days: 20, machine: "m2" }));
+  await put(t.bob, upload("grok", "h3", "0.1.100", { days: 5, machine: "m3" }));
+  const all = await inventory(t.admin);
+  // the newest is of releases, and those past it are measured among themselves
+  assert.equal(all.agents[0]!.newest, "0.1.100");
+  assert.deepEqual(standings(all), {
+    "ann/m1 grok": ["0.1.220-alpha.2", "behind", 1],
+    "bob/m2 grok": ["0.1.220-alpha.10", "current", 0],
+    "bob/m3 grok": ["0.1.100", "current", 0],
+  });
+});
+
+test("a machine is on the last version it named, and unused when nothing has gone on there", async () => {
+  const t = await team("inv-named");
+  await put(t.ann, upload("cursor", "n1", "3.20.0", { days: 3 }));
+  await put(t.bob, upload("cursor", "n2", "3.27.22", { days: 30, machine: "m2" }));
+  // without its hooks a session names none: the machine is on what it was on
+  await put(t.ann, upload("cursor", "n3", undefined, { days: 1 }));
+  // long ago and naming none: not a machine to set up, one nobody is on
+  await put(t.bob, upload("grok", "n4", undefined, { days: 300, machine: "m4" }));
+  await put(t.bob, upload("grok", "n5", undefined, { days: 2, machine: "m5" }));
+  const all = await inventory(t.admin);
+  assert.deepEqual(standings(all), {
+    "ann/m1 cursor": ["3.20.0", "behind", 1],
+    "bob/m2 cursor": ["3.27.22", "current", 0],
+    "bob/m4 grok": [null, "inactive", null],
+    "bob/m5 grok": [null, "unrecorded", null],
+  });
+  const on = install(all, "ann/m1", "cursor");
+  assert.deepEqual([on.first_seen, on.last_seen, on.sessions], [ago(3), ago(3), 1]);
+  // in use by its last session, whatever that names
+  assert.equal(install(await inventory(t.admin, "?inactive_days=2"), "ann/m1", "cursor").status, "behind");
+});
+
+test("two sessions at one moment are in one order in all of it, and a version written another way is no change", async () => {
+  const t = await team("inv-ties");
+  await put(t.ann, upload("claude-code", "a", "2.1.300", { days: 5 }));
+  await put(t.ann, upload("claude-code", "b", "2.1.302", { days: 4 }));
+  await put(t.ann, upload("claude-code", "c", "2.1.301", { days: 4 }));
+  const all = await inventory(t.admin);
+  assert.deepEqual(all.events.map((e) => [e.from, e.to, e.direction]), [
+    ["2.1.302", "2.1.301", "downgrade"],
+    ["2.1.300", "2.1.302", "upgrade"],
+  ]);
+  const on = install(all, "ann/m1", "claude-code");
+  assert.deepEqual([on.version, on.previous_version, on.upgraded_at], ["2.1.301", "2.1.302", ago(4)]);
+
+  await put(t.bob, upload("grok", "g1", "1.0.77", { days: 5, machine: "m2" }));
+  await put(t.bob, upload("grok", "g2", "1.0.77 (abc1234)", { days: 4, machine: "m2" }));
+  await put(t.bob, upload("grok", "g3", "v1.0.77+build.9", { days: 3, machine: "m2" }));
+  const grok = await inventory(t.admin, "?tool=grok");
+  assert.deepEqual(grok.events, []);
+  const same = install(grok, "bob/m2", "grok");
+  assert.deepEqual([same.version, same.status, same.previous_version, same.upgraded_at], ["v1.0.77+build.9", "current", null, null]);
+  await put(t.bob, upload("grok", "g4", "1.0.78", { days: 2, machine: "m2" }));
+  assert.deepEqual((await inventory(t.admin, "?tool=grok")).events.map((e) => [e.from, e.to, e.direction]), [
+    ["v1.0.77+build.9", "1.0.78", "upgrade"],
+  ]);
+});
+
+test("a machine whose clock is wrong does not move what the rest are measured by", async () => {
+  const t = await team("inv-clock");
+  const at = (id: string, version: string, started: string, machine: string) => {
+    const body = upload("claude-code", id, version, { machine });
+    Object.assign(body.session!, { started_at: started, ended_at: started });
+    return body;
+  };
+  await put(t.ann, upload("claude-code", "k1", "2.1.100", { days: 3 }));
+  // a clock that lost its time: seen as it came, so the version is new and nobody behind it yet
+  await put(t.bob, at("k2", "2.1.302", "1970-01-01T00:00:10Z", "m2"));
+  const lost = await inventory(t.admin);
+  const [claude] = lost.agents;
+  assert.ok(Math.abs(Date.parse(claude!.newest_first_seen!) - Date.now()) < 60_000);
+  assert.deepEqual(standings(lost), {
+    "ann/m1 claude-code": ["2.1.100", "current", 1],
+    "bob/m2 claude-code": ["2.1.302", "current", 0],
+  });
+  assert.deepEqual((await timeline(t.admin, "?bucket=day")).buckets.map((b) => b.start), [ago(3).slice(0, 10), claude!.newest_first_seen!.slice(0, 10)].sort());
+
+  // a clock far ahead: seen as it came too, so in time everyone is behind it, and the machine is unused in time
+  const far = new Date(NOW + 400 * DAY).toISOString();
+  await put(t.bob, at("k3", "2.1.400", far, "m3"));
+  const ahead = await inventory(t.admin, "?grace_days=0");
+  const on = install(ahead, "bob/m3", "claude-code");
+  assert.ok(Math.abs(Date.parse(on.last_seen) - Date.now()) < 60_000);
+  assert.ok(Date.parse(ahead.machines.find((m) => m.machine_id === "m3")!.last_active) <= Date.now());
+  assert.equal(install(ahead, "ann/m1", "claude-code").status, "behind");
 });
 
 test("an agent on a machine going from one version to another is an event, once", async () => {

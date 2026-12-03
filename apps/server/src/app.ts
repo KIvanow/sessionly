@@ -345,7 +345,7 @@ export function dashboardPolicy(telemetry?: Telemetry | null): string {
  * inventory, whose machines and changes are read apart.
  */
 const readsAsOne = (method: string, path: string): boolean =>
-  method === "GET" && /\/(?:prs(?:\/[a-z]+){0,2}|inventory)$/.test(path);
+  method === "GET" && (/\/prs(?:\/[a-z]+){0,2}$/.test(path) || path === "/api/v1/inventory");
 
 /** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
 const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy)$/ };
