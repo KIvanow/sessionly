@@ -357,7 +357,7 @@ export interface InventoryMachine {
  * - `current`: on the newest version, or a newer one, or an older one while every newer one is new (`grace_days`).
  * - `behind`: a version newer than its own has been seen for `grace_days` or more.
  * - `inactive`: no session going for `inactive_days`, whatever it is on: not said to be behind.
- * - `unknown_order`: its version, or every other, cannot be put in order.
+ * - `unknown_order`: its version cannot be put in order (`latest`).
  * - `unrecorded`: no session there names a version.
  * - `cloud`: run by a platform, which chooses the version: never behind.
  */

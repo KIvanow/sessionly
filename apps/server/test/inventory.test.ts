@@ -228,6 +228,16 @@ test("a machine is behind once any newer version has been there to take, and in 
   assert.deepEqual([install(all, "ann/m1", "codex").status, install(all, "ann/m1", "codex").last_seen], ["behind", ago(40)]);
   assert.equal(install(await inventory(t.admin, "?inactive_days=0"), "ann/m1", "codex").status, "inactive");
 
+  // one that says no end is going until the server last heard of it
+  const open = upload("opencode", "o9", "1.19.6", { days: 40, machine: "m7" });
+  delete (open.session as { ended_at?: string }).ended_at;
+  await put(t.bob, open);
+  const going = await inventory(t.admin, "?tool=opencode");
+  assert.equal(install(going, "bob/m7", "opencode").status, "current");
+  assert.ok(Math.abs(Date.parse(going.machines[0]!.last_active) - Date.now()) < 60_000);
+  await db.query(`UPDATE sessions SET updated_at = now() - interval '35 days' WHERE org_id = 'inv-often' AND session_id = 'o9'`);
+  assert.equal(install(await inventory(t.admin, "?tool=opencode"), "bob/m7", "opencode").status, "inactive");
+
   // a runtime that is no platform known is a person's machine, in all of it
   const odd = (id: string, version: string, days: number) => {
     const body = upload("grok", id, version, { days, machine: "m8" });

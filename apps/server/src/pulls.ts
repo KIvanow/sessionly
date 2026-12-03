@@ -2817,7 +2817,7 @@ function pullRow(r: Record<string, unknown>): PullRow {
 /**
  * These three read in several statements what has to agree, the figures
  * and the sessions: the request they answer runs with a snapshot (see
- * `readsPulls` in app.ts).
+ * `readsAsOne` in app.ts).
  *
  * One pull request: its figures, its files, the sessions that wrote its
  * lines, and its reviews and comments. Null if none was reported under that

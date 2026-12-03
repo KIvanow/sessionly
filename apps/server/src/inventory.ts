@@ -45,9 +45,11 @@ const SEEN = `least(coalesce(${told("started_at")}, first_received_at), first_re
 /**
  * When a session was last going: as it ended, by the same rule, and not
  * after the server last heard of it. Were it not after now only, a machine
- * whose clock is ahead would be in use whenever it is asked about.
+ * whose clock is ahead would be in use whenever it is asked about. One that
+ * says no end is going still for all that is known: until it was last
+ * heard of.
  */
-const ACTIVE = `greatest(${SEEN}, least(coalesce(${told("ended_at")}, ${SEEN}), updated_at))`;
+const ACTIVE = `greatest(${SEEN}, least(coalesce(${told("ended_at")}, updated_at), updated_at))`;
 
 /**
  * What `viewer` may see that the filters leave, as `where` has it, but for
@@ -199,10 +201,11 @@ function direction(from: string, to: string): VersionEvent["direction"] {
 
 /**
  * The versions of an agent seen on people's machines that can be put in
- * order, each once (however it is written) with the sessions on it, in no
- * order. What an agent on a machine is measured against is from these.
+ * order, each once (however it is written) with the sessions on it and
+ * when the first of them was seen, in no order. What an agent on a machine
+ * is measured against is from these.
  */
-type Ladder = { version: Parsed; on: Seen[] }[];
+type Ladder = { version: Parsed; on: Seen[]; first_seen: string }[];
 
 const earliest = (times: string[]): string => times.reduce((a, b) => (a < b ? a : b));
 const latest = (times: string[]): string => times.reduce((a, b) => (a > b ? a : b));
@@ -254,8 +257,9 @@ function inventoryOf(
       if (!version || !local.length) continue;
       const same = rungs.find((rung) => compareVersions(rung.version, version) === 0);
       if (same) same.on.push(...local);
-      else rungs.push({ version, on: local });
+      else rungs.push({ version, on: local, first_seen: "" });
     }
+    for (const rung of rungs) rung.first_seen = earliest(rung.on.map((s) => s.first_seen));
     ladders.set(agent, rungs);
     // The newest is of releases: of versions from before one only where no release is seen.
     const releases = rungs.filter((rung) => !isPrerelease(rung.version));
@@ -281,7 +285,7 @@ function inventoryOf(
       agent,
       // As it was first written, of those that are the same version written differently.
       newest: top ? top.on.reduce((a, b) => (a.first_seen <= b.first_seen ? a : b)).version : null,
-      newest_first_seen: top ? earliest(top.on.map((s) => s.first_seen)) : null,
+      newest_first_seen: top ? top.first_seen : null,
       newest_seen_by: top ? people(top.on) : 0,
       versions,
       unversioned_sessions: of.reduce((n, s) => n + (s.version === "" ? s.sessions : 0), 0),
@@ -355,7 +359,7 @@ function standing(
   // Nobody is behind a version that has only just been seen: there is time to take it first. It is a
   // newer one having been there to take for that long that counts, not the newest: where a release
   // comes every few days the newest is always new.
-  const late = newer.some((rung) => since(earliest(rung.on.map((s) => s.first_seen))) >= options.graceDays);
+  const late = newer.some((rung) => since(rung.first_seen) >= options.graceDays);
   return { status: late ? "behind" : "current", behind_by };
 }
 
