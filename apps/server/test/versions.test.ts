@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareCores, compareVersions, isPrerelease, parseVersion, type Parsed } from "../src/versions.ts";
+import { compareVersions, isPrerelease, parseVersion, type Parsed } from "../src/versions.ts";
 
 const parsed = (raw: string): Parsed => {
   const version = parseVersion(raw);
@@ -95,12 +95,4 @@ test("versions are ordered by their numbers, and a release after what came befor
   const mixed = ["1.0.8", "1.0.77", "1.0.77-rc.1", "0.9", "1.0.8-beta"];
   const sorted = mixed.map((raw) => [raw, parsed(raw)] as const).sort((a, b) => compareVersions(a[1], b[1])).map(([raw]) => raw);
   assert.deepEqual(sorted, ["0.9", "1.0.8-beta", "1.0.8", "1.0.77-rc.1", "1.0.77"]);
-});
-
-test("by its numbers alone, a version from before a release is the release", () => {
-  const cores = (a: string, b: string) => Math.sign(compareCores(parsed(a), parsed(b)));
-  assert.deepEqual(
-    [cores("1.1.0-nightly.3", "1.1.0"), cores("1.1.0-nightly.3", "1.0.77"), cores("1.0.77-rc.1", "1.0.78"), cores("3.27-beta", "3.27.0")],
-    [0, 1, -1, 0],
-  );
 });

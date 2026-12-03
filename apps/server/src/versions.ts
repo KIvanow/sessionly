@@ -67,12 +67,3 @@ function comparePrereleases(a: Parsed, b: Parsed): number {
 export function isPrerelease(version: Parsed): boolean {
   return version.pre !== null;
 }
-
-/**
- * As `compareVersions`, by the numbers alone: what a version from before a
- * release is measured against a release by. One on `1.1.0-nightly` is not
- * behind `1.1.0`, which it is ahead of or about to be.
- */
-export function compareCores(a: Parsed, b: Parsed): number {
-  return compareVersions({ core: a.core, pre: null }, { core: b.core, pre: null });
-}

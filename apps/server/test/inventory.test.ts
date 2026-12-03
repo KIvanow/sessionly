@@ -288,10 +288,10 @@ test("a version from before a release is not the newest, and one that cannot be 
   assert.deepEqual(grok!.versions.map((v) => v.version), ["1.1.0-nightly.3", "1.0.77", "1.0.77 (abc1234)", "1.0.77-rc.1", "1.0.8", "latest"]);
   assert.deepEqual(standings(all), {
     "ann/m1 grok": ["1.0.77", "current", 0],
-    // ahead of the release by its numbers
+    // ahead of the release
     "bob/m2 grok": ["1.1.0-nightly.3", "current", 0],
-    // not behind the release it is about to be, and behind the one like it that came after
-    "bob/m3 grok": ["1.0.77-rc.1", "behind", 1],
+    // behind its own release, and the one like it that came after
+    "bob/m3 grok": ["1.0.77-rc.1", "behind", 2],
     "bob/m4 grok": ["latest", "unknown_order", null],
     "bob/m5 grok": ["1.0.77 (abc1234)", "current", 0],
     "bob/m6 grok": ["1.0.8", "behind", 1],
@@ -401,6 +401,48 @@ test("a machine whose clock is wrong does not move what the rest are measured by
   assert.ok(Math.abs(Date.parse(on.last_seen) - Date.now()) < 60_000);
   assert.ok(Date.parse(ahead.machines.find((m) => m.machine_id === "m3")!.last_active) <= Date.now());
   assert.equal(install(ahead, "ann/m1", "claude-code").status, "behind");
+});
+
+test("a time asked for is the time a session is seen at, and a machine counts all it ran on a version", async () => {
+  const t = await team("inv-range");
+  await put(t.ann, upload("cursor", "r1", "3.27.22", { noStart: true }));
+  const lost = upload("cursor", "r2", "3.27.22", { machine: "m2" });
+  Object.assign(lost.session!, { started_at: "1970-01-01T00:00:10Z", ended_at: "1970-01-01T00:10:00Z" });
+  await put(t.bob, lost);
+  await put(t.bob, upload("cursor", "r3", "3.20.0", { days: 20, machine: "m3" }));
+  // neither says a start that can be one: both are of today, and in what is asked for of lately
+  const machines = async (more: string) => (await inventory(t.admin, more)).machines.map((m) => m.machine_id).sort();
+  assert.deepEqual(await machines(`?since=${ago(10)}`), ["m1", "m2"]);
+  assert.deepEqual(await machines(`?until=${ago(10)}`), ["m3"]);
+  assert.deepEqual(await machines(`?since=${ago(30)}&until=${ago(10)}`), ["m3"]);
+  assert.deepEqual(await machines(""), ["m1", "m2", "m3"]);
+  const days = async (more: string) => (await timeline(t.admin, `?bucket=day${more}`)).buckets.map((b) => b.start);
+  // all but the day of the one from twenty days ago
+  assert.deepEqual(await days(`&since=${ago(10)}`), (await days("")).slice(1));
+  assert.deepEqual(await days(`&until=${ago(10)}`), [ago(20).slice(0, 10)]);
+
+  // one version written two ways on a machine: its sessions are of the one
+  await put(t.ann, upload("grok", "r4", "1.0.76", { days: 9 }));
+  await put(t.ann, upload("grok", "r5", "1.0.77", { days: 8 }));
+  await put(t.ann, upload("grok", "r6", "1.0.77", { days: 5 }));
+  await put(t.ann, upload("grok", "r7", "1.0.77 (abc1234)", { days: 2 }));
+  const on = install(await inventory(t.admin), "ann/m1", "grok");
+  assert.deepEqual(
+    [on.version, on.sessions, on.first_seen, on.last_seen, on.previous_version, on.upgraded_at],
+    ["1.0.77 (abc1234)", 3, ago(8), ago(2), "1.0.76", ago(8)],
+  );
+
+  // a clock ahead: the machine was last in use when the server last heard of it, not whenever it is asked
+  const ahead = upload("codex", "r8", "0.169.0", { machine: "m4" });
+  Object.assign(ahead.session!, { started_at: new Date(NOW + 300 * DAY).toISOString(), ended_at: new Date(NOW + 301 * DAY).toISOString() });
+  await put(t.bob, ahead);
+  await db.query(
+    `UPDATE sessions SET first_received_at = now() - interval '100 days', updated_at = now() - interval '100 days'
+     WHERE org_id = 'inv-range' AND session_id = 'r8'`,
+  );
+  const codex = await inventory(t.admin, "?tool=codex");
+  assert.equal(install(codex, "bob/m4", "codex").status, "inactive");
+  assert.ok(Math.abs(Date.parse(codex.machines[0]!.last_active) - (Date.now() - 100 * DAY)) < 60_000);
 });
 
 test("an agent on a machine going from one version to another is an event, once", async () => {

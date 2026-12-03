@@ -15,7 +15,7 @@ import type { Principal } from "./auth.ts";
 import type { OrgDb } from "./db.ts";
 import { iso } from "./pulls.ts";
 import { where, type Filters } from "./sessions.ts";
-import { compareCores, compareVersions, isPrerelease, parseVersion, type Parsed } from "./versions.ts";
+import { compareVersions, isPrerelease, parseVersion, type Parsed } from "./versions.ts";
 
 /**
  * How long a version has been seen for before a machine on an older one is
@@ -42,8 +42,25 @@ const told = (column: string) => `CASE WHEN ${column} >= '2020-01-01' THEN ${col
  */
 const SEEN = `least(coalesce(${told("started_at")}, first_received_at), first_received_at)`;
 
-/** When a session was last going: as it ended, by the same rule, and not after now. */
-const ACTIVE = `greatest(${SEEN}, least(coalesce(${told("ended_at")}, ${SEEN}), now()))`;
+/**
+ * When a session was last going: as it ended, by the same rule, and not
+ * after the server last heard of it. Were it not after now only, a machine
+ * whose clock is ahead would be in use whenever it is asked about.
+ */
+const ACTIVE = `greatest(${SEEN}, least(coalesce(${told("ended_at")}, ${SEEN}), updated_at))`;
+
+/**
+ * What `viewer` may see that the filters leave, as `where` has it, but for
+ * the times: a session is of a time here by when it is seen (`SEEN`), so one
+ * that says no start, or whose start cannot be one, is of the time it is
+ * dated to and not of none.
+ */
+function scoped(viewer: Principal, { since, until, ...filters }: Filters): { sql: string; params: unknown[] } {
+  const { sql, params } = where(viewer, filters);
+  const from = since ? ` AND ${SEEN} >= $${params.push(since)}::timestamptz` : "";
+  const to = until ? ` AND ${SEEN} < $${params.push(until)}::timestamptz` : "";
+  return { sql: `${sql}${from}${to}`, params };
+}
 
 /** The sessions of one agent's version on one machine, or among one person's cloud sessions. */
 interface Seen {
@@ -107,7 +124,7 @@ export async function inventory(
   filters: Filters,
   options: { graceDays: number; inactiveDays: number; eventsLimit: number },
 ): Promise<Inventory> {
-  const { sql, params } = where(viewer, filters);
+  const { sql, params } = scoped(viewer, filters);
   const rows = await db.query<Record<string, unknown>>(
     `SELECT source, owner_email, machine_id, NOT (${LOCAL}) AS cloud, agent_version AS version,
             count(*) AS sessions, min(${SEEN}) AS first_seen, max(${SEEN}) AS last_seen, max(${ACTIVE}) AS last_active
@@ -182,14 +199,10 @@ function direction(from: string, to: string): VersionEvent["direction"] {
 
 /**
  * The versions of an agent seen on people's machines that can be put in
- * order, each once with when it was first seen, in no order. What an agent
- * on a machine is measured against is from these.
+ * order, each once (however it is written) with the sessions on it, in no
+ * order. What an agent on a machine is measured against is from these.
  */
-type Ladder = { version: Parsed; first_seen: string }[];
-
-/** By `compareVersions`, or by the numbers alone for a version from before a release against a release. */
-const against = (version: Parsed, other: Parsed): number =>
-  isPrerelease(version) && !isPrerelease(other) ? compareCores(version, other) : compareVersions(version, other);
+type Ladder = { version: Parsed; on: Seen[] }[];
 
 const earliest = (times: string[]): string => times.reduce((a, b) => (a < b ? a : b));
 const latest = (times: string[]): string => times.reduce((a, b) => (a > b ? a : b));
@@ -200,11 +213,11 @@ const machineKey = (s: { owner_email: string; machine_id: string; cloud: boolean
 /**
  * The rungs newer than `version`. For a release, the releases after it: one
  * person on a nightly does not put the rest behind. For a version from
- * before a release, those like it after it too, and the releases past its
- * numbers: it is not behind the release it is about to be.
+ * before a release, every version after it: those like it, and the
+ * releases, its own among them once that is seen.
  */
 const newerThan = (version: Parsed, ladder: Ladder): Ladder =>
-  ladder.filter((rung) => (isPrerelease(version) || !isPrerelease(rung.version)) && against(version, rung.version) < 0);
+  ladder.filter((rung) => (isPrerelease(version) || !isPrerelease(rung.version)) && compareVersions(version, rung.version) < 0);
 
 const into = <T>(groups: Map<string, T[]>, key: string, one: T) => {
   const group = groups.get(key);
@@ -234,23 +247,16 @@ function inventoryOf(
     const byVersion = new Map<string, Seen[]>();
     for (const s of of) if (s.version !== "") into(byVersion, s.version, s);
     // On people's machines only: a platform's version may be one nobody can install.
-    const ladder: Ladder = [];
-    const rungs: { version: Parsed; on: Seen[] }[] = [];
+    const rungs: Ladder = [];
     for (const [text, on] of byVersion) {
       const version = parsed(text);
       const local = on.filter((s) => !s.cloud);
       if (!version || !local.length) continue;
-      const first = earliest(local.map((s) => s.first_seen));
-      const at = ladder.findIndex((rung) => compareVersions(rung.version, version) === 0);
-      if (at < 0) {
-        ladder.push({ version, first_seen: first });
-        rungs.push({ version, on: local });
-      } else {
-        if (first < ladder[at]!.first_seen) ladder[at]!.first_seen = first;
-        rungs[at]!.on.push(...local);
-      }
+      const same = rungs.find((rung) => compareVersions(rung.version, version) === 0);
+      if (same) same.on.push(...local);
+      else rungs.push({ version, on: local });
     }
-    ladders.set(agent, ladder);
+    ladders.set(agent, rungs);
     // The newest is of releases: of versions from before one only where no release is seen.
     const releases = rungs.filter((rung) => !isPrerelease(rung.version));
     const top = (releases.length ? releases : rungs).reduce<(typeof rungs)[number] | null>(
@@ -292,14 +298,17 @@ function inventoryOf(
       // The version of its last session that names one: one that names none since says nothing of a change.
       const version = options.current.get(installKey(owner_email, machine_id, agent, cloud)) ?? "";
       const on = ofAgent.find((s) => s.version === version) ?? ofAgent[0]!;
+      // With its sessions on that version written another way: they are of the one version.
+      const it = parsed(version);
+      const onIt = it ? ofAgent.filter((s) => s === on || (parsed(s.version) && compareVersions(parsed(s.version)!, it) === 0)) : [on];
       const changed = cloud ? undefined : options.previous.get(installKey(owner_email, machine_id, agent, false));
       return {
         agent,
         version: on.version || null,
         ...standing(on, parsed(on.version), latest(ofAgent.map((s) => s.last_active)), ladders.get(agent) ?? [], options),
-        first_seen: on.first_seen,
-        last_seen: on.last_seen,
-        sessions: on.sessions,
+        first_seen: earliest(onIt.map((s) => s.first_seen)),
+        last_seen: latest(onIt.map((s) => s.last_seen)),
+        sessions: onIt.reduce((n, s) => n + s.sessions, 0),
         previous_version: changed?.from ?? null,
         upgraded_at: changed?.at ?? null,
       };
@@ -317,7 +326,9 @@ function inventoryOf(
     (a, b) =>
       behind(a) - behind(b) ||
       (a.owner_email === b.owner_email ? 0 : a.owner_email < b.owner_email ? -1 : 1) ||
-      (a.machine_id === b.machine_id ? 0 : a.machine_id < b.machine_id ? -1 : 1),
+      (a.machine_id === b.machine_id ? 0 : a.machine_id < b.machine_id ? -1 : 1) ||
+      // a machine named as the cloud is, before the cloud
+      (a.runtime === b.runtime ? 0 : a.runtime === null ? -1 : 1),
   );
   return { agents, machines };
 }
@@ -344,7 +355,7 @@ function standing(
   // Nobody is behind a version that has only just been seen: there is time to take it first. It is a
   // newer one having been there to take for that long that counts, not the newest: where a release
   // comes every few days the newest is always new.
-  const late = newer.some((rung) => since(rung.first_seen) >= options.graceDays);
+  const late = newer.some((rung) => since(earliest(rung.on.map((s) => s.first_seen))) >= options.graceDays);
   return { status: late ? "behind" : "current", behind_by };
 }
 
@@ -355,7 +366,7 @@ export async function versionTimeline(
   filters: Filters,
   bucket: "day" | "week",
 ): Promise<VersionTimeline> {
-  const { sql, params } = where(viewer, filters);
+  const { sql, params } = scoped(viewer, filters);
   const rows = await db.query<Record<string, unknown>>(
     `SELECT to_char(date_trunc('${bucket === "day" ? "day" : "week"}', ${SEEN} AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS start,
             source, nullif(agent_version, '') AS version, count(*) AS sessions, count(DISTINCT owner_email) AS people

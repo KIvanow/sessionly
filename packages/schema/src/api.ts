@@ -371,7 +371,7 @@ export interface InventoryInstall {
   status: InstallStatus;
   /** How many newer versions were seen on people's machines; null where it cannot be told, or is not asked (cloud). */
   behind_by: number | null;
-  /** The first and last sessions on this version, on this machine, and how many there were. */
+  /** The first and last sessions on this version, on this machine, and how many there were: however the version is written. */
   first_seen: string;
   last_seen: string;
   sessions: number;
