@@ -28,6 +28,14 @@ test("a version is read as the agents write them", () => {
     ["1.0.77+build.5", { core: [1, 0, 77], pre: null }],
     ["  2.1.302\n", { core: [2, 1, 302], pre: null }],
     ["007.01", { core: [7, 1], pre: null }],
+    // a commit or a date after the dash is a build of the release, not a version from before it
+    ["2025.09.18-7ae6800", { core: [2025, 9, 18], pre: null }],
+    ["1.4.0-DEADBEEF12", { core: [1, 4, 0], pre: null }],
+    ["1.4.0-20250918", { core: [1, 4, 0], pre: null }],
+    // shorter than a commit is written, or with more to it: what it is before
+    ["1.4.0-beta", { core: [1, 4, 0], pre: ["beta"] }],
+    ["1.4.0-abc123", { core: [1, 4, 0], pre: ["abc123"] }],
+    ["1.4.0-7ae6800.2", { core: [1, 4, 0], pre: ["7ae6800", 2] }],
   ];
   for (const [raw, version] of read) assert.deepEqual(parseVersion(raw), version, raw);
   assert.deepEqual([isPrerelease(parsed("0.1.220-alpha.2")), isPrerelease(parsed("0.1.220"))], [true, false]);
@@ -86,6 +94,9 @@ test("versions are ordered by their numbers, and a release after what came befor
     ["1.0.0-beta.11", "1.0.0-rc.1", -1],
     ["1.0.0-rc.1", "1.0.0", -1],
     ["1.0.0-rc.1", "1.0.0-rc.1", 0],
+    // builds of one release are one version, whatever their commits
+    ["2025.09.18-7ae6800", "2025.09.18-1234567", 0],
+    ["2025.09.18-f00dbab", "2025.09.19-0000000", -1],
   ];
   for (const [a, b, way] of ordered) {
     assert.equal(order(a, b), way, `${a} and ${b}`);

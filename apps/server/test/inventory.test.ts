@@ -228,15 +228,13 @@ test("a machine is behind once any newer version has been there to take, and in 
   assert.deepEqual([install(all, "ann/m1", "codex").status, install(all, "ann/m1", "codex").last_seen], ["behind", ago(40)]);
   assert.equal(install(await inventory(t.admin, "?inactive_days=0"), "ann/m1", "codex").status, "inactive");
 
-  // one that says no end is going until the server last heard of it
+  // one that says no end was last going as it started, however lately it is sent again with what became of its lines
   const open = upload("opencode", "o9", "1.19.6", { days: 40, machine: "m7" });
   delete (open.session as { ended_at?: string }).ended_at;
   await put(t.bob, open);
+  await put(t.bob, open);
   const going = await inventory(t.admin, "?tool=opencode");
-  assert.equal(install(going, "bob/m7", "opencode").status, "current");
-  assert.ok(Math.abs(Date.parse(going.machines[0]!.last_active) - Date.now()) < 60_000);
-  await db.query(`UPDATE sessions SET updated_at = now() - interval '35 days' WHERE org_id = 'inv-often' AND session_id = 'o9'`);
-  assert.equal(install(await inventory(t.admin, "?tool=opencode"), "bob/m7", "opencode").status, "inactive");
+  assert.deepEqual([install(going, "bob/m7", "opencode").status, going.machines[0]!.last_active], ["inactive", ago(40)]);
 
   // a runtime that is no platform known is a person's machine, in all of it
   const odd = (id: string, version: string, days: number) => {
@@ -430,6 +428,16 @@ test("a time asked for is the time a session is seen at, and a machine counts al
   // all but the day of the one from twenty days ago
   assert.deepEqual(await days(`&since=${ago(10)}`), (await days("")).slice(1));
   assert.deepEqual(await days(`&until=${ago(10)}`), [ago(20).slice(0, 10)]);
+
+  // and so are they wherever sessions are asked for by time: the lists and sums are of the same sessions
+  const listed = async (more: string) => ((await call(t.admin, "GET", `/sessions?${more}`)).body.sessions as any[]).map((x) => x.session_id).sort();
+  assert.deepEqual(await listed(`since=${ago(10)}`), ["r1", "r2"]);
+  assert.deepEqual(await listed(`until=${ago(10)}`), ["r3"]);
+  const byDay = (await call(t.admin, "GET", "/summary?by=day")).body;
+  // each is of a day, the one the timeline has it on, and none of no day
+  assert.deepEqual(byDay.groups.map((g: any) => g.key), await days(""));
+  assert.equal(byDay.groups.reduce((n: number, g: any) => n + g.sessions, 0), 3);
+  assert.equal((await call(t.admin, "GET", `/summary?by=agent_version&since=${ago(10)}`)).body.total.sessions, 2);
 
   // one version written two ways on a machine: its sessions are of the one
   await put(t.ann, upload("grok", "r4", "1.0.76", { days: 9 }));

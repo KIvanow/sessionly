@@ -664,8 +664,9 @@ export function where(viewer: Principal, filters: Filters): { sql: string; param
         OR (payload->'session'->'files')::text ILIKE ${p})`,
     );
   }
-  if (filters.since) conditions.push(`started_at >= ${bind(filters.since)}::timestamptz`);
-  if (filters.until) conditions.push(`started_at < ${bind(filters.until)}::timestamptz`);
+  // By when a session is seen (`seen_at` in db.ts): one that says no start is of the time it came.
+  if (filters.since) conditions.push(`seen_at >= ${bind(filters.since)}::timestamptz`);
+  if (filters.until) conditions.push(`seen_at < ${bind(filters.until)}::timestamptz`);
   return { sql: `WHERE ${conditions.join(" AND ")}`, params };
 }
 
@@ -675,7 +676,7 @@ const GROUP_KEY: Record<GroupBy, string> = {
   repo: `coalesce(repo, '${UNKNOWN}')`,
   model: `coalesce(primary_model, '${UNKNOWN}')`,
   tool: `source`,
-  day: `coalesce(to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), '${UNKNOWN}')`,
+  day: `to_char(seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
   runtime: `coalesce(runtime, 'local')`,
   // The agent, a blank, the version: none of the agents' names has a blank in it, and a version begins with
   // none. The agent is also the one in the group's `tools`, for whoever would not take the key apart.

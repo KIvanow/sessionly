@@ -28,41 +28,18 @@ export const EVENTS = { limit: 50, most: 500 };
 
 const DAY_MS = 86_400_000;
 
-/**
- * A time a machine gave, where it can be one: no agent these sessions are of
- * was there before this, and a clock that says so has lost its time (1970,
- * as one starts again from). What it gave is then as if it gave none.
- */
-const told = (column: string) => `CASE WHEN ${column} >= '2020-01-01' THEN ${column} END`;
+/** When a session counts as seen: as it started, or as it came where its start cannot be gone by (`seen_at` in db.ts). */
+const SEEN = `seen_at`;
 
 /**
- * When a session counts as seen: as it started, or as it came where it says
- * no start. Never after it came: it had started by then, whatever a clock
- * ahead of the time says, and one version would otherwise be new for years.
+ * When a session was last going: as it ended, where that can be right (the
+ * rule `seen_at` has for a start), and no later than the server last heard
+ * of it: a machine whose clock is ahead would else be in use whenever it is
+ * asked about. One that says no end was last going, for all that is known,
+ * as it started. When it was last heard of does not say: a session is sent
+ * again long after it ended, with what became of its lines.
  */
-const SEEN = `least(coalesce(${told("started_at")}, first_received_at), first_received_at)`;
-
-/**
- * When a session was last going: as it ended, by the same rule, and not
- * after the server last heard of it. Were it not after now only, a machine
- * whose clock is ahead would be in use whenever it is asked about. One that
- * says no end is going still for all that is known: until it was last
- * heard of.
- */
-const ACTIVE = `greatest(${SEEN}, least(coalesce(${told("ended_at")}, updated_at), updated_at))`;
-
-/**
- * What `viewer` may see that the filters leave, as `where` has it, but for
- * the times: a session is of a time here by when it is seen (`SEEN`), so one
- * that says no start, or whose start cannot be one, is of the time it is
- * dated to and not of none.
- */
-function scoped(viewer: Principal, { since, until, ...filters }: Filters): { sql: string; params: unknown[] } {
-  const { sql, params } = where(viewer, filters);
-  const from = since ? ` AND ${SEEN} >= $${params.push(since)}::timestamptz` : "";
-  const to = until ? ` AND ${SEEN} < $${params.push(until)}::timestamptz` : "";
-  return { sql: `${sql}${from}${to}`, params };
-}
+const ACTIVE = `greatest(${SEEN}, least(coalesce(CASE WHEN ended_at >= '2020-01-01T00:00:00Z' THEN ended_at END, ${SEEN}), updated_at))`;
 
 /** The sessions of one agent's version on one machine, or among one person's cloud sessions. */
 interface Seen {
@@ -96,10 +73,11 @@ const LOCAL = `runtime IS DISTINCT FROM 'cloud'`;
 
 /**
  * A version without what says nothing of which it is, as `parseVersion`
- * reads one: its first word, with no `v` before it and no build after `+`.
- * `1.0.77` and `1.0.77 (abc1234)` are one, and going between them no change.
+ * reads one: its first word, with no `v` before it and no build after `+`,
+ * nor a commit after `-`. `1.0.77` and `1.0.77 (abc1234)` are one, and going
+ * between them no change.
  */
-const NAMED = `split_part(regexp_replace(substring(agent_version from '^[^[:space:]]+'), '^[vV]', ''), '+', 1)`;
+const NAMED = `regexp_replace(split_part(regexp_replace(substring(agent_version from '^[^[:space:]]+'), '^[vV]', ''), '+', 1), '-[0-9a-fA-F]{7,}$', '')`;
 
 /** The order sessions of an agent on a machine are in: as they were seen, and of two at one moment by their names. */
 const ORDER = `${SEEN}, session_id`;
@@ -126,7 +104,7 @@ export async function inventory(
   filters: Filters,
   options: { graceDays: number; inactiveDays: number; eventsLimit: number },
 ): Promise<Inventory> {
-  const { sql, params } = scoped(viewer, filters);
+  const { sql, params } = where(viewer, filters);
   const rows = await db.query<Record<string, unknown>>(
     `SELECT source, owner_email, machine_id, NOT (${LOCAL}) AS cloud, agent_version AS version,
             count(*) AS sessions, min(${SEEN}) AS first_seen, max(${SEEN}) AS last_seen, max(${ACTIVE}) AS last_active
@@ -370,7 +348,7 @@ export async function versionTimeline(
   filters: Filters,
   bucket: "day" | "week",
 ): Promise<VersionTimeline> {
-  const { sql, params } = scoped(viewer, filters);
+  const { sql, params } = where(viewer, filters);
   const rows = await db.query<Record<string, unknown>>(
     `SELECT to_char(date_trunc('${bucket === "day" ? "day" : "week"}', ${SEEN} AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS start,
             source, nullif(agent_version, '') AS version, count(*) AS sessions, count(DISTINCT owner_email) AS people

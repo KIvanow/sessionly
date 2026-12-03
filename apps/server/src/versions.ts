@@ -10,6 +10,9 @@ export interface Parsed {
   pre: (string | number)[] | null;
 }
 
+/** What is after a `-` and names a build: seven or more of the digits a commit is written in, and nothing else. */
+const BUILD = /^[0-9a-fA-F]{7,}$/;
+
 /** More digits than this in one number and it is not counted with: it would not be held exactly. */
 const MOST_DIGITS = 15;
 
@@ -18,7 +21,8 @@ const MOST_DIGITS = 15;
  * (`latest`, a commit, nothing). Read as the agents write them: the first
  * word (`0.2.5 (abc1234)` is 0.2.5), without a `v` before it or a build
  * after `+`; then two to four numbers with dots between, and after a `-`
- * what it is before, as semver has it (`0.1.220-alpha.2`).
+ * what it is before, as semver has it (`0.1.220-alpha.2`), unless that is a
+ * commit, which is a build of the release.
  */
 export function parseVersion(raw: string): Parsed | null {
   const word = raw.trim().split(/\s+/)[0] ?? "";
@@ -29,6 +33,9 @@ export function parseVersion(raw: string): Parsed | null {
   if (!numbers.every((n) => /^[0-9]+$/.test(n) && n.length <= MOST_DIGITS)) return null;
   const core = numbers.map(Number);
   if (dash < 0) return { core, pre: null };
+  // A commit or a date after the dash says which build it is, not that it is before a release
+  // (`2025.09.18-7ae6800`): put in order by its letters, one build would be older than another by chance.
+  if (BUILD.test(named.slice(dash + 1))) return { core, pre: null };
   const before = named.slice(dash + 1).split(".");
   if (!before.every((part) => /^[0-9A-Za-z-]+$/.test(part))) return null;
   return { core, pre: before.map((part) => (/^[0-9]+$/.test(part) && part.length <= MOST_DIGITS ? Number(part) : part)) };

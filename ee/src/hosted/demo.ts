@@ -630,8 +630,8 @@ export interface Imported {
 export async function importDemo(from: Each, to: Each, demo: Pick<Demo, "repo" | "hide">, { key, log = () => {} }: ImportOptions = {}): Promise<Imported> {
   // The repository's name in any case: `GitHub.com/Acme/Shown` is the same one.
   const theirs = await from((db) =>
-    db.query<{ owner_email: string; payload: unknown }>(
-      `SELECT owner_email, payload FROM sessions WHERE org_id = $1 AND lower(repo) = lower($2) ORDER BY started_at, session_id`,
+    db.query<{ owner_email: string; payload: unknown; first_received_at: unknown }>(
+      `SELECT owner_email, payload, first_received_at FROM sessions WHERE org_id = $1 AND lower(repo) = lower($2) ORDER BY started_at, session_id`,
       [db.orgId, demo.repo],
     ),
   );
@@ -657,6 +657,14 @@ export async function importDemo(from: Each, to: Each, demo: Pick<Demo, "repo" |
       await db.query(`SAVEPOINT one`);
       try {
         const { stored } = await storeUpload(db, made, as(db.orgId, row.owner_email), { copy: true });
+        // It came when the one it is a copy of came, not at this import: a copy is made anew at each,
+        // and one that says no start is of the time it came (`seen_at`), which would be today every day.
+        if (stored) {
+          await db.query(
+            `UPDATE sessions SET first_received_at = $5 WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4 AND copied`,
+            [db.orgId, made.session?.machine_id, made.session?.source, made.session?.session_id, row.first_received_at],
+          );
+        }
         await db.query(`RELEASE SAVEPOINT one`);
         if (stored) {
           copied += 1;
