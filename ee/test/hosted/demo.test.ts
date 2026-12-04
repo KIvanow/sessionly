@@ -4,6 +4,7 @@ import type { Hono } from "hono";
 import { createApp, type Env } from "../../../apps/server/src/app.ts";
 import type { Db, OrgDb } from "../../../apps/server/src/db.ts";
 import { newOrg, testDb, tokenFor } from "../../../apps/server/test/helpers.ts";
+import { SEEN_AT } from "../../../apps/server/src/seen-at.ts";
 import { hostedNotes as unheeded } from "../../src/hosted/config.ts";
 import { demoFrom, hideFrom, importDemo, inRepo, repoOf, reportsShownIn, shown, shownReport, type Rules } from "../../src/hosted/demo.ts";
 import { hosting, type HostingSettings } from "../../src/hosted/index.ts";
@@ -391,7 +392,7 @@ test("a copy came when the session it is of came, at every import", async () => 
   assert.equal((await send(p.ann, noStart)).status, 200);
   await db.query(`UPDATE sessions SET first_received_at = '2026-10-01T08:00:00Z' WHERE org_id = $1`, [p.work]);
   const came = async () => {
-    const [row] = await db.query<{ came: Date; seen: Date }>(`SELECT first_received_at AS came, seen_at AS seen FROM sessions WHERE org_id = $1`, [p.there]);
+    const [row] = await db.query<{ came: Date; seen: Date }>(`SELECT first_received_at AS came, ${SEEN_AT} AS seen FROM sessions WHERE org_id = $1`, [p.there]);
     return [new Date(row!.came).toISOString(), new Date(row!.seen).toISOString()];
   };
   // one that says no start is of the time it came: the same time after each import, not the import's

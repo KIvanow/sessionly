@@ -7,6 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
+import { SEEN_AT } from "./seen-at.ts";
 import { mergeOutcomes } from "./sessions.ts";
 
 /** Anything a statement can be sent to. */
@@ -1108,21 +1109,12 @@ const MIGRATIONS: string[] = [
    END $f$`,
   `CREATE TRIGGER sessions_agent_version BEFORE INSERT OR UPDATE OF payload ON sessions
    FOR EACH ROW EXECUTE FUNCTION sessions_agent_version()`,
-  // When a session counts as seen, which every time asked for goes by
-  // (`since`, `until`, a day, a week): as it started, or as it came here
-  // where it says no start, or says one that cannot be right. Before 2020
-  // none of these agents was there, and a clock that says so has lost its
-  // time (1970, as one starts again from). After it came it had started,
-  // whatever a clock ahead of the time says. So a session without a start is
-  // of a time, not of none, and one machine's wrong clock does not make a
-  // version years old, or new for years, for everyone. A clock that is
-  // behind by less is taken at its word: nothing here tells it from a
-  // session sent late. Kept by the database, so that it is one rule
-  // wherever it is read and can be found by.
-  `ALTER TABLE sessions ADD COLUMN seen_at timestamptz GENERATED ALWAYS AS (
-     least(coalesce(CASE WHEN started_at >= '2020-01-01T00:00:00Z' THEN started_at END, first_received_at), first_received_at)
-   ) STORED`,
-  `CREATE INDEX sessions_seen ON sessions (org_id, seen_at DESC)`,
+  // Sessions by when each counts as seen (`SEEN_AT`), which every time asked
+  // for goes by (`since`, `until`, a day, a week). An index of what is
+  // worked out, not a column kept: adding one would write every session
+  // again, payload and all, with nothing else let at the table meanwhile.
+  // This reads two times of each session and no payload.
+  `CREATE INDEX sessions_seen ON sessions (org_id, (${SEEN_AT}) DESC)`,
 ];
 
 /**

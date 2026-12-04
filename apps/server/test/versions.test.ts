@@ -30,6 +30,7 @@ test("a version is read as the agents write them", () => {
     ["007.01", { core: [7, 1], pre: null }],
     // a commit or a date after the dash is a build of the release, not a version from before it
     ["2025.09.18-7ae6800", { core: [2025, 9, 18], pre: null }],
+    ["0.0.0-dev-abc1234", { core: [0, 0, 0], pre: ["dev"] }],
     ["1.4.0-DEADBEEF12", { core: [1, 4, 0], pre: null }],
     ["1.4.0-20250918", { core: [1, 4, 0], pre: null }],
     // shorter than a commit is written, or with more to it: what it is before
@@ -96,6 +97,10 @@ test("versions are ordered by their numbers, and a release after what came befor
     ["1.0.0-rc.1", "1.0.0-rc.1", 0],
     // builds of one release are one version, whatever their commits
     ["2025.09.18-7ae6800", "2025.09.18-1234567", 0],
+    // a commit after a word too: one build of it is not older than another by its letters
+    ["0.0.0-dev-abc1234", "0.0.0-dev-1234567", 0],
+    ["0.0.0-dev-abc1234", "0.0.0-dev", 0],
+    ["0.0.0-dev-abc1234", "0.0.0", -1],
     ["2025.09.18-f00dbab", "2025.09.19-0000000", -1],
   ];
   for (const [a, b, way] of ordered) {

@@ -658,7 +658,7 @@ export async function importDemo(from: Each, to: Each, demo: Pick<Demo, "repo" |
       try {
         const { stored } = await storeUpload(db, made, as(db.orgId, row.owner_email), { copy: true });
         // It came when the one it is a copy of came, not at this import: a copy is made anew at each,
-        // and one that says no start is of the time it came (`seen_at`), which would be today every day.
+        // and one that says no start is of the time it came (`SEEN_AT`), which would be today every day.
         if (stored) {
           await db.query(
             `UPDATE sessions SET first_received_at = $5 WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4 AND copied`,

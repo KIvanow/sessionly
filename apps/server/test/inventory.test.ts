@@ -640,4 +640,8 @@ test("a session that says no start is seen as it came", async () => {
   assert.deepEqual([on.status, on.first_seen, all.machines[0]!.last_active], ["current", on.last_seen, on.last_seen]);
   // by the day it came on, which may be gone by now
   assert.equal((await timeline(t.admin, "?bucket=day")).buckets[0]!.start, on.first_seen.slice(0, 10));
+  // and is listed where it was seen, not after all that say a start
+  await put(t.ann, upload("cursor", "n0", "3.27.22", { days: 3 }));
+  const listed = (await call(t.admin, "GET", "/sessions")).body as { sessions: { session_id: string }[] };
+  assert.deepEqual(listed.sessions.map((s) => s.session_id), ["n1", "n0"]);
 });

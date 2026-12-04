@@ -14,6 +14,7 @@ import type {
 import type { Principal } from "./auth.ts";
 import type { OrgDb } from "./db.ts";
 import { iso } from "./pulls.ts";
+import { SEEN_AT } from "./seen-at.ts";
 import { where, type Filters } from "./sessions.ts";
 import { compareVersions, isPrerelease, parseVersion, type Parsed } from "./versions.ts";
 
@@ -28,12 +29,12 @@ export const EVENTS = { limit: 50, most: 500 };
 
 const DAY_MS = 86_400_000;
 
-/** When a session counts as seen: as it started, or as it came where its start cannot be gone by (`seen_at` in db.ts). */
-const SEEN = `seen_at`;
+/** When a session counts as seen: as it started, or as it came where its start cannot be gone by. */
+const SEEN = SEEN_AT;
 
 /**
  * When a session was last going: as it ended, where that can be right (the
- * rule `seen_at` has for a start), and no later than the server last heard
+ * rule `SEEN_AT` has for a start), and no later than the server last heard
  * of it: a machine whose clock is ahead would else be in use whenever it is
  * asked about. One that says no end was last going, for all that is known,
  * as it started. When it was last heard of does not say: a session is sent
