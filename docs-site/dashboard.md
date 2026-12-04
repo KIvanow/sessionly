@@ -33,6 +33,9 @@ light or dark as the system is, and serves the same two typefaces itself, from
   session on the page has [review runs](session-record.md#review-runs); `?` is a session
   whose review runs are not known: captured by an older Sessionly, which did not count them,
   or a Codex session whose rollout was not there to read.
+- **Versions:** which agents and which versions of them people and machines run, and who is on
+  an older one: see [Agent versions](versions.md). An admin and a viewer see the organisation's,
+  a member their own machines. It has filters of its own.
 - **One session:** cost and tokens per model, prompts with how long each took and how it ended,
   how much of what the agent wrote in the whole session was still there 1, 7 and 30 days after
   it ended and is there now, files changed with how much of each survives as last measured,
@@ -89,7 +92,7 @@ another). Signing out removes it. Nothing else is kept, and counting pages (belo
 
 The dashboard counts which of its pages are opened, with PostHog's EU cloud, so
 that I can see which parts are used. A count says three things: the page's name (`overview`,
-`sessions`, `session`, `pulls`, `pull`, `team`, `connect`, or `other`), whether the server is
+`sessions`, `session`, `versions`, `pulls`, `pull`, `team`, `connect`, or `other`), whether the server is
 hosted or self-hosted, and an id made up for that one load of the page. It is sent in the form
 PostHog takes a page view in, so it also carries the project's public key, a made-up address
 built from the page's name (`https://dashboard.sessionly.invalid/sessions`), and two

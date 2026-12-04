@@ -1,0 +1,163 @@
+// What the Versions page shows of an inventory, worked out apart from the
+// page so that it can be tested: no React here.
+import type { Inventory, InventoryInstall, InventoryMachine, VersionTimeline } from "@sessionly/schema";
+
+const DAY_MS = 86_400_000;
+
+/** The periods the page offers. Longer than the Overview's by default: what is newest should not shrink with a week. */
+export const PERIODS = ["30", "90", "all"] as const;
+export type Period = (typeof PERIODS)[number];
+
+/** `since` for a period, rounded to the hour so that the same period gives the same request. */
+export function periodSince(period: Period, now = Date.now()): string | undefined {
+  const days = Number(period);
+  if (!Number.isFinite(days)) return undefined;
+  return new Date(Math.floor(now / 3_600_000) * 3_600_000 - days * DAY_MS).toISOString();
+}
+
+/** A machine as it is named on the page: the start of its id, which is no name of it, or `Cloud`. */
+export function shortMachine(machine: Pick<InventoryMachine, "machine_id" | "runtime">): string {
+  return machine.runtime === "cloud" ? "Cloud" : machine.machine_id.slice(0, 8);
+}
+
+/** How long ago, in days: `today`, `yesterday`, `3 days ago`. A time ahead of now is today. */
+export function relative(iso: string, now = Date.now()): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return "–";
+  const days = Math.max(0, Math.floor((now - then) / DAY_MS));
+  return days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+}
+
+/** What an agent's standing on a machine is called. Never a number alone, nor `latest`. */
+export function statusText(install: Pick<InventoryInstall, "status" | "behind_by">): string {
+  switch (install.status) {
+    case "current":
+      return "current";
+    case "behind":
+      return install.behind_by ? `behind by ${install.behind_by}` : "behind";
+    case "inactive":
+      return "inactive";
+    case "unknown_order":
+      return "not comparable";
+    case "unrecorded":
+      return "not recorded";
+    case "cloud":
+      return "cloud";
+  }
+}
+
+/** What a standing means, for whoever points at it. */
+export function statusWhy(install: Pick<InventoryInstall, "status" | "behind_by">, inventory: Pick<Inventory, "grace_days" | "inactive_days">): string {
+  switch (install.status) {
+    case "current":
+      return `On the newest version seen here, or one newer than it has been seen for less than ${inventory.grace_days} days.`;
+    case "behind":
+      return `${install.behind_by === 1 ? "A newer version has" : "Newer versions have"} been seen here for ${inventory.grace_days} days or more.`;
+    case "inactive":
+      return `No session here in ${inventory.inactive_days} days.`;
+    case "unknown_order":
+      return "Its version cannot be put in order with the others.";
+    case "unrecorded":
+      return "No session here recorded a version.";
+    case "cloud":
+      return "Run by a platform, which chooses the version.";
+  }
+}
+
+/** The figures at the top of the page. */
+export function headline(inventory: Inventory): { agents: number; people: number; machines: number; behind: number; unrecorded: number } {
+  const local = inventory.machines.filter((m) => m.runtime !== "cloud");
+  return {
+    agents: inventory.agents.length,
+    people: new Set(inventory.machines.map((m) => m.owner_email)).size,
+    machines: local.length,
+    behind: inventory.machines.reduce((n, m) => n + m.agents.filter((a) => a.status === "behind").length, 0),
+    unrecorded: inventory.agents.reduce((n, a) => n + a.unversioned_sessions, 0),
+  };
+}
+
+/** How many sessions of an agent there are: those on its versions and those that name none. */
+export function agentSessions(agent: Inventory["agents"][number]): number {
+  return agent.versions.reduce((n, v) => n + v.sessions, agent.unversioned_sessions);
+}
+
+/** The agents the machines table has a column for: the one with the most sessions first, then by name. */
+export function agentColumns(inventory: Inventory): string[] {
+  return [...inventory.agents]
+    .sort((a, b) => agentSessions(b) - agentSessions(a) || (a.agent < b.agent ? -1 : 1))
+    .map((a) => a.agent);
+}
+
+/** The agent on a machine, or null where it has no session there. */
+export function installOf(machine: InventoryMachine, agent: string): InventoryInstall | null {
+  return machine.agents.find((a) => a.agent === agent) ?? null;
+}
+
+/** The machines with an agent on a version, as the table is narrowed to one; all of them for no choice. */
+export function machinesOn(machines: InventoryMachine[], chosen: { agent: string; version: string } | null): InventoryMachine[] {
+  if (!chosen) return machines;
+  return machines.filter((m) => m.agents.some((a) => a.agent === chosen.agent && a.version === chosen.version));
+}
+
+/** What the timeline counts in a column. */
+export type Measure = "people" | "sessions";
+
+/** One part of a column: a version, the versions older than those shown apart, or sessions that name none. */
+export interface Layer {
+  /** What it is called in the legend and the table. */
+  name: string;
+  kind: "version" | "older" | "unrecorded";
+}
+
+export interface Column {
+  /** The day it starts on, `2026-11-09`. */
+  start: string;
+  /** One figure for each layer, in their order. */
+  values: number[];
+  total: number;
+}
+
+/** Versions shown apart in the timeline; the rest are one layer, so that the legend stays readable. */
+export const LAYERS_APART = 4;
+
+/**
+ * An agent's timeline as columns: every day or week from the first to the
+ * last with a session, those with none too, so that a gap is seen as one.
+ * The layers are the agent's newest versions (`ladder`, newest first), then
+ * all older ones as one, then sessions that name no version; only those
+ * with something in them. People are counted in each version they ran that
+ * day or week, so someone who updated in it is in two layers.
+ */
+export function timelineColumns(
+  timeline: VersionTimeline,
+  agent: string,
+  ladder: string[],
+  measure: Measure,
+): { layers: Layer[]; columns: Column[] } {
+  const step = (timeline.bucket === "week" ? 7 : 1) * DAY_MS;
+  const apart = ladder.slice(0, LAYERS_APART);
+  const all: Layer[] = [
+    ...apart.map((name): Layer => ({ name, kind: "version" })),
+    { name: "older versions", kind: "older" },
+    { name: "not recorded", kind: "unrecorded" },
+  ];
+  const layerOf = (version: string | null) => (version === null ? all.length - 1 : apart.includes(version) ? apart.indexOf(version) : all.length - 2);
+  const filled = new Map<number, number[]>();
+  for (const bucket of timeline.buckets) {
+    const at = Date.parse(`${bucket.start}T00:00:00Z`);
+    const mine = bucket.versions.filter((v) => v.agent === agent);
+    if (Number.isNaN(at) || mine.length === 0) continue;
+    const values = filled.get(at) ?? all.map(() => 0);
+    for (const v of mine) values[layerOf(v.version)]! += v[measure];
+    filled.set(at, values);
+  }
+  if (filled.size === 0) return { layers: [], columns: [] };
+  const times = [...filled.keys()].sort((a, b) => a - b);
+  const used = all.map((_, i) => [...filled.values()].some((values) => values[i]! > 0));
+  const columns: Column[] = [];
+  for (let t = times[0]!; t <= times[times.length - 1]!; t += step) {
+    const values = (filled.get(t) ?? all.map(() => 0)).filter((_, i) => used[i]);
+    columns.push({ start: new Date(t).toISOString().slice(0, 10), values, total: values.reduce((n, v) => n + v, 0) });
+  }
+  return { layers: all.filter((_, i) => used[i]), columns };
+}

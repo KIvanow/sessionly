@@ -496,6 +496,24 @@ td.who { min-width: 160px; }
 /* With a column picked, the others step back. */
 .bar.dim { opacity: 0.35; }
 tr.picked th, tr.picked td { background: var(--tint); }
+/* Versions: a part of a column for each version, the newest the darkest (its opacity is set on it);
+   older ones together, and sessions that name none, are told apart by more than a shade. */
+.layer { fill: var(--blue); background: var(--blue); }
+.layer.older { fill: var(--muted); background: var(--muted); }
+.layer.unrecorded { fill: var(--track); background: var(--track); stroke: var(--muted); stroke-width: 1; outline: 1px solid var(--muted); outline-offset: -1px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 10px; padding: 0; list-style: none; font-family: var(--mono); font-size: 12px; }
+.legend li { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 11px; height: 11px; }
+.agent-versions + .agent-versions { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.agent-versions h3 { margin: 0; font-size: 15px; }
+.agent-versions > p { margin: 4px 0 0; font-size: 14px; }
+.agent-versions .pick { margin: 10px 0 0; }
+.agent-versions .pick button { font-family: var(--mono); font-size: 12.5px; }
+/* How an agent on a machine stands: only one that is behind is called out. */
+.chip.status.behind { background: var(--alert-tint); color: var(--alert); }
+.chip.status.inactive, .chip.status.cloud, .chip.status.unknown_order { color: var(--muted); }
+table.machines td { min-width: 150px; }
+.card-head select { min-height: 30px; }
 .card-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px; }
 .card-actions > .muted { font-size: 12.5px; }
 .filters .picked { display: grid; gap: 5px; align-content: start; }

@@ -31,6 +31,10 @@ What a server does with it:
 
 - A person sees their own sessions; an admin sees the team's (see
   [People, tokens and sign-in](people-and-tokens.md)).
+- From the agent, version, person, machine and times of sessions it says which version of each
+  agent each machine runs, and which are behind ([Agent versions](versions.md)): to an admin
+  for the team, to a member for their own machines. A machine is known by an id `sessionly`
+  made up, not by a hostname.
 - You can stop a repository of yours and delete what you sent from it, from the command line
   or the dashboard (see [Uploading](uploading.md#stopping-a-repository)).
 - The [GitHub Action](pull-requests.md#what-is-sent) sends hashes of a pull request's added

@@ -24,6 +24,7 @@ import { PullView } from "./PullView.tsx";
 import { SessionView } from "./SessionView.tsx";
 import { Sessions } from "./Sessions.tsx";
 import { Team } from "./Team.tsx";
+import { Versions } from "./Versions.tsx";
 import { dayLabel, modelName, toolName } from "./format.ts";
 import { useApi } from "./useApi.ts";
 
@@ -370,6 +371,7 @@ export function App() {
 const HEADINGS: Record<string, { title: string; about: string }> = {
   "": { title: "Overview", about: "What the agents did, what it cost, and how much of what they wrote is still there." },
   sessions: { title: "Sessions", about: "Every session that was uploaded, newest first." },
+  versions: { title: "Agent versions", about: "Which agent and which version each person and machine runs, and who is behind." },
   pulls: { title: "Pull requests", about: "How much of each pull request agents wrote, and how those lines fared in review." },
   team: { title: "Team", about: "Who can get in, and the tokens machines and services connect with." },
   connect: { title: "Connect", about: "A token for each of your machines, and how to capture sessions elsewhere." },
@@ -433,6 +435,9 @@ function Shell({
     if (page === "sessions") return <Sessions key={revision} token={token} scope={scope} onSignOut={onSignOut} />;
     if (page === "session" && rest.length === 3) {
       return <SessionView token={token} address={rest.join("/")} onSignOut={onSignOut} />;
+    }
+    if (page === "versions") {
+      return <Versions key={revision} token={token} showUsers={seesAll} users={options.data?.users ?? []} tools={options.data?.tools ?? []} onSignOut={onSignOut} />;
     }
     if (page === "team" && isAdmin) {
       return (
@@ -506,6 +511,7 @@ function Shell({
           <nav aria-label="Main">
             {link("", "Overview")}
             {link("sessions", "Sessions")}
+            {link("versions", "Versions")}
             {seesAll && link("pulls", "Pull requests")}
             {isAdmin && link("team", "Team")}
             {!viewer && link("connect", "Connect")}
