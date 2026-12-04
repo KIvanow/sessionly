@@ -4,6 +4,7 @@ import type { Hono } from "hono";
 import { createApp, type Env } from "../../../apps/server/src/app.ts";
 import type { Db, OrgDb } from "../../../apps/server/src/db.ts";
 import { newOrg, testDb, tokenFor } from "../../../apps/server/test/helpers.ts";
+import { SEEN_AT } from "../../../apps/server/src/seen-at.ts";
 import { hostedNotes as unheeded } from "../../src/hosted/config.ts";
 import { demoFrom, hideFrom, importDemo, inRepo, repoOf, reportsShownIn, shown, shownReport, type Rules } from "../../src/hosted/demo.ts";
 import { hosting, type HostingSettings } from "../../src/hosted/index.ts";
@@ -381,6 +382,24 @@ test("one repository's sessions are copied into another organisation, and copied
   // a name that matches none of its sessions changes nothing
   await assert.rejects(copy(["notes"], "github.com/acme/typo"), /no sessions of github\.com\/acme\/typo/);
   assert.deepEqual(await shownIds(), ["own", "s2"]);
+});
+
+test("a copy came when the session it is of came, at every import", async () => {
+  const p = await pair("came");
+  const noStart = session("n1", REPO);
+  delete (noStart.session as { started_at?: string }).started_at;
+  delete (noStart.session as { ended_at?: string }).ended_at;
+  assert.equal((await send(p.ann, noStart)).status, 200);
+  await db.query(`UPDATE sessions SET first_received_at = '2026-10-01T08:00:00Z' WHERE org_id = $1`, [p.work]);
+  const came = async () => {
+    const [row] = await db.query<{ came: Date; seen: Date }>(`SELECT first_received_at AS came, ${SEEN_AT} AS seen FROM sessions WHERE org_id = $1`, [p.there]);
+    return [new Date(row!.came).toISOString(), new Date(row!.seen).toISOString()];
+  };
+  // one that says no start is of the time it came: the same time after each import, not the import's
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal((await importDemo(p.from, p.to, { repo: REPO, hide: [] })).copied, 1);
+    assert.deepEqual(await came(), ["2026-10-01T08:00:00.000Z", "2026-10-01T08:00:00.000Z"]);
+  }
 });
 
 test("what a copied session gave a pull request is kept through the next import, and goes with the session", async () => {

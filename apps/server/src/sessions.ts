@@ -18,8 +18,10 @@ import {
   type Upload,
 } from "@sessionly/schema";
 import type { Principal } from "./auth.ts";
-import { asKeptVersion, type OrgDb } from "./db.ts";
+import type { OrgDb } from "./db.ts";
+import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
+import { SEEN_AT } from "./seen-at.ts";
 
 const UNKNOWN = "(unknown)";
 
@@ -630,7 +632,7 @@ export interface Filters {
 /** An admin sees everyone's sessions, and so does a viewer of the organisation a repository is shown in. */
 const seesAll = (p: Principal): boolean => p.role === "admin" || p.role === "viewer";
 
-function where(viewer: Principal, filters: Filters): { sql: string; params: unknown[] } {
+export function where(viewer: Principal, filters: Filters): { sql: string; params: unknown[] } {
   const params: unknown[] = [];
   const bind = (value: unknown) => `$${params.push(value)}`;
   const like = (text: string) => bind(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
@@ -663,8 +665,9 @@ function where(viewer: Principal, filters: Filters): { sql: string; params: unkn
         OR (payload->'session'->'files')::text ILIKE ${p})`,
     );
   }
-  if (filters.since) conditions.push(`started_at >= ${bind(filters.since)}::timestamptz`);
-  if (filters.until) conditions.push(`started_at < ${bind(filters.until)}::timestamptz`);
+  // By when a session is seen (`SEEN_AT`): one that says no start is of the time it came.
+  if (filters.since) conditions.push(`${SEEN_AT} >= ${bind(filters.since)}::timestamptz`);
+  if (filters.until) conditions.push(`${SEEN_AT} < ${bind(filters.until)}::timestamptz`);
   return { sql: `WHERE ${conditions.join(" AND ")}`, params };
 }
 
@@ -674,7 +677,7 @@ const GROUP_KEY: Record<GroupBy, string> = {
   repo: `coalesce(repo, '${UNKNOWN}')`,
   model: `coalesce(primary_model, '${UNKNOWN}')`,
   tool: `source`,
-  day: `coalesce(to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), '${UNKNOWN}')`,
+  day: `to_char(${SEEN_AT} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
   runtime: `coalesce(runtime, 'local')`,
   // The agent, a blank, the version: none of the agents' names has a blank in it, and a version begins with
   // none. The agent is also the one in the group's `tools`, for whoever would not take the key apart.
@@ -876,7 +879,7 @@ export async function listSessions(
             captured_by, rw_files_measured, rw_files_rewritten, rw_lines_added,
             rw_lines_surviving, updated_at
      FROM sessions ${sql}
-     ORDER BY started_at DESC NULLS LAST, session_id
+     ORDER BY ${SEEN_AT} DESC, session_id
      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
     [...params, page.limit, page.offset],
   );
