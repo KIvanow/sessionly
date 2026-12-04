@@ -136,6 +136,8 @@ test("a timeline by day steps a day, and versions past the newest few are one la
       { start: "2026-12-02", versions: [{ agent: "codex", version: "latest", sessions: 2, people: 1 }] },
     ],
   };
+  // of people, every version apart: one who ran 1.2 and 1.1 in a day would be two in a layer of both
+  assert.deepEqual(v.timelineColumns(daily, "codex", ladder, "people").layers.map((l) => l.name), [...ladder, "latest"]);
   const { layers, columns } = v.timelineColumns(daily, "codex", ladder, "sessions");
   assert.deepEqual(layers.map((l) => l.name), ["1.6", "1.5", "1.4", "1.3", "other versions"]);
   assert.deepEqual(columns.map((c) => [c.start, c.values]), [
@@ -144,4 +146,19 @@ test("a timeline by day steps a day, and versions past the newest few are one la
     // one that cannot be put in order is among the others: it is not one of the newest
     ["2026-12-02", [0, 0, 0, 0, 2]],
   ]);
+});
+
+test("an axis of counts has whole steps", () => {
+  assert.deepEqual(v.countTicks(0), [0, 1]);
+  assert.deepEqual(v.countTicks(1), [0, 1]);
+  assert.deepEqual(v.countTicks(2), [0, 1, 2]);
+  assert.deepEqual(v.countTicks(3), [0, 1, 2, 3]);
+  assert.deepEqual(v.countTicks(7), [0, 2, 4, 6, 8]);
+  assert.deepEqual(v.countTicks(10), [0, 5, 10]);
+  assert.deepEqual(v.countTicks(43), [0, 20, 40, 60]);
+  assert.deepEqual(v.countTicks(180), [0, 50, 100, 150, 200]);
+  for (let max = 1; max < 300; max += 1) {
+    const ticks = v.countTicks(max);
+    assert.ok(ticks.every(Number.isInteger) && ticks.at(-1)! >= max && ticks.length <= 6, `${max}: ${ticks}`);
+  }
 });

@@ -117,16 +117,34 @@ export interface Column {
   total: number;
 }
 
-/** Versions shown apart in the timeline; the rest are one layer, so that the legend stays readable. */
+/** Versions shown apart in the timeline of sessions; the rest are one layer, so that the legend stays readable. */
 export const LAYERS_APART = 4;
+
+/**
+ * Whole numbers from 0 up to at least `max`, a few of them, for an axis of
+ * counts: [0, 1, 2], [0, 5, 10], [0, 20, 40, 60]. No step is less than one:
+ * a count has no half.
+ */
+export function countTicks(max: number, target = 4): number[] {
+  if (!(max > 0)) return [0, 1];
+  const rough = max / target;
+  const magnitude = 10 ** Math.floor(Math.log10(Math.max(1, rough)));
+  const step = Math.max(1, [1, 2, 5, 10].map((m) => m * magnitude).find((s) => s >= rough)!);
+  const out: number[] = [];
+  for (let v = 0; v < max + step; v += step) out.push(v);
+  return out;
+}
 
 /**
  * An agent's timeline as columns: every day or week from the first to the
  * last with a session, those with none too, so that a gap is seen as one.
- * The layers are the agent's newest versions (`ladder`, newest first), then
- * all other ones as one, then sessions that name no version; only those
- * with something in them. People are counted in each version they ran that
- * day or week, so someone who updated in it is in two layers.
+ * The layers are the agent's versions (`ladder`, newest first, then any it
+ * does not have), then sessions that name no version; only those with
+ * something in them. Of sessions, versions past the newest few are one
+ * layer, their sessions added up. Of people, every version is a layer of
+ * its own: the server counts people by version, and someone who ran two of
+ * them would be two in a layer of both. So a person is counted in each
+ * version they ran that day or week, and in no layer twice.
  */
 export function timelineColumns(
   timeline: VersionTimeline,
@@ -135,13 +153,18 @@ export function timelineColumns(
   measure: Measure,
 ): { layers: Layer[]; columns: Column[] } {
   const step = (timeline.bucket === "week" ? 7 : 1) * DAY_MS;
-  const apart = ladder.slice(0, LAYERS_APART);
+  const named = [...ladder];
+  for (const bucket of timeline.buckets) {
+    for (const v of bucket.versions) if (v.agent === agent && v.version !== null && !named.includes(v.version)) named.push(v.version);
+  }
+  const apart = measure === "people" ? named : named.slice(0, LAYERS_APART);
   const all: Layer[] = [
     ...apart.map((name): Layer => ({ name, kind: "version" })),
     { name: "other versions", kind: "older" },
     { name: "not recorded", kind: "unrecorded" },
   ];
-  const layerOf = (version: string | null) => (version === null ? all.length - 1 : apart.includes(version) ? apart.indexOf(version) : all.length - 2);
+  const at = new Map(apart.map((name, i) => [name, i]));
+  const layerOf = (version: string | null) => (version === null ? all.length - 1 : (at.get(version) ?? all.length - 2));
   const filled = new Map<number, number[]>();
   for (const bucket of timeline.buckets) {
     const at = Date.parse(`${bucket.start}T00:00:00Z`);

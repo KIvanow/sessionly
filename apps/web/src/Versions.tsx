@@ -1,12 +1,13 @@
 import type { Inventory, InventoryAgent, InventoryInstall, InventoryMachine, VersionEvent, VersionTimeline } from "@sessionly/schema";
 import { useEffect, useRef, useState } from "react";
 import { query } from "./api.ts";
-import { count, dateTime, dayLabel, ticks, toolName } from "./format.ts";
+import { count, dateTime, dayLabel, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
 import { useApi } from "./useApi.ts";
 import {
   agentColumns,
+  countTicks,
   headline,
   installOf,
   machinesOn,
@@ -42,7 +43,8 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
   const [chosen, setChosen] = useState<{ agent: string; version: string } | null>(null);
   // The person chosen and no other: `user` would take in anyone whose address has theirs in it.
   const filters = { since: periodSince(period), user_is: user || undefined, tool: tool || undefined };
-  const inventory = useApi<Inventory>(token, `/inventory${query(filters)}`, onSignOut);
+  const path = `/inventory${query(filters)}`;
+  const inventory = useApi<Inventory>(token, path, onSignOut);
   // A version chosen under other filters may not be there under these.
   useEffect(() => setChosen(null), [period, user, tool]);
 
@@ -83,8 +85,9 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
     </form>
   );
 
-  const data = inventory.data;
-  if (inventory.error) {
+  // What was asked for under other filters is not shown under these: the loader is, until their answer is in.
+  const data = inventory.dataPath === path ? inventory.data : null;
+  if (inventory.error && inventory.dataPath === path) {
     return (
       <>
         {form}
@@ -152,7 +155,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
           </p>
         </section>
       ) : (
-        <ByAgent agents={data.agents} chosen={chosen} onChoose={setChosen} />
+        <ByAgent agents={data.agents} machines={data.machines} chosen={chosen} onChoose={setChosen} />
       )}
       <Machines inventory={data} columns={columns} chosen={chosen} showUsers={showUsers} onClear={() => setChosen(null)} />
       <Timeline token={token} filters={filters} agents={columns} agentsOf={data.agents} daily={period === "30"} onSignOut={onSignOut} />
@@ -164,10 +167,12 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
 /** Each agent's newest version and every version seen, newest first. Choosing one narrows the machines to it. */
 function ByAgent({
   agents,
+  machines,
   chosen,
   onChoose,
 }: {
   agents: InventoryAgent[];
+  machines: InventoryMachine[];
   chosen: { agent: string; version: string } | null;
   onChoose: (chosen: { agent: string; version: string } | null) => void;
 }) {
@@ -188,6 +193,9 @@ function ByAgent({
                 Newest seen: <strong>{a.newest}</strong>
                 {a.newest_first_seen && `, first ${relative(a.newest_first_seen)}`}, on {count(a.newest_seen_by)} {a.newest_seen_by === 1 ? "person's machine" : "people's machines"}
               </>
+            ) : a.versions.length > 0 && !machines.some((m) => m.runtime !== "cloud" && installOf(m, a.agent)?.version) ? (
+              // Newest is of people's machines: what a platform runs is its choice, and measured against nothing.
+              "Run only in the cloud here, where the platform chooses the version."
             ) : a.versions.length > 0 ? (
               "None of its versions can be put in order."
             ) : (
@@ -326,8 +334,9 @@ const HEIGHT = 220;
 const MARGIN = { top: 12, right: 8, bottom: 26, left: 44 };
 const MAX_BAR = 24;
 
-/** How strongly a layer is drawn: the newest version the darkest. */
-const shade = (layer: Layer, index: number) => (layer.kind === "version" ? Math.max(0.25, 1 - index * 0.25) : 1);
+/** How strongly a layer is drawn: the newest version the darkest, and the oldest of `versions` the lightest. */
+const shade = (layer: Layer, index: number, versions: number) =>
+  layer.kind === "version" ? 1 - (0.75 * index) / Math.max(1, versions - 1, 3) : 1;
 
 /**
  * People or sessions on each version of one agent over time: a column for
@@ -373,7 +382,8 @@ function Timeline({
   const span = daily ? "day" : "week";
   const ladder = (agentsOf.find((a) => a.agent === agent)?.versions ?? []).map((v) => v.version);
   const { layers, columns } = answer ? timelineColumns(answer, agent, ladder, measure) : { layers: [], columns: [] };
-  const yTicks = ticks(Math.max(0, ...columns.map((c) => c.total)));
+  const versionLayers = layers.filter((l) => l.kind === "version").length;
+  const yTicks = countTicks(Math.max(0, ...columns.map((c) => c.total)));
   const top = yTicks[yTicks.length - 1]!;
   const plot = { width: width - MARGIN.left - MARGIN.right, height: HEIGHT - MARGIN.top - MARGIN.bottom };
   const band = columns.length ? plot.width / columns.length : plot.width;
@@ -449,7 +459,7 @@ function Timeline({
           <ul className="legend" aria-label="Versions">
             {layers.map((l, i) => (
               <li key={l.name}>
-                <i className={`layer ${l.kind}`} style={{ opacity: shade(l, i) }} aria-hidden="true" />
+                <i className={`layer ${l.kind}`} style={{ opacity: shade(l, i, versionLayers) }} aria-hidden="true" />
                 {l.name}
               </li>
             ))}
@@ -479,7 +489,7 @@ function Timeline({
                           <rect
                             key={layers[n]!.name}
                             className={`layer ${layers[n]!.kind}`}
-                            style={{ opacity: shade(layers[n]!, n) }}
+                            style={{ opacity: shade(layers[n]!, n, versionLayers) }}
                             x={x + (band - bar) / 2}
                             y={y(from + value)}
                             width={bar}

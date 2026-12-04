@@ -27,8 +27,9 @@ sees their own machines, measured against their own sessions only.
   first eight characters of its id, which `sessionly` made up on that machine: it is no
   hostname.
 - **People or sessions on each version over time:** one agent at a time, a column per week (per
-  day for the last 30 days), stacked by version, the newest four apart and the rest as
-  **other versions**, with a table of the same figures. Someone who
+  day for the last 30 days), stacked by version, with a table of the same figures. Counting sessions, the newest four
+  versions are apart and the rest are **other versions**; counting people, every version is
+  apart, so that nobody is counted twice in one layer. Someone who
   ran two versions in one week is counted in both.
 - **Version changes:** where an agent on a machine went from one version to another, newest
   first, with a step back to an older version marked.
