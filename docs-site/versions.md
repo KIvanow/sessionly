@@ -27,7 +27,8 @@ sees their own machines, measured against their own sessions only.
   first eight characters of its id, which `sessionly` made up on that machine: it is no
   hostname.
 - **People or sessions on each version over time:** one agent at a time, a column per week (per
-  day for the last 30 days), stacked by version, with a table of the same figures. Someone who
+  day for the last 30 days), stacked by version, the newest four apart and the rest as
+  **other versions**, with a table of the same figures. Someone who
   ran two versions in one week is counted in both.
 - **Version changes:** where an agent on a machine went from one version to another, newest
   first, with a step back to an older version marked.
@@ -57,8 +58,8 @@ How to read it:
   the filters leave, so a shorter period can leave nothing older to be behind.
 - **A release candidate is behind its release.** A version from before a release (`-rc.1`,
   `-alpha.2`) is measured against every version after it; a release only against later
-  releases. A commit or a date at the end (`2025.09.18-7ae6800`) names a build and is not put
-  in order.
+  releases. A commit or a date at the end (`2025.09.18-7ae6800`) names a build: the version is
+  put in order by its numbers, and two builds of it count as one version.
 - **Times** are when a session started, or when it reached the server where it says no start,
   or says one before 2020 or after it arrived (a clock that lost its time or runs ahead).
 

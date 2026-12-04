@@ -102,7 +102,7 @@ export function machinesOn(machines: InventoryMachine[], chosen: { agent: string
 /** What the timeline counts in a column. */
 export type Measure = "people" | "sessions";
 
-/** One part of a column: a version, the versions older than those shown apart, or sessions that name none. */
+/** One part of a column: a version, the versions not shown apart (older ones, and any that cannot be put in order), or sessions that name none. */
 export interface Layer {
   /** What it is called in the legend and the table. */
   name: string;
@@ -124,7 +124,7 @@ export const LAYERS_APART = 4;
  * An agent's timeline as columns: every day or week from the first to the
  * last with a session, those with none too, so that a gap is seen as one.
  * The layers are the agent's newest versions (`ladder`, newest first), then
- * all older ones as one, then sessions that name no version; only those
+ * all other ones as one, then sessions that name no version; only those
  * with something in them. People are counted in each version they ran that
  * day or week, so someone who updated in it is in two layers.
  */
@@ -138,7 +138,7 @@ export function timelineColumns(
   const apart = ladder.slice(0, LAYERS_APART);
   const all: Layer[] = [
     ...apart.map((name): Layer => ({ name, kind: "version" })),
-    { name: "older versions", kind: "older" },
+    { name: "other versions", kind: "older" },
     { name: "not recorded", kind: "unrecorded" },
   ];
   const layerOf = (version: string | null) => (version === null ? all.length - 1 : apart.includes(version) ? apart.indexOf(version) : all.length - 2);

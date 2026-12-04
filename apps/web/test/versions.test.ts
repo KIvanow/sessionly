@@ -137,11 +137,11 @@ test("a timeline by day steps a day, and versions past the newest few are one la
     ],
   };
   const { layers, columns } = v.timelineColumns(daily, "codex", ladder, "sessions");
-  assert.deepEqual(layers.map((l) => l.name), ["1.6", "1.5", "1.4", "1.3", "older versions"]);
+  assert.deepEqual(layers.map((l) => l.name), ["1.6", "1.5", "1.4", "1.3", "other versions"]);
   assert.deepEqual(columns.map((c) => [c.start, c.values]), [
     ["2026-11-30", [1, 1, 1, 1, 2]],
     ["2026-12-01", [0, 0, 0, 0, 0]],
-    // one that cannot be put in order is among the older: it is not one of the newest
+    // one that cannot be put in order is among the others: it is not one of the newest
     ["2026-12-02", [0, 0, 0, 0, 2]],
   ]);
 });

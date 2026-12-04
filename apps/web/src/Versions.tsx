@@ -40,7 +40,8 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
   const [user, setUser] = useState("");
   const [tool, setTool] = useState("");
   const [chosen, setChosen] = useState<{ agent: string; version: string } | null>(null);
-  const filters = { since: periodSince(period), user: user || undefined, tool: tool || undefined };
+  // The person chosen and no other: `user` would take in anyone whose address has theirs in it.
+  const filters = { since: periodSince(period), user_is: user || undefined, tool: tool || undefined };
   const inventory = useApi<Inventory>(token, `/inventory${query(filters)}`, onSignOut);
   // A version chosen under other filters may not be there under these.
   useEffect(() => setChosen(null), [period, user, tool]);
@@ -342,7 +343,7 @@ function Timeline({
   onSignOut,
 }: {
   token: string;
-  filters: { since?: string; user?: string; tool?: string };
+  filters: { since?: string; user_is?: string; tool?: string };
   /** The agents there are, the one with the most sessions first. */
   agents: string[];
   agentsOf: InventoryAgent[];
@@ -356,11 +357,10 @@ function Timeline({
   const [measure, setMeasure] = useState<Measure>("people");
   const [picked, setPicked] = useState("");
   const agent = agents.includes(picked) ? picked : agents[0]!;
-  const timeline = useApi<VersionTimeline>(
-    token,
-    `/inventory/timeline${query({ ...filters, tool: agent, bucket: daily ? "day" : "week" })}`,
-    onSignOut,
-  );
+  const path = `/inventory/timeline${query({ ...filters, tool: agent, bucket: daily ? "day" : "week" })}`;
+  const timeline = useApi<VersionTimeline>(token, path, onSignOut);
+  // What was asked for before stays until the answer is in: another agent's, or another period's, is not shown as this one's.
+  const answer = timeline.dataPath === path ? timeline.data : null;
 
   useEffect(() => {
     const element = frame.current;
@@ -368,11 +368,11 @@ function Timeline({
     const observer = new ResizeObserver(([entry]) => setWidth(Math.max(320, entry!.contentRect.width)));
     observer.observe(element);
     return () => observer.disconnect();
-  }, [asTable, timeline.data]);
+  }, [asTable, answer]);
 
   const span = daily ? "day" : "week";
   const ladder = (agentsOf.find((a) => a.agent === agent)?.versions ?? []).map((v) => v.version);
-  const { layers, columns } = timeline.data ? timelineColumns(timeline.data, agent, ladder, measure) : { layers: [], columns: [] };
+  const { layers, columns } = answer ? timelineColumns(answer, agent, ladder, measure) : { layers: [], columns: [] };
   const yTicks = ticks(Math.max(0, ...columns.map((c) => c.total)));
   const top = yTicks[yTicks.length - 1]!;
   const plot = { width: width - MARGIN.left - MARGIN.right, height: HEIGHT - MARGIN.top - MARGIN.bottom };
@@ -411,9 +411,9 @@ function Timeline({
           </button>
         </span>
       </div>
-      {timeline.error ? (
+      {timeline.error && !timeline.loading ? (
         <p role="alert">{timeline.error}</p>
-      ) : !timeline.data ? (
+      ) : !answer ? (
         <Loader />
       ) : columns.length === 0 ? (
         <p className="muted">No sessions of {toolName(agent)} in this range.</p>
