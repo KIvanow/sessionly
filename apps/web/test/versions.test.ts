@@ -124,7 +124,7 @@ test("a timeline keeps a column for a week with nothing, and its layers in the v
   ]);
   assert.deepEqual(v.timelineColumns(weekly, "claude-code", ["2.1.302", "2.1.298"], "sessions").columns.map((c) => c.total), [4, 0, 8]);
   // an agent with nothing has no chart, not an empty one
-  assert.deepEqual(v.timelineColumns(weekly, "grok", [], "people"), { layers: [], columns: [] });
+  assert.deepEqual(v.timelineColumns(weekly, "grok", [], "people"), { layers: [], columns: [], left: 0 });
 });
 
 test("a timeline by day steps a day, and versions past the newest few are one layer", () => {
@@ -136,8 +136,12 @@ test("a timeline by day steps a day, and versions past the newest few are one la
       { start: "2026-12-02", versions: [{ agent: "codex", version: "latest", sessions: 2, people: 1 }] },
     ],
   };
-  // of people, every version apart: one who ran 1.2 and 1.1 in a day would be two in a layer of both
-  assert.deepEqual(v.timelineColumns(daily, "codex", ladder, "people").layers.map((l) => l.name), [...ladder, "latest"]);
+  // of people, the rest left out and not added up: one who ran 1.2 and 1.1 in a day would be two in a layer of both
+  const people = v.timelineColumns(daily, "codex", ladder, "people");
+  assert.deepEqual(people.layers.map((l) => l.name), ["1.6", "1.5", "1.4", "1.3"]);
+  assert.deepEqual([people.left, people.columns.map((c) => c.total)], [3, [4, 0, 0]]);
+  // and with room for them, every one apart
+  assert.deepEqual(v.timelineColumns(daily, "codex", ladder, "people", Infinity).layers.map((l) => l.name), [...ladder, "latest"]);
   const { layers, columns } = v.timelineColumns(daily, "codex", ladder, "sessions");
   assert.deepEqual(layers.map((l) => l.name), ["1.6", "1.5", "1.4", "1.3", "other versions"]);
   assert.deepEqual(columns.map((c) => [c.start, c.values]), [

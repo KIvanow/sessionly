@@ -1,5 +1,5 @@
 import type { Inventory, InventoryAgent, InventoryInstall, InventoryMachine, VersionEvent, VersionTimeline } from "@sessionly/schema";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { query } from "./api.ts";
 import { count, dateTime, dayLabel, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
@@ -42,7 +42,9 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
   const [tool, setTool] = useState("");
   const [chosen, setChosen] = useState<{ agent: string; version: string } | null>(null);
   // The person chosen and no other: `user` would take in anyone whose address has theirs in it.
-  const filters = { since: periodSince(period), user_is: user || undefined, tool: tool || undefined };
+  // Worked out as the period is chosen, not at each render: past the hour, a render would else ask again.
+  const since = useMemo(() => periodSince(period), [period]);
+  const filters = { since, user_is: user || undefined, tool: tool || undefined };
   const path = `/inventory${query(filters)}`;
   const inventory = useApi<Inventory>(token, path, onSignOut);
   // A version chosen under other filters may not be there under these.
@@ -85,9 +87,10 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
     </form>
   );
 
-  // What was asked for under other filters is not shown under these: the loader is, until their answer is in.
-  const data = inventory.dataPath === path ? inventory.data : null;
-  if (inventory.error && inventory.dataPath === path) {
+  // What was asked for under other filters stays, dimmed and said to be busy, until these filters' answer is in.
+  const data = inventory.data;
+  const updating = inventory.dataPath !== path;
+  if (inventory.error && !updating) {
     return (
       <>
         {form}
@@ -95,7 +98,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
       </>
     );
   }
-  if (!data) {
+  if (!data || (updating && inventory.error)) {
     return (
       <>
         {form}
@@ -112,7 +115,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
     return (
       <>
         {form}
-        <section className="card">
+        <section className={updating ? "card updating" : "card"} aria-busy={updating || undefined}>
           <h2>No sessions in this range</h2>
           <p className="muted">
             Versions appear here once sessions are uploaded. Try a longer period if you expected some, or read{" "}
@@ -129,6 +132,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
   return (
     <>
       {form}
+      <div className={updating ? "figures updating" : "figures"} aria-busy={updating || undefined}>
       <section className="tiles five" aria-label="Summary">
         <Tile label="Agents in use" value={count(totals.agents)} />
         <Tile label="People" value={count(totals.people)} />
@@ -160,6 +164,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
       <Machines inventory={data} columns={columns} chosen={chosen} showUsers={showUsers} onClear={() => setChosen(null)} />
       <Timeline token={token} filters={filters} agents={columns} agentsOf={data.agents} daily={period === "30"} onSignOut={onSignOut} />
       <Changes events={data.events} machines={data.machines} showUsers={showUsers} />
+      </div>
     </>
   );
 }
@@ -193,9 +198,11 @@ function ByAgent({
                 Newest seen: <strong>{a.newest}</strong>
                 {a.newest_first_seen && `, first ${relative(a.newest_first_seen)}`}, on {count(a.newest_seen_by)} {a.newest_seen_by === 1 ? "person's machine" : "people's machines"}
               </>
-            ) : a.versions.length > 0 && !machines.some((m) => m.runtime !== "cloud" && installOf(m, a.agent)?.version) ? (
+            ) : a.versions.length > 0 && !machines.some((m) => m.runtime !== "cloud" && installOf(m, a.agent)) ? (
               // Newest is of people's machines: what a platform runs is its choice, and measured against nothing.
               "Run only in the cloud here, where the platform chooses the version."
+            ) : a.versions.length > 0 && !machines.some((m) => m.runtime !== "cloud" && installOf(m, a.agent)?.version) ? (
+              "No version recorded on people's machines. Those listed are of the cloud, where the platform chooses."
             ) : a.versions.length > 0 ? (
               "None of its versions can be put in order."
             ) : (
@@ -368,8 +375,9 @@ function Timeline({
   const agent = agents.includes(picked) ? picked : agents[0]!;
   const path = `/inventory/timeline${query({ ...filters, tool: agent, bucket: daily ? "day" : "week" })}`;
   const timeline = useApi<VersionTimeline>(token, path, onSignOut);
-  // What was asked for before stays until the answer is in: another agent's, or another period's, is not shown as this one's.
-  const answer = timeline.dataPath === path ? timeline.data : null;
+  // What was asked for before stays, dimmed, until the answer is in; its own day or week is the one it is labelled by.
+  const answer = timeline.data;
+  const updating = timeline.dataPath !== path;
 
   useEffect(() => {
     const element = frame.current;
@@ -379,9 +387,10 @@ function Timeline({
     return () => observer.disconnect();
   }, [asTable, answer]);
 
-  const span = daily ? "day" : "week";
+  const span = answer?.bucket ?? (daily ? "day" : "week");
   const ladder = (agentsOf.find((a) => a.agent === agent)?.versions ?? []).map((v) => v.version);
-  const { layers, columns } = answer ? timelineColumns(answer, agent, ladder, measure) : { layers: [], columns: [] };
+  // The chart has the newest few versions apart; the table, with room for them, every one.
+  const { layers, columns, left } = answer ? timelineColumns(answer, agent, ladder, measure, asTable ? Infinity : undefined) : { layers: [], columns: [], left: 0 };
   const versionLayers = layers.filter((l) => l.kind === "version").length;
   const yTicks = countTicks(Math.max(0, ...columns.map((c) => c.total)));
   const top = yTicks[yTicks.length - 1]!;
@@ -392,10 +401,12 @@ function Timeline({
   const everyNth = Math.max(1, Math.ceil(columns.length / Math.max(2, Math.floor(plot.width / 80))));
   const shown = active == null ? null : columns[active];
   const label = (start: string) => (span === "week" ? `Week of ${dayLabel(start)}` : dayLabel(start));
-  const said = (values: number[]) => layers.map((l, i) => `${l.name}: ${count(values[i]!)}`).join(", ");
+  // What is in a column and nothing that is not, as CostChart says only what is there.
+  const said = (values: number[]) =>
+    layers.flatMap((l, i) => (values[i]! > 0 ? [`${l.name}: ${count(values[i]!)}`] : [])).join(", ") || "none";
 
   return (
-    <section className="card" aria-labelledby="versions-timeline">
+    <section className={updating ? "card updating" : "card"} aria-labelledby="versions-timeline" aria-busy={updating || undefined}>
       <div className="card-head">
         <h2 id="versions-timeline">
           {measure === "people" ? "People" : "Sessions"} on each version per {span}
@@ -421,9 +432,9 @@ function Timeline({
           </button>
         </span>
       </div>
-      {timeline.error && !timeline.loading ? (
+      {timeline.error && !updating ? (
         <p role="alert">{timeline.error}</p>
-      ) : !answer ? (
+      ) : !answer || (updating && (columns.length === 0 || timeline.error)) ? (
         <Loader />
       ) : columns.length === 0 ? (
         <p className="muted">No sessions of {toolName(agent)} in this range.</p>
@@ -543,7 +554,10 @@ function Timeline({
         </>
       )}
       {measure === "people" && columns.length > 0 && (
-        <p className="hint muted">Someone who ran two versions in one {span} is counted in both.</p>
+        <p className="hint muted">
+          Someone who ran two versions in one {span} is counted in both.
+          {left > 0 && ` ${count(left)} older ${left === 1 ? "version is" : "versions are"} left out of the chart: they are in the table, and counted among sessions.`}
+        </p>
       )}
     </section>
   );

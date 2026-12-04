@@ -117,7 +117,7 @@ export interface Column {
   total: number;
 }
 
-/** Versions shown apart in the timeline of sessions; the rest are one layer, so that the legend stays readable. */
+/** Versions shown apart in the chart; of sessions the rest are one layer, of people they are left out, so that the legend stays readable. */
 export const LAYERS_APART = 4;
 
 /**
@@ -140,41 +140,50 @@ export function countTicks(max: number, target = 4): number[] {
  * last with a session, those with none too, so that a gap is seen as one.
  * The layers are the agent's versions (`ladder`, newest first, then any it
  * does not have), then sessions that name no version; only those with
- * something in them. Of sessions, versions past the newest few are one
- * layer, their sessions added up. Of people, every version is a layer of
- * its own: the server counts people by version, and someone who ran two of
- * them would be two in a layer of both. So a person is counted in each
- * version they ran that day or week, and in no layer twice.
+ * something in them. No more than `apart` versions are layers of their own.
+ * Of sessions, the rest are one layer, their sessions added up. Of people
+ * they are left out, and how many is `left`: the server counts people by
+ * version, and someone who ran two of them would be two in a layer of both.
+ * So a person is counted in each version they ran that day or week, and in
+ * no layer twice.
  */
 export function timelineColumns(
   timeline: VersionTimeline,
   agent: string,
   ladder: string[],
   measure: Measure,
-): { layers: Layer[]; columns: Column[] } {
+  apart = LAYERS_APART,
+): { layers: Layer[]; columns: Column[]; left: number } {
   const step = (timeline.bucket === "week" ? 7 : 1) * DAY_MS;
   const named = [...ladder];
   for (const bucket of timeline.buckets) {
     for (const v of bucket.versions) if (v.agent === agent && v.version !== null && !named.includes(v.version)) named.push(v.version);
   }
-  const apart = measure === "people" ? named : named.slice(0, LAYERS_APART);
+  const own = named.slice(0, apart);
   const all: Layer[] = [
-    ...apart.map((name): Layer => ({ name, kind: "version" })),
+    ...own.map((name): Layer => ({ name, kind: "version" })),
     { name: "other versions", kind: "older" },
     { name: "not recorded", kind: "unrecorded" },
   ];
-  const at = new Map(apart.map((name, i) => [name, i]));
-  const layerOf = (version: string | null) => (version === null ? all.length - 1 : (at.get(version) ?? all.length - 2));
+  const at = new Map(own.map((name, i) => [name, i]));
+  // -1: left out, as a version of people that is not a layer of its own is.
+  const layerOf = (version: string | null) =>
+    version === null ? all.length - 1 : (at.get(version) ?? (measure === "people" ? -1 : all.length - 2));
+  const left = new Set<string>();
   const filled = new Map<number, number[]>();
   for (const bucket of timeline.buckets) {
     const at = Date.parse(`${bucket.start}T00:00:00Z`);
     const mine = bucket.versions.filter((v) => v.agent === agent);
     if (Number.isNaN(at) || mine.length === 0) continue;
     const values = filled.get(at) ?? all.map(() => 0);
-    for (const v of mine) values[layerOf(v.version)]! += v[measure];
+    for (const v of mine) {
+      const layer = layerOf(v.version);
+      if (layer >= 0) values[layer]! += v[measure];
+      else if (v[measure] > 0) left.add(v.version!);
+    }
     filled.set(at, values);
   }
-  if (filled.size === 0) return { layers: [], columns: [] };
+  if (filled.size === 0) return { layers: [], columns: [], left: 0 };
   const times = [...filled.keys()].sort((a, b) => a - b);
   const used = all.map((_, i) => [...filled.values()].some((values) => values[i]! > 0));
   const columns: Column[] = [];
@@ -182,5 +191,5 @@ export function timelineColumns(
     const values = (filled.get(t) ?? all.map(() => 0)).filter((_, i) => used[i]);
     columns.push({ start: new Date(t).toISOString().slice(0, 10), values, total: values.reduce((n, v) => n + v, 0) });
   }
-  return { layers: all.filter((_, i) => used[i]), columns };
+  return { layers: all.filter((_, i) => used[i]), columns, left: left.size };
 }
