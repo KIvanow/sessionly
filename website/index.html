@@ -418,8 +418,16 @@
               <h3>Team dashboard</h3>
               <p>
                 Cost per day; totals by agent, person, repository and model; the files agents
-                changed in each repository; and every session down to its prompts, tools and
-                subagents.
+                changed in each repository; which versions of each agent are in use; and every
+                session down to its prompts, tools and subagents.
+              </p>
+            </div>
+            <div class="cell">
+              <h3>Agent versions</h3>
+              <p>
+                Which agent and which version each person and machine runs, and who is behind
+                what the rest of the team has run for a week. Cloud sessions are shown and never
+                flagged. From what every upload already has: nothing new is collected for it.
               </p>
             </div>
             <div class="cell">
@@ -564,6 +572,14 @@
                     Its <code>/review</code>, kept as the command name. Arguments typed after it
                     are not kept
                   </td>
+                </tr>
+                <tr>
+                  <th scope="row">Agent version</th>
+                  <td>Yes</td>
+                  <td>Yes</td>
+                  <td>With the hooks</td>
+                  <td>With the hooks, as a session starts</td>
+                  <td>Yes</td>
                 </tr>
                 <tr>
                   <th scope="row">Model and tokens</th>
