@@ -13,12 +13,15 @@ import {
   type Role,
 } from "./auth.ts";
 import type { Db, OrgDb } from "./db.ts";
+import { compare, COMPARE_BY, type Age } from "./compare/index.ts";
 import { exportLines } from "./export.ts";
 import { EVENTS, GRACE_DAYS, INACTIVE_DAYS, inventory, versionTimeline } from "./inventory.ts";
 import { allowed, exportKey, onceEvery } from "./limits.ts";
 import { openRoutes } from "./open.ts";
 import { emailFrom, forgetAccount, listUsers, orgName, removeUser, UserProblem } from "./users.ts";
 import {
+  AGENT_NAME,
+  CHECKPOINTS,
   Conflict,
   excludeRepo,
   filterOptions,
@@ -38,7 +41,7 @@ import {
   type Filters,
   type GroupBy,
 } from "./sessions.ts";
-import type { AuthOptions, PullAfterMergeReport, PullCiReport, PullDetail, PullOutcomesBy, PullOutcomesReport, PullReport, ReportingPolicy, Telemetry } from "@sessionly/schema";
+import type { AuthOptions, CompareBy, PullAfterMergeReport, PullCiReport, PullDetail, PullOutcomesBy, PullOutcomesReport, PullReport, ReportingPolicy, Telemetry } from "@sessionly/schema";
 import {
   BadReport,
   checkReport,
@@ -195,7 +198,20 @@ function filtersFrom(query: Record<string, string>): Filters {
     q: query.q || undefined,
     since: time(query.since, "since"),
     until: time(query.until, "until"),
+    lines_min: lines(query.lines_min, "lines_min"),
+    lines_max: lines(query.lines_max, "lines_max"),
   };
+}
+
+/** A number of lines asked for, or none. */
+function lines(value: string | undefined, name: string): number | undefined {
+  return value === undefined || value === "" ? undefined : wholeNumber(value, 0, Number.MAX_SAFE_INTEGER, name);
+}
+
+/** `true` or `false`, and false when left out. */
+function flag(value: string | undefined, name: string): boolean {
+  if (value && value !== "true" && value !== "false") throw new BadRequest(`${name} must be true or false`);
+  return value === "true";
 }
 
 function whereItRan(value: string | undefined): string | undefined {
@@ -743,6 +759,26 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
       throw new BadRequest(`by must be ${GROUPINGS.slice(0, -1).join(", ")} or ${GROUPINGS.at(-1)}`);
     }
     return c.json(await summarize(c.get("db"), c.get("principal"), by, filtersFrom(query)));
+  });
+
+  // For anyone who may read sessions: a member's are their own.
+  api.get("/compare", async (c) => {
+    const query = c.req.query();
+    const by = (query.by || "tool") as CompareBy;
+    if (!COMPARE_BY.includes(by)) throw new BadRequest(`by must be ${COMPARE_BY.slice(0, -1).join(", ")} or ${COMPARE_BY.at(-1)}`);
+    const age = (query.age || "7d") as Age;
+    if (!CHECKPOINTS.includes(age)) throw new BadRequest(`age must be ${CHECKPOINTS.slice(0, -1).join(", ")} or ${CHECKPOINTS.at(-1)}`);
+    const tools = [...new Set((query.tools ?? "").split(",").map((t) => t.trim()).filter(Boolean))];
+    if (!tools.every((t) => AGENT_NAME.test(t))) throw new BadRequest("tools must be agents, between commas");
+    const asked = {
+      by,
+      age,
+      tools,
+      common_users: flag(query.common_users, "common_users"),
+      common_repos: flag(query.common_repos, "common_repos"),
+      filters: filtersFrom(query),
+    };
+    return c.json(await compare(c.get("db"), c.get("principal"), asked));
   });
 
   api.get("/inventory", async (c) => {
