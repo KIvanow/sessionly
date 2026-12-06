@@ -6,6 +6,8 @@ import {
   groupName,
   requestOf,
   chosenOf,
+  cuts,
+  fitted,
   settingsFrom,
   settingsQuery,
   sizeBounds,
@@ -41,9 +43,9 @@ const fromAddress = () => settingsFrom(window.location.hash.split("?")[1] ?? "")
 
 const SIZE_NAMES: Record<Size, (t: [number, number]) => string> = {
   any: () => "Any size",
-  small: ([low]) => `Small: under ${count(Math.ceil(low))} lines`,
-  medium: ([low, high]) => `Medium: ${count(Math.ceil(low))} to ${count(Math.ceil(high))}`,
-  large: ([, high]) => `Large: ${count(Math.ceil(high))} lines or more`,
+  small: (t) => `Small: under ${count(cuts(t)[0])} lines`,
+  medium: (t) => `Medium: ${count(cuts(t)[0])} to ${count(cuts(t)[1])}`,
+  large: (t) => `Large: ${count(cuts(t)[1])} lines or more`,
 };
 
 const BY_NAMES: Record<Settings["by"], string> = { tool: "Agent", tool_model: "Agent and model", tool_version: "Agent and version" };
@@ -68,6 +70,12 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
   const updating = answer.dataPath !== path;
   const tertiles = data?.cohort.lines_added_tertiles ?? null;
   const size = sizeOf(settings, tertiles);
+  // Agents chosen that are not here, and controls with one agent, are put right once the answer says which there are.
+  useEffect(() => {
+    if (!data || updating) return;
+    const change = fitted(settings, data.cohort.tools_present);
+    if (change) set(change);
+  }, [data, updating, settings]);
   // A repository chosen elsewhere may have no sessions now: it stays a choice while it is chosen.
   const repoChoices = settings.repo && !repos.includes(settings.repo) ? [settings.repo, ...repos] : repos;
   // So may a person, from a link: shown as chosen, and to a member too, who could not else clear it.
@@ -269,7 +277,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
             <h2 id="compare-too-few">Not enough data to compare yet</h2>
             <p className="muted">
               A figure is shown once {MIN_N} sessions or more are behind it, and marked as a low sample under {LOW_N}. Fewer than two rows here have{" "}
-              {MIN_N} sessions, so their cells say <em>too few</em> rather than guess. A longer period, or fewer filters and controls, leaves more.
+              {MIN_N} sessions or more, so there is nothing yet to set side by side; a row with fewer says <em>too few</em> rather than guess. A longer period, or fewer filters and controls, leaves more.
             </p>
           </section>
         )}

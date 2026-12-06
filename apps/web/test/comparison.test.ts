@@ -95,6 +95,8 @@ test("task sizes are the sessions' own thirds, as whole lines", () => {
   assert.deepEqual(c.sizeBounds("large", thirds), { lines_min: 40, lines_max: null });
   // with no sessions to have thirds, any size
   assert.deepEqual(c.sizeBounds("large", null), { lines_min: null, lines_max: null });
+  // a third of them added one line: small is still of some, from one to below two
+  assert.deepEqual(c.sizeBounds("small", [1, 4]), { lines_min: 1, lines_max: 2 });
   assert.equal(c.sizeOf({ lines_min: 17, lines_max: 40 }, thirds), "medium");
   assert.equal(c.sizeOf({ lines_min: null, lines_max: null }, thirds), "any");
   // set by hand, or of other thirds: none of them
@@ -115,6 +117,22 @@ test("the agents chosen are two at least, and all of them is none chosen", () =>
   assert.deepEqual(c.chosenOf(["claude-code", "codex", "cursor"], now), ["claude-code", "codex"]);
   assert.deepEqual(c.chosenOf(["cursor"], now), now);
   assert.deepEqual(c.chosenOf([], now), now);
+  // one left of those chosen is every one: one alone is compared with nothing
+  assert.deepEqual(c.chosenOf(["codex", "cursor"], now), now);
+});
+
+test("settings are put right for the agents there are: what is asked is what the chips show", () => {
+  const now = ["claude-code", "codex", "grok"];
+  const off = { common_users: false, common_repos: false };
+  // codex and cursor were chosen, and cursor has no session now: every agent, as the chips show
+  assert.deepEqual(c.fitted({ tools: ["codex", "cursor"], ...off }, now), { tools: [] });
+  assert.deepEqual(c.fitted({ tools: ["claude-code", "codex", "cursor"], ...off }, now), { tools: ["claude-code", "codex"] });
+  assert.equal(c.fitted({ tools: ["claude-code", "codex"], ...off }, now), null);
+  assert.equal(c.fitted({ tools: [], common_users: true, common_repos: false }, now), null);
+  // one agent: no control that needs two, which is then not on the page
+  assert.deepEqual(c.fitted({ tools: [], common_users: true, common_repos: false }, ["codex"]), { common_users: false, common_repos: false });
+  // no agent at all: nothing to tell them by, and nothing is changed
+  assert.equal(c.fitted({ tools: ["codex", "cursor"], common_users: true, common_repos: false }, []), null);
 });
 
 test("a row is named by its agent, and a model or version not recorded says so", () => {

@@ -290,6 +290,11 @@ test("a session is settled by when it was last going, not by a clock that cannot
   await put(t.ann, { id: "open", ended: 40, open: true, rw: [2, 1, 10, 6] });
   const rate = group(await compared(t.admin), "claude-code").sessions.rewrite_rate;
   assert.deepEqual([rate.n, rate.value], [11, 0.5]);
+  // the clock ahead, of a session that came a month ago and was not heard of since: no later than then
+  await db.query(
+    `UPDATE sessions SET first_received_at = now() - interval '30 days', updated_at = now() - interval '30 days' WHERE session_id = 'ahead'`,
+  );
+  assert.equal(group(await compared(t.admin), "claude-code").sessions.rewrite_rate.n, 12);
 });
 
 test("the filters narrow the sessions compared, task size from its least to below its most", async () => {

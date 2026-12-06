@@ -111,12 +111,20 @@ export type Size = "any" | "small" | "medium" | "large";
 export const SIZES: Size[] = ["any", "small", "medium", "large"];
 
 /**
+ * Where the sizes part, in whole lines from the tertiles: fewer than 16.7 is
+ * below 17. Never below 2, so that small, from one line, is never none.
+ */
+export function cuts(tertiles: [number, number]): [number, number] {
+  return [Math.max(2, Math.ceil(tertiles[0])), Math.max(2, Math.ceil(tertiles[1]))];
+}
+
+/**
  * The lines a size is, from the tertiles: from (`lines_min`) and to below
  * (`lines_max`). Lines are whole, so fewer than 16.7 is below 17.
  */
 export function sizeBounds(size: Size, tertiles: [number, number] | null): { lines_min: number | null; lines_max: number | null } {
   if (size === "any" || !tertiles) return { lines_min: null, lines_max: null };
-  const [low, high] = tertiles.map(Math.ceil) as [number, number];
+  const [low, high] = cuts(tertiles);
   // From one line: a session that added none is no task of a size, and the thirds are of those that added some.
   if (size === "small") return { lines_min: 1, lines_max: low };
   if (size === "medium") return { lines_min: low, lines_max: high };
@@ -133,11 +141,29 @@ export function sizeOf(s: Pick<Settings, "lines_min" | "lines_max">, tertiles: [
 
 /**
  * The agents chosen, of those there are: none chosen is every one. One chosen
- * in another period, or in an address, that has no session here is none.
+ * in another period, or in an address, that has no session here is none, and
+ * fewer than two left are every one: one alone is compared with nothing.
  */
 export function chosenOf(chosen: string[], present: string[]): string[] {
   const here = present.filter((t) => chosen.includes(t));
-  return here.length ? here : present;
+  return here.length >= 2 ? here : present;
+}
+
+/**
+ * The settings put right for the agents an answer has, or null where they
+ * hold: the agents chosen as `chosenOf` has them, so that what is asked is
+ * what the chips show; and with one agent, no control that needs two, which
+ * is then not on the page to be turned off. With no agent, nothing: there is
+ * nothing to tell them by.
+ */
+export function fitted(s: Pick<Settings, "tools" | "common_users" | "common_repos">, present: string[]): Partial<Settings> | null {
+  if (present.length === 0) return null;
+  const change: Partial<Settings> = {};
+  const chosen = chosenOf(s.tools, present);
+  const tools = chosen.length === present.length ? [] : chosen;
+  if (tools.join(",") !== s.tools.join(",")) change.tools = tools;
+  if (present.length < 2 && (s.common_users || s.common_repos)) Object.assign(change, { common_users: false, common_repos: false });
+  return Object.keys(change).length ? change : null;
 }
 
 /** The agents chosen with one more or one fewer: none chosen is every one there is. Never fewer than two. */
