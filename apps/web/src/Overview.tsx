@@ -2,6 +2,7 @@ import type { FileList, GroupBy, Summary, Totals } from "@sessionly/schema";
 import { Fragment, useId, useState, type ReactNode } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
+import { DEFAULTS, settingsQuery } from "./comparison.ts";
 import { CostChart } from "./CostChart.tsx";
 import { activeTime, compact, count, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
 import { Loader } from "./Loader.tsx";
@@ -71,7 +72,20 @@ export function Overview({ token, scope, showUsers, onPick, onSignOut }: Props) 
       <CostChart days={byDay.data.groups} picked={scope.pick} onPick={onPick} />
       {/* Worth a table only once there is more than one agent to compare. */}
       {(byTool.data?.groups.length ?? 0) > 1 && (
-        <Breakdown title="By tool" heading="Tool" summary={byTool.data} name={toolName} models kept />
+        <Breakdown
+          title="By tool"
+          heading="Tool"
+          summary={byTool.data}
+          name={toolName}
+          models
+          kept
+          action={
+            // With the period, person, repository and where they ran as they are here.
+            <a href={`#/compare${settingsQuery({ ...DEFAULTS, period: scope.period as typeof DEFAULTS.period, user: scope.user, repo: scope.repo, where: scope.where as typeof DEFAULTS.where })}`}>
+              Compare agents →
+            </a>
+          }
+        />
       )}
       {showUsers && <Breakdown title="By person" heading="Person" summary={byUser.data} tools />}
       <Breakdown
@@ -457,6 +471,8 @@ function Breakdown(props: {
   /** If given, each row can be opened to show this below it. */
   detail?: (group: Totals) => ReactNode;
   hint?: string;
+  /** Something to go to from the table, in its head. */
+  action?: ReactNode;
 }) {
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -522,10 +538,15 @@ function Breakdown(props: {
     <section className="card" aria-label={props.title}>
       <div className="card-head">
         <h2>{props.title}</h2>
-        {summary.groups.length > INITIAL_ROWS && (
-          <button className="quiet" onClick={() => setAll(!all)}>
-            {all ? "Show fewer" : `Show all ${summary.groups.length}`}
-          </button>
+        {(props.action || summary.groups.length > INITIAL_ROWS) && (
+          <span className="card-actions">
+            {props.action}
+            {summary.groups.length > INITIAL_ROWS && (
+              <button className="quiet" onClick={() => setAll(!all)}>
+                {all ? "Show fewer" : `Show all ${summary.groups.length}`}
+              </button>
+            )}
+          </span>
         )}
       </div>
       {props.hint && <p className="muted hint">{props.hint}</p>}

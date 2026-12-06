@@ -15,6 +15,7 @@ import {
 import { arrive, doors, landingOf } from "./arrival.ts";
 import { Arrived } from "./Arrived.tsx";
 import { Brand } from "./Brand.tsx";
+import { Comparison } from "./Comparison.tsx";
 import { Connect } from "./Connect.tsx";
 import { Excluded } from "./Excluded.tsx";
 import { Login } from "./Login.tsx";
@@ -372,6 +373,7 @@ const HEADINGS: Record<string, { title: string; about: string }> = {
   "": { title: "Overview", about: "What the agents did, what it cost, and how much of what they wrote is still there." },
   sessions: { title: "Sessions", about: "Every session that was uploaded, newest first." },
   versions: { title: "Agent versions", about: "Which agent and which version each person and machine runs, and who is behind." },
+  compare: { title: "Compare", about: "Agents side by side, with the sample size next to every number." },
   pulls: { title: "Pull requests", about: "How much of each pull request agents wrote, and how those lines fared in review." },
   team: { title: "Team", about: "Who can get in, and the tokens machines and services connect with." },
   connect: { title: "Connect", about: "A token for each of your machines, and how to capture sessions elsewhere." },
@@ -419,7 +421,8 @@ function Shell({
   });
   const options = useApi<FilterOptions>(token, "/filters", onSignOut);
   const [revision, setRevision] = useState(0);
-  const [page, ...rest] = route.split("/");
+  // A page's own settings may follow its address, after a `?` (the Compare page's): they are the page's to read.
+  const [page, ...rest] = route.split("?")[0]!.split("/");
   const isAdmin = me.role === "admin";
   // A viewer, of the organisation a repository is shown in, sees what an admin sees and changes nothing.
   const viewer = me.role === "viewer";
@@ -438,6 +441,19 @@ function Shell({
     }
     if (page === "versions") {
       return <Versions key={revision} token={token} showUsers={seesAll} users={options.data?.users ?? []} tools={options.data?.tools ?? []} onSignOut={onSignOut} />;
+    }
+    if (page === "compare") {
+      return (
+        <Comparison
+          key={revision}
+          token={token}
+          showUsers={seesAll}
+          users={options.data?.users ?? []}
+          repos={options.data?.repos ?? []}
+          runtimes={options.data?.runtimes ?? []}
+          onSignOut={onSignOut}
+        />
+      );
     }
     if (page === "team" && isAdmin) {
       return (
@@ -512,6 +528,8 @@ function Shell({
             {link("", "Overview")}
             {link("sessions", "Sessions")}
             {link("versions", "Versions")}
+            {/* Once there are two agents to set side by side. The page itself is always there, and says why when there are not. */}
+            {((options.data?.tools.length ?? 0) > 1 || page === "compare") && link("compare", "Compare")}
             {seesAll && link("pulls", "Pull requests")}
             {isAdmin && link("team", "Team")}
             {!viewer && link("connect", "Connect")}
