@@ -23,10 +23,10 @@ import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 import { SEEN_AT } from "./seen-at.ts";
 
-const UNKNOWN = "(unknown)";
+export const UNKNOWN = "(unknown)";
 
 /** The version a session's agent named, as SQL of a session: null where it named none, or is not read from its payload yet. */
-const NAMED_VERSION = `nullif(agent_version, '')`;
+export const NAMED_VERSION = `nullif(agent_version, '')`;
 
 export class Conflict extends Error {}
 
@@ -72,7 +72,7 @@ export function ownerOf(upload: Upload, uploader: Principal): string {
 }
 
 /** The ages a session's measurement is kept at, the earliest first, and each in seconds. */
-const CHECKPOINTS = ["1d", "7d", "30d"] as const;
+export const CHECKPOINTS = ["1d", "7d", "30d"] as const;
 const AGE_SECONDS: Record<string, number> = { "1d": 86_400, "7d": 7 * 86_400, "30d": 30 * 86_400 };
 
 /** A checkpoint as it is kept: counts and times, and nothing else an upload may carry with one. */
@@ -129,7 +129,7 @@ const BY_AGENT_FIELDS = [
 const timeOf = (value: unknown): number => (typeof value === "string" ? Date.parse(value) : NaN);
 
 /** An agent is named as an upload names one: a short word, no more. */
-const AGENT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const AGENT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /** No more agents than there are: the binary sends one entry for each agent. */
 const MOST_AGENTS = 16;
@@ -622,6 +622,9 @@ export interface Filters {
   q?: string;
   since?: string;
   until?: string;
+  /** Lines added, from `lines_min` and to below `lines_max`: how large the work was. */
+  lines_min?: number;
+  lines_max?: number;
 }
 
 /**
@@ -668,6 +671,8 @@ export function where(viewer: Principal, filters: Filters): { sql: string; param
   // By when a session is seen (`SEEN_AT`): one that says no start is of the time it came.
   if (filters.since) conditions.push(`${SEEN_AT} >= ${bind(filters.since)}::timestamptz`);
   if (filters.until) conditions.push(`${SEEN_AT} < ${bind(filters.until)}::timestamptz`);
+  if (filters.lines_min !== undefined) conditions.push(`lines_added >= ${bind(filters.lines_min)}`);
+  if (filters.lines_max !== undefined) conditions.push(`lines_added < ${bind(filters.lines_max)}`);
   return { sql: `WHERE ${conditions.join(" AND ")}`, params };
 }
 

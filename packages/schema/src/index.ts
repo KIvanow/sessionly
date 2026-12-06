@@ -3,6 +3,7 @@
 import uploadSchema from "../../../schema/upload.schema.json" with { type: "json" };
 
 export type * from "./api.ts";
+export { LOW_N, MIN_N, statusOf, type NStatus } from "./compare.ts";
 export type * from "./upload.ts";
 export { parseRepo, repoCovered, sessionCovered, type RepoName, type SessionPlace } from "./repo.ts";
 export { uploadSchema };

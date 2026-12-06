@@ -13,6 +13,8 @@ test("a page is counted by its name, never by what is in its address", () => {
   assert.equal(pageOf("#/team"), "team");
   assert.equal(pageOf("#/pull/github.com%2Facme%2Fweb/7"), "pull");
   assert.equal(pageOf("#/versions"), "versions");
+  assert.equal(pageOf("#/compare"), "compare");
+  assert.equal(pageOf("#/compare?age=30d&repo=github.com%2Facme%2Fweb"), "compare");
   assert.equal(pageOf("#signed-in"), "other");
   assert.equal(pageOf("#/ann@example.com"), "other");
 });

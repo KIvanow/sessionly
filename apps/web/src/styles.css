@@ -519,6 +519,20 @@ table.machines td { min-width: 150px; }
 .card-head select { min-height: 30px; }
 .card-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px; }
 .card-actions > .muted { font-size: 12.5px; }
+.card-actions > a { font-family: var(--mono); font-size: 12.5px; }
+/* Compare: what the figures cannot say, at the top, ruled off in ink and never put away. */
+.banner { padding: 14px 18px; background: var(--sheet); border: 1.5px solid var(--ink); border-left-width: 6px; font-size: 14px; line-height: 1.5; }
+.like { display: grid; gap: 10px; }
+.like .pick { margin: 0; }
+.like > p { margin: 0; font-size: 14px; }
+.like .check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.like .advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.like .advanced .inline { margin-top: 8px; }
+.like .advanced input { width: 9em; }
+/* A figure's cell: the value, then its median, its n and what that means, each on a line of its own. */
+.compare-table td .chip { margin-left: 0; }
+.compare-table th.name { white-space: nowrap; }
+.reading { display: grid; gap: 8px; margin: 0; padding-left: 18px; font-size: 14px; }
 .filters .picked { display: grid; gap: 5px; align-content: start; }
 .filters .picked > span:last-child { display: flex; align-items: center; gap: 8px; min-height: 34px; }
 .hit { fill: transparent; outline-offset: -2px; }

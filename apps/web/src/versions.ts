@@ -9,7 +9,7 @@ export const PERIODS = ["30", "90", "all"] as const;
 export type Period = (typeof PERIODS)[number];
 
 /** `since` for a period, rounded to the hour so that the same period gives the same request. */
-export function periodSince(period: Period, now = Date.now()): string | undefined {
+export function periodSince(period: string, now = Date.now()): string | undefined {
   const days = Number(period);
   if (!Number.isFinite(days)) return undefined;
   return new Date(Math.floor(now / 3_600_000) * 3_600_000 - days * DAY_MS).toISOString();

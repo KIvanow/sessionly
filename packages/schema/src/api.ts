@@ -1,5 +1,6 @@
 // Shapes of the server's answers to the dashboard. Shared by the server,
 // which produces them, and the web app, which reads them.
+import type { NStatus } from "./compare.ts";
 import type { ReviewRun, Upload } from "./upload.ts";
 
 /**
@@ -293,6 +294,104 @@ export interface Summary {
   groups: Totals[];
   total: Totals;
 }
+
+/**
+ * What `GET /compare` sets side by side: each agent, each agent and the
+ * session's main model, or each agent and the version of it a session ran on.
+ */
+export type CompareBy = "tool" | "tool_model" | "tool_version";
+
+/**
+ * One figure of a group, with how many observations it is over (`n`: of
+ * this figure, not the group's sessions). The value is the mean, or for a
+ * share the pooled share; the median and quartiles are of each session's
+ * own. All four are null below `MIN_N`, and any of them that has nothing to
+ * be worked out from (no kept lines to divide by).
+ */
+export interface CompareStat {
+  n: number;
+  value: number | null;
+  median: number | null;
+  p25: number | null;
+  p75: number | null;
+  status: NStatus;
+}
+
+/** A group's sessions, side by side with the other groups'. */
+export interface CompareSessions {
+  sessions: number;
+  /** People and repositories the sessions are of. */
+  people: number;
+  repos: number;
+  /** Of the sessions, those that ran in the cloud, and those of the group's most common repository: null with none. */
+  share_cloud: number | null;
+  top_repo_share: number | null;
+  /** What the sessions with a cost figure cost, in USD, and how many have none. */
+  spend_usd: number;
+  sessions_without_cost: number;
+  /** Sessions by where their cost is from: the agent's own figure, an estimate (or one in part), or none. */
+  cost_basis: { recorded: number; estimated: number; none: number };
+  /** USD, over the sessions with a cost figure. */
+  cost_per_session: CompareStat;
+  /** Lines added, over every session: how large the work was, not how good. */
+  task_size_lines: CompareStat;
+  /** Share of tracked lines still there at the age asked for, over the sessions measured then with lines. */
+  kept: CompareStat;
+  /** The same as last measured, whenever that was: ages differ. */
+  kept_now: CompareStat;
+  /**
+   * USD per tracked line kept at the age, over the sessions measured then
+   * with lines whose cost covers the whole session: the cost and the lines
+   * of the same sessions. `zero_kept` of them kept none, which the pooled
+   * figure has and the median leaves out; `excluded_floor` were left out
+   * for a cost that covers only part of the session.
+   */
+  cost_per_kept_line: CompareStat & { zero_kept: number; excluded_floor: number };
+  /** Share of measured files rewritten, over sessions that ended 7 days ago or more. */
+  rewrite_rate: CompareStat;
+}
+
+export interface CompareGroup {
+  /** Tells groups apart; read `tool`, `model` and `version` for what one is. */
+  key: string;
+  tool: string;
+  /** By `tool_model`, the sessions' main model; null there for sessions that name none, and by anything else. */
+  model: string | null;
+  /** By `tool_version`, the version the sessions ran on; null there for sessions that name none, and by anything else. */
+  version: string | null;
+  sessions: CompareSessions;
+  /** Reserved for the pull requests the group's lines are in. Always null so far. */
+  pulls: null;
+}
+
+export interface Compare {
+  generated_at: string;
+  by: CompareBy;
+  /** The age lines are counted as kept at. */
+  age: "1d" | "7d" | "30d";
+  /** Below `min_n` a figure is null; below `low_n` it is a low sample. */
+  thresholds: { min_n: number; low_n: number };
+  cohort: {
+    /** Sessions in the groups: after every filter and control. */
+    sessions: number;
+    /** The same before `common_users` and `common_repos`. */
+    sessions_before_controls: number;
+    /** Lines added a third and two thirds of the way up, before the size filter: null with no sessions. */
+    lines_added_tertiles: [number, number] | null;
+    /** The agents of the sessions before `tools` and the size filter, in name order. */
+    tools_present: string[];
+  };
+  /** The most sessions first, then by key. Never by a figure. */
+  groups: CompareGroup[];
+  notes: CompareNote[];
+}
+
+/**
+ * Something about the figures that is not a figure. `cost_floor`: an
+ * agent's sessions left out of cost per kept line for a partial cost.
+ * `single_agent`: the groups are of one agent, and nothing is beside it.
+ */
+export type CompareNote = { code: "cost_floor"; tool: string; sessions: number } | { code: "single_agent" };
 
 /**
  * Which agents, and which versions of them, people and machines run
