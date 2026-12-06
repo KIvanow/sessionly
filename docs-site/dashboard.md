@@ -38,7 +38,7 @@ light or dark as the system is, and serves the same two typefaces itself, from
   a member their own machines. It has filters of its own.
 - **Compare:** the agents side by side on their sessions: what they cost, how large the work
   was, and how much of what they wrote was kept, each figure with its sample size and none
-  below 10. See [Comparing agents](compare.md). An admin and a viewer compare the
+  below 10 (spend and the mix of sessions are shown at any size). See [Comparing agents](compare.md). An admin and a viewer compare the
   organisation's sessions, a member their own. Its link shows once there are sessions of two
   agents. It has filters of its own, kept in its address.
 - **One session:** cost and tokens per model, prompts with how long each took and how it ended,

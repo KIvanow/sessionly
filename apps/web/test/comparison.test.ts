@@ -90,7 +90,7 @@ test("what an address has that the page does not offer is the default", () => {
 test("task sizes are the sessions' own thirds, as whole lines", () => {
   const thirds: [number, number] = [16.7, 40];
   assert.deepEqual(c.sizeBounds("any", thirds), { lines_min: null, lines_max: null });
-  assert.deepEqual(c.sizeBounds("small", thirds), { lines_min: null, lines_max: 17 });
+  assert.deepEqual(c.sizeBounds("small", thirds), { lines_min: 1, lines_max: 17 });
   assert.deepEqual(c.sizeBounds("medium", thirds), { lines_min: 17, lines_max: 40 });
   assert.deepEqual(c.sizeBounds("large", thirds), { lines_min: 40, lines_max: null });
   // with no sessions to have thirds, any size
@@ -109,6 +109,12 @@ test("the agents chosen are two at least, and all of them is none chosen", () =>
   assert.deepEqual(c.toggleTool(["claude-code", "codex"], present, "codex"), ["claude-code", "codex"]);
   // in the order they are listed in
   assert.deepEqual(c.toggleTool(["codex", "cursor"], [...present, "grok"], "claude-code"), ["claude-code", "codex", "cursor"]);
+  // An agent chosen in another period, that has no session now, does not count towards the two.
+  const now = ["claude-code", "codex", "grok"];
+  assert.deepEqual(c.toggleTool(["claude-code", "codex", "cursor"], now, "codex"), ["claude-code", "codex", "cursor"]);
+  assert.deepEqual(c.chosenOf(["claude-code", "codex", "cursor"], now), ["claude-code", "codex"]);
+  assert.deepEqual(c.chosenOf(["cursor"], now), now);
+  assert.deepEqual(c.chosenOf([], now), now);
 });
 
 test("a row is named by its agent, and a model or version not recorded says so", () => {

@@ -19,3 +19,13 @@
  * new rule is a new migration with an index of its own.
  */
 export const SEEN_AT = `least(coalesce(CASE WHEN started_at >= '2020-01-01T00:00:00Z' THEN started_at END, first_received_at), first_received_at)`;
+
+/**
+ * When a session was last going: as it ended, where that can be right (the
+ * rule `SEEN_AT` has for a start), and no later than the server last heard
+ * of it: a machine whose clock is ahead would else be in use whenever it is
+ * asked about. One that says no end was last going, for all that is known,
+ * as it started. When it was last heard of does not say: a session is sent
+ * again long after it ended, with what became of its lines.
+ */
+export const ENDED_AT = `greatest(${SEEN_AT}, least(coalesce(CASE WHEN ended_at >= '2020-01-01T00:00:00Z' THEN ended_at END, ${SEEN_AT}), updated_at))`;

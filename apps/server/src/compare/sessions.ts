@@ -3,6 +3,7 @@
 import type { Compare, CompareBy, CompareGroup, CompareNote, CompareSessions } from "@sessionly/schema";
 import type { Principal } from "../auth.ts";
 import type { OrgDb } from "../db.ts";
+import { ENDED_AT } from "../seen-at.ts";
 import { CHECKPOINTS, NAMED_VERSION, UNKNOWN, where, type Filters } from "../sessions.ts";
 import { stat } from "./stats.ts";
 
@@ -37,8 +38,12 @@ function keyOf(by: CompareBy, tool: string, model: string | null, version: strin
   return tool;
 }
 
-/** Ended a week ago or more: a rewrite rate of this morning's session is not set beside last month's. */
-const SETTLED = `ended_at <= now() - interval '7 days'`;
+/**
+ * Ended a week ago or more: a rewrite rate of this morning's session is not
+ * set beside last month's. By when it was last going, as the inventory has
+ * it, so that a clock that lost its time, or one ahead, does not decide it.
+ */
+const SETTLED = `ended <= now() - interval '7 days'`;
 
 /** Whose cost per kept line can be told: measured at the age with lines, and a cost of the whole session. */
 const ELIGIBLE = `k_added > 0 AND cost IS NOT NULL AND unpriced_requests = 0 AND NOT cost_partial`;
@@ -104,7 +109,7 @@ export async function compareSessions(
   const { model, version } = GROUPED[by];
   // A cost below nothing counts as none of it, and no cost stays none.
   const base = `base AS (
-    SELECT source, ${model} AS model, ${version} AS version, owner_email, repo, runtime, ended_at,
+    SELECT source, ${model} AS model, ${version} AS version, owner_email, repo, runtime, ${ENDED_AT} AS ended,
            CASE WHEN cost_usd < 0 THEN 0 ELSE cost_usd END AS cost, cost_source, unpriced_requests,
            (payload->'session'->'cost'->>'prompts_covered') IS NOT NULL AS cost_partial,
            lines_added AS lines,
@@ -136,9 +141,10 @@ export async function compareSessions(
   );
   const [before] = await db.query<{ n: unknown }>(`WITH ${base} SELECT count(*) AS n FROM base`, params);
   // Before the size filter, so that small, medium and large stay what they are as one is chosen; and before the
-  // agents are, so that every agent there is can be chosen.
+  // agents are, so that every agent there is can be chosen. Of sessions that added lines: one that added none
+  // (a question, a look around) is no task of a size, and a third of them would make "small" none at all.
   const unsized = where(viewer, { ...asked.filters, lines_min: undefined, lines_max: undefined });
-  const ofToolsUnsized = asked.tools.length ? `source = ANY($${unsized.params.push(asked.tools)}::text[])` : `true`;
+  const ofToolsUnsized = `lines_added > 0 AND ${asked.tools.length ? `source = ANY($${unsized.params.push(asked.tools)}::text[])` : `true`}`;
   const [present] = await db.query<{ tools: unknown; n: unknown; t1: unknown; t2: unknown }>(
     `SELECT jsonb_agg(DISTINCT source) AS tools,
             count(*) FILTER (WHERE ${ofToolsUnsized}) AS n,
@@ -173,7 +179,8 @@ export async function compareSessions(
       kept: stat(num(row.kept_n), ratio(row.kept_surviving, row.kept_added), quartiles(row, "kept")),
       kept_now: stat(num(row.now_n), ratio(row.now_surviving, row.now_added), quartiles(row, "now")),
       cost_per_kept_line: {
-        ...stat(ckl, ratio(row.ckl_cost, row.ckl_kept), quartiles(row, "ckl")),
+        // The median is of those that kept a line, so it is shown only if they are enough.
+        ...stat(ckl, ratio(row.ckl_cost, row.ckl_kept), quartiles(row, "ckl"), num(row.ckl_n)),
         zero_kept: num(row.ckl_zero),
         excluded_floor: num(row.ckl_floor),
       },

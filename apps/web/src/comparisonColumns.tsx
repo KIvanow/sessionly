@@ -26,7 +26,22 @@ const always = () => true;
 const estimated = (g: CompareGroup) => g.sessions.cost_basis.estimated > 0;
 
 /** A figure with its median, its sample size and what that means: never a number below the least. */
-function Figure({ stat, show, estimate = false, median = true, more }: { stat: CompareStat; show: (n: number) => string; estimate?: boolean; median?: boolean; more?: ReactNode }) {
+function Figure({
+  stat,
+  show,
+  estimate = false,
+  median = true,
+  skew = true,
+  more,
+}: {
+  stat: CompareStat;
+  show: (n: number) => string;
+  estimate?: boolean;
+  median?: boolean;
+  /** False where the first figure and the quartiles are of different sessions, so that one outside the other says nothing. */
+  skew?: boolean;
+  more?: ReactNode;
+}) {
   const cell = statCell(stat, show, median);
   const mark = estimate && cell.text !== "–" ? "~" : "";
   return (
@@ -37,7 +52,7 @@ function Figure({ stat, show, estimate = false, median = true, more }: { stat: C
       <span className="under">
         {cell.under}
         {cell.marker && <> · <span className="chip">{cell.marker}</span></>}
-        {skewed(stat) && (
+        {skew && skewed(stat) && (
           <>
             {" "}·{" "}
             <span className="chip" title="The mean is outside the middle half of sessions: a few large ones drive it, and the median says more.">
@@ -178,6 +193,8 @@ export const COLUMNS: ColumnDef[] = [
           stat={ckl}
           show={usdEach}
           estimate={estimated(g)}
+          // The first figure has the sessions that kept none, the quartiles do not.
+          skew={ckl.zero_kept === 0}
           more={
             <>
               {ckl.zero_kept > 0 && <span className="under">{count(ckl.zero_kept)} kept none</span>}

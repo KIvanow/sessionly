@@ -30,6 +30,8 @@ interface Made {
   version?: string;
   repo?: string;
   cloud?: boolean;
+  /** Says no end. */
+  open?: boolean;
 }
 
 function upload(m: Made): Upload {
@@ -46,7 +48,7 @@ function upload(m: Made): Upload {
       content: "metadata",
       session_id: m.id,
       started_at: new Date(ended - 30 * 60_000).toISOString(),
-      ended_at: endedAt,
+      ...(m.open ? {} : { ended_at: endedAt }),
       ...(m.cost === null
         ? {}
         : {
@@ -217,8 +219,8 @@ test("cost per kept line is of the same sessions' cost and kept lines, and leave
   const ckl = group(c, "claude-code").sessions.cost_per_kept_line;
   assert.equal(ckl.n, 10);
   assert.equal(ckl.value, 10 / 80);
-  // each one of those that kept any: $1 over 10 lines
-  assert.equal(ckl.median, 0.1);
+  // the median is of those that kept any, and only 8 did: too few for one
+  assert.deepEqual([ckl.median, ckl.p25, ckl.p75, ckl.status], [null, null, null, "low"]);
   assert.equal(ckl.zero_kept, 2);
   assert.equal(ckl.excluded_floor, 2);
   const none = group(c, "codex").sessions.cost_per_kept_line;
@@ -234,6 +236,22 @@ test("cost per kept line is of the same sessions' cost and kept lines, and leave
   assert.equal(side.cost_per_session.n, 13);
   assert.ok(Math.abs(side.cost_per_session.value! - 60.02 / 13) < 1e-9);
   assert.equal(side.cost_per_session.median, 1);
+});
+
+test("the median of cost per kept line is of the sessions that kept a line, and only of enough of them", async () => {
+  const t = await org("ckl-median");
+  // $1 and 10 lines kept for ten, $3 and nothing kept for five
+  for (const m of many(10, (i) => ({ id: `k${i}`, cost: 1, kept: [10, 10] as [number, number] }))) await put(t.ann, m);
+  for (const m of many(5, (i) => ({ id: `z${i}`, cost: 3, kept: [10, 0] as [number, number] }))) await put(t.ann, m);
+  const ckl = group(await compared(t.admin), "claude-code").sessions.cost_per_kept_line;
+  assert.deepEqual([ckl.n, ckl.zero_kept, ckl.status], [15, 5, "low"]);
+  assert.equal(ckl.value, 25 / 100);
+  assert.deepEqual([ckl.median, ckl.p25, ckl.p75], [0.1, 0.1, 0.1]);
+  // one fewer that kept a line, and there is no median, while the figure stays
+  await put(t.ann, { id: "k9", cost: 1, kept: [10, 0] });
+  const fewer = group(await compared(t.admin), "claude-code").sessions.cost_per_kept_line;
+  assert.deepEqual([fewer.n, fewer.zero_kept, fewer.median, fewer.p25, fewer.p75], [15, 6, null, null, null]);
+  assert.equal(fewer.value, 25 / 90);
 });
 
 test("below the least a figure is given it is null, and above it marked low until it is enough", async () => {
@@ -259,6 +277,19 @@ test("the rewrite rate is of sessions that ended a week ago or more", async () =
   // as last measured, ages differ: every session with lines is in it
   assert.equal(side.kept_now.n, 15);
   assert.equal(side.kept_now.value, 60 / 150);
+});
+
+test("a session is settled by when it was last going, not by a clock that cannot be right", async () => {
+  const t = await org("settled-clock");
+  for (const m of many(10, (i) => ({ id: `old${i}`, ended: 10, rw: [2, 1, 10, 6] as [number, number, number, number] }))) await put(t.ann, m);
+  // a clock that lost its time: it says 1970, and came today
+  await put(t.ann, { id: "1970", ended: 20_000, rw: [2, 2, 10, 0] });
+  // a clock ahead: it says it ends next month, and came today
+  await put(t.ann, { id: "ahead", ended: -30, rw: [2, 2, 10, 0] });
+  // no end, and a start long ago: it was last going as it started
+  await put(t.ann, { id: "open", ended: 40, open: true, rw: [2, 1, 10, 6] });
+  const rate = group(await compared(t.admin), "claude-code").sessions.rewrite_rate;
+  assert.deepEqual([rate.n, rate.value], [11, 0.5]);
 });
 
 test("the filters narrow the sessions compared, task size from its least to below its most", async () => {
@@ -312,9 +343,11 @@ test("the controls keep the sessions of people and repositories with two or more
   assert.equal((await compared(t.admin, "?common_users=false")).cohort.sessions, 5);
 });
 
-test("the size tertiles are of the sessions before the size filter", async () => {
+test("the size tertiles are of the sessions that added lines, before the size filter", async () => {
   const t = await org("tertiles");
   for (const lines of [10, 20, 30]) await put(t.ann, { id: `l${lines}`, lines });
+  // a question, a look around: no task of a size, and no third of them
+  for (const m of many(6, (i) => ({ id: `none${i}`, lines: 0 }))) await put(t.ann, m);
   await put(t.ann, { id: "x", tool: "codex", lines: 1000 });
   const all = await compared(t.admin, "?tools=claude-code");
   const [t1, t2] = all.cohort.lines_added_tertiles!;
@@ -361,6 +394,7 @@ test("what cannot be compared is refused, and nothing asked for is put in the qu
     "lines_min=-1",
     "lines_min=1.5",
     "lines_max=1e3",
+    "lines_min=5&lines_max=4",
     "common_users=1",
     "common_repos=yes",
     "tools=Claude Code",
@@ -372,6 +406,9 @@ test("what cannot be compared is refused, and nothing asked for is put in the qu
   }
   assert.match((await get(t.admin, "/compare?by=user")).body.error, /by must be tool, tool_model or tool_version/);
   assert.match((await get(t.admin, "/compare?age=7d'}")).body.error, /age must be 1d, 7d or 30d/);
+  // a range that ends where it starts holds nothing, and is no mistake
+  assert.equal((await compared(t.admin, "?lines_min=5&lines_max=5")).cohort.sessions, 0);
+  assert.equal((await get(t.admin, "/summary?by=tool&lines_min=5&lines_max=4")).status, 400);
   // the data is as it was
   assert.equal(group(await compared(t.admin), "claude-code").sessions.sessions, 1);
 });

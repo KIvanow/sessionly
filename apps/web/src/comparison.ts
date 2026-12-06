@@ -117,7 +117,8 @@ export const SIZES: Size[] = ["any", "small", "medium", "large"];
 export function sizeBounds(size: Size, tertiles: [number, number] | null): { lines_min: number | null; lines_max: number | null } {
   if (size === "any" || !tertiles) return { lines_min: null, lines_max: null };
   const [low, high] = tertiles.map(Math.ceil) as [number, number];
-  if (size === "small") return { lines_min: null, lines_max: low };
+  // From one line: a session that added none is no task of a size, and the thirds are of those that added some.
+  if (size === "small") return { lines_min: 1, lines_max: low };
   if (size === "medium") return { lines_min: low, lines_max: high };
   return { lines_min: high, lines_max: null };
 }
@@ -130,9 +131,18 @@ export function sizeOf(s: Pick<Settings, "lines_min" | "lines_max">, tertiles: [
   }) ?? null;
 }
 
+/**
+ * The agents chosen, of those there are: none chosen is every one. One chosen
+ * in another period, or in an address, that has no session here is none.
+ */
+export function chosenOf(chosen: string[], present: string[]): string[] {
+  const here = present.filter((t) => chosen.includes(t));
+  return here.length ? here : present;
+}
+
 /** The agents chosen with one more or one fewer: none chosen is every one there is. Never fewer than two. */
 export function toggleTool(chosen: string[], present: string[], tool: string): string[] {
-  const now = chosen.length ? chosen : present;
+  const now = chosenOf(chosen, present);
   const next = now.includes(tool) ? now.filter((t) => t !== tool) : [...now, tool];
   if (next.length < 2) return chosen;
   // All of them again is none chosen: an agent that starts being used is then in it.

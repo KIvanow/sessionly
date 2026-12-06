@@ -5,6 +5,7 @@ import {
   enoughToCompare,
   groupName,
   requestOf,
+  chosenOf,
   settingsFrom,
   settingsQuery,
   sizeBounds,
@@ -69,6 +70,8 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
   const size = sizeOf(settings, tertiles);
   // A repository chosen elsewhere may have no sessions now: it stays a choice while it is chosen.
   const repoChoices = settings.repo && !repos.includes(settings.repo) ? [settings.repo, ...repos] : repos;
+  // So may a person, from a link: shown as chosen, and to a member too, who could not else clear it.
+  const userChoices = settings.user && !users.includes(settings.user) ? [settings.user, ...users] : users;
 
   const form = (
     <form className="filters" aria-label="Filters" onSubmit={(e) => e.preventDefault()}>
@@ -81,12 +84,12 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
           <option value="all">All time</option>
         </select>
       </label>
-      {showUsers && (
+      {(showUsers || settings.user) && (
         <label>
           Person
           <select value={settings.user} onChange={(e) => set({ user: e.target.value })}>
             <option value="">Everyone</option>
-            {users.map((u) => (
+            {userChoices.map((u) => (
               <option key={u}>{u}</option>
             ))}
           </select>
@@ -116,12 +119,13 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
         <select
           value={size ?? "custom"}
           disabled={!tertiles && size === "any"}
-          title="Lines added in a session, by the thirds of these sessions: not sizes anyone chose."
+          title="Lines added in a session, by the thirds of these sessions that added any: not sizes anyone chose. One that added none is in Any size only."
           onChange={(e) => set(sizeBounds(e.target.value as Size, tertiles))}
         >
           {tertiles
             ? SIZES.map((s) => (
-                <option key={s} value={s}>
+                // Not while the next answer comes: these thirds are of the sessions before.
+                <option key={s} value={s} disabled={updating && s !== "any"}>
                   {SIZE_NAMES[s](tertiles)}
                 </option>
               ))
@@ -157,7 +161,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
   );
 
   const present = data?.cohort.tools_present ?? [];
-  const chosen = settings.tools.length ? settings.tools : present;
+  const chosen = chosenOf(settings.tools, present);
   const controls = data && present.length > 1 && (
     <section className="like" aria-label="Like for like">
       <div className="pick" role="group" aria-label="Agents">
@@ -237,7 +241,8 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
         </p>
       </section>
     );
-  } else if (data.cohort.tools_present.length === 1) {
+  } else if (data.cohort.tools_present.length === 1 && settings.by === "tool") {
+    // By model or version, one agent's are compared with each other.
     body = (
       <section className="card">
         <h2>One agent so far</h2>
