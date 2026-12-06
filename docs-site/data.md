@@ -35,6 +35,9 @@ What a server does with it:
   agent each machine runs, and which are behind ([Agent versions](versions.md)): to an admin
   and a viewer for the team, to a member for their own machines. A machine is known by an id `sessionly`
   made up, not by a hostname.
+- From the same sessions it sets the agents side by side ([Comparing agents](compare.md)): to an
+  admin and a viewer for the team, to a member for their own sessions. Only sums, counts,
+  shares and medians of sessions, no session of its own and no person beside another.
 - You can stop a repository of yours and delete what you sent from it, from the command line
   or the dashboard (see [Uploading](uploading.md#stopping-a-repository)).
 - The [GitHub Action](pull-requests.md#what-is-sent) sends hashes of a pull request's added

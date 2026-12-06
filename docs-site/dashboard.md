@@ -24,8 +24,8 @@ light or dark as the system is, and serves the same two typefaces itself, from
   prompts, tokens, tool calls and failure rate, files changed, the share of files rewritten
   since and of agent lines kept at 7 days (see [Rewrite rate](rewrite-rate.md#at-1-7-and-30-days));
   cost per day (per week for long ranges, with a table
-  view; choosing a column narrows the page to that day or week); and the same totals by tool,
-  person, repository and model. A repository's row names the agents and models that worked in
+  view; choosing a column narrows the page to that day or week); and the same totals by tool (with
+  **Compare agents**, to the Compare page), person, repository and model. A repository's row names the agents and models that worked in
   it, and opens to compare those agents within it and to list the files they changed: which
   agents touched each file, sessions, lines added and removed, how many of the agents' lines
   are still there, and when it was last changed.
@@ -36,6 +36,11 @@ light or dark as the system is, and serves the same two typefaces itself, from
 - **Versions:** which agents and which versions of them people and machines run, and who is on
   an older one: see [Agent versions](versions.md). An admin and a viewer see the organisation's,
   a member their own machines. It has filters of its own.
+- **Compare:** the agents side by side on their sessions: what they cost, how large the work
+  was, and how much of what they wrote was kept, each figure with its sample size and none
+  below 10. See [Comparing agents](compare.md). An admin and a viewer compare the
+  organisation's sessions, a member their own. Its link shows once there are sessions of two
+  agents. It has filters of its own, kept in its address.
 - **One session:** cost and tokens per model, prompts with how long each took and how it ended,
   how much of what the agent wrote in the whole session was still there 1, 7 and 30 days after
   it ended and is there now, files changed with how much of each survives as last measured,
@@ -92,7 +97,7 @@ another). Signing out removes it. Nothing else is kept, and counting pages (belo
 
 The dashboard counts which of its pages are opened, with PostHog's EU cloud, so
 that I can see which parts are used. A count says three things: the page's name (`overview`,
-`sessions`, `session`, `versions`, `pulls`, `pull`, `team`, `connect`, or `other`), whether the server is
+`sessions`, `session`, `versions`, `compare`, `pulls`, `pull`, `team`, `connect`, or `other`), whether the server is
 hosted or self-hosted, and an id made up for that one load of the page. It is sent in the form
 PostHog takes a page view in, so it also carries the project's public key, a made-up address
 built from the page's name (`https://dashboard.sessionly.invalid/sessions`), and two
