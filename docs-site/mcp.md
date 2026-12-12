@@ -17,8 +17,9 @@ times and can include overlapping calls. Last used is the end of the latest sess
 a call.
 
 Admins and viewers see the organisation and a count of distinct people. Use Person to
-narrow the sessions. Members see their own calls without a people count. The demo uses
-stable pseudonyms for server and tool names.
+narrow the sessions. Members see their own calls without a people count. With a valid [hash key](server-configuration.md), the demo uses
+stable pseudonyms for server and tool names. Without one, the demo labels calls `mcp`
+and they do not appear on this page.
 
 The record stores `mcp__server__tool`. Built-in MCP servers count too. The first double
 underscore after the prefix ends the server name, so a server containing one can appear

@@ -269,7 +269,7 @@ function toolOf(tool: string | undefined, key?: string): string | undefined {
   if (!tool || !/^mcp(?:__|:)/i.test(tool)) return tool;
   const split = tool.indexOf("__", 5);
   if (!key || !tool.startsWith("mcp__") || split <= 5 || split + 2 === tool.length) return "mcp";
-  const tag = (...parts: string[]) => createHmac("sha256", key).update(JSON.stringify(["demo-mcp", ...parts])).digest("hex").slice(0, 4);
+  const tag = (...parts: string[]) => createHmac("sha256", key).update(JSON.stringify(["demo-mcp", ...parts])).digest("hex").slice(0, 8);
   const server = tool.slice(5, split);
   return `mcp__server-${tag(server)}__tool-${tag(server, tool.slice(split + 2))}`;
 }

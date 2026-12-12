@@ -769,7 +769,14 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   });
 
   // For anyone who may read sessions: a member's are their own.
-  api.get("/mcp", async (c) => c.json(await mcp.servers(c.get("db"), c.get("principal"), filtersFrom(c.req.query()))));
+  api.get("/mcp", async (c) => {
+    const { server, ...query } = c.req.query();
+    const filters = filtersFrom(query);
+    const db = c.get("db");
+    const viewer = c.get("principal");
+    // A name like ".." cannot travel in a URL path segment.
+    return c.json(server === undefined ? await mcp.servers(db, viewer, filters) : await mcp.tools(db, viewer, filters, server));
+  });
   api.get("/mcp/:server", async (c) =>
     c.json(await mcp.tools(c.get("db"), c.get("principal"), filtersFrom(c.req.query()), c.req.param("server"))),
   );

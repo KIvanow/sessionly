@@ -426,11 +426,12 @@ test("first request quartiles use known sessions only and have no pooled value",
   const t = await org("context");
   for (let i = 1; i <= 10; i++) await put(t.ann, { id: String(i), input: i * 100 });
   await put(t.ann, { id: "missing" });
-  await put(t.ann, { id: "cursor", tool: "cursor" });
+  for (let i = 1; i <= 10; i++) await put(t.ann, { id: `cursor-${i}`, tool: "cursor", input: 1234 });
   const result = await compared(t.admin);
   assert.deepEqual(group(result, "claude-code").sessions.starting_context,
     { n: 10, value: null, p25: 325, median: 550, p75: 775, status: "low" });
-  assert.equal(group(result, "cursor").sessions.starting_context.n, 0);
+  assert.deepEqual(group(result, "cursor").sessions.starting_context,
+    { n: 0, value: null, p25: null, median: null, p75: null, status: "insufficient" });
 });
 
 test("MCP counts calls once and limits sessions and people by role", async () => {
@@ -460,4 +461,18 @@ test("MCP counts calls once and limits sessions and people by role", async () =>
   assert.deepEqual(detail.body.map((r: any) => [r.tool, r.calls]), [["get__one", 3], ["move", 1]]);
   await put(t.ann, { id: "one" });
   assert.deepEqual((await get(t.ann, "/mcp")).body, []);
+});
+
+test("dot-only servers support tool details through a scoped query", async () => {
+  const t = await org("mcp-dots");
+  for (const server of [".", ".."]) {
+    await put(t.ann, { id: `s${server.length}`, calls: [{ tool: `mcp__${server}__move` }] });
+    const path = `/mcp?server=${server}`;
+    const detail = await get(t.ann, path);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body[0].tool, "move");
+    assert.equal(detail.body[0].calls, 1);
+    assert.deepEqual((await get(t.bob, path)).body, []);
+    assert.deepEqual((await get(t.ann, path + "&tool=codex")).body, []);
+  }
 });

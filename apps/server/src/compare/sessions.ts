@@ -65,7 +65,7 @@ const COLUMNS = `
   count(*) FILTER (WHERE cost IS NOT NULL AND cost_source = 'recorded') AS recorded,
   ${spread("cps", "cost", "cost IS NOT NULL")},
   avg(lines) AS task_mean,
-  ${spread("starting", "starting_context", "starting_context IS NOT NULL")},
+  ${spread("starting", "starting_context", "source <> 'cursor' AND starting_context IS NOT NULL")},
   ${spread("task", "lines", "true")},
   sum(k_surv) FILTER (WHERE k_added > 0) AS kept_surviving,
   sum(k_added) FILTER (WHERE k_added > 0) AS kept_added,

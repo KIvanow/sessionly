@@ -2,9 +2,9 @@ import type { McpServerRow, McpToolRow } from "@sessionly/schema";
 import { Fragment, useState, type ReactNode } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Scope } from "./App.tsx";
-import { count, dateTime, duration, toolName } from "./format.ts";
+import { count, dateTime, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
-import { failures } from "./mcp.ts";
+import { elapsed, failures, usagePath } from "./mcp.ts";
 import { useApi } from "./useApi.ts";
 
 interface Props {
@@ -29,7 +29,7 @@ const columns: Column[] = [
   { label: "Calls", value: (r) => r.calls },
   { label: "Failures", value: (r) => r.failed, render: failures },
   { label: "Not run", value: (r) => r.not_run },
-  { label: "Time", value: (r) => r.duration_ms, render: (r) => r.duration_ms === null ? "–" : duration(r.duration_ms) },
+  { label: "Time", value: (r) => r.duration_ms, render: (r) => elapsed(r.duration_ms) },
   { label: "Last used", value: (r) => r.last_used, render: (r) => dateTime(r.last_used), text: true },
   {
     label: "Agents", text: true,
@@ -57,8 +57,7 @@ export function Mcp(props: Props) {
 
 function Usage(props: Props & { search: string; server?: string }) {
   const { server, search, token, onSignOut, showUsers } = props;
-  const path = server ? `/mcp/${encodeURIComponent(server)}` : "/mcp";
-  const { data, error } = useApi<Row[]>(token, path + search, onSignOut);
+  const { data, error } = useApi<Row[]>(token, usagePath(search, server), onSignOut);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [sort, setSort] = useState({ index: 0, descending: false });
   if (error) return <p role="alert">{error}</p>;
