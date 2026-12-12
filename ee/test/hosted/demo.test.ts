@@ -213,6 +213,11 @@ test("a session as it is shown holds nothing that was typed or run, and nothing 
   more.session.tool_calls.push({ tool_use_id: "t3", tool: "mcp__SECRET-crm__find", status: "ok" }, { tool_use_id: "t4", tool: "MCP:SECRET-move", status: "ok" });
   more.rewrite = { ...more.rewrite, branch: "work", head: "abc123" };
   const madeMore = shown(more, KNOWN);
+  const names = (key: string) => shown(more, KNOWN, key).session!.tool_calls!.slice(-2).map((t) => t.tool);
+  assert.match(names("key")[0]!, /^mcp__server-[a-f0-9]{4}__tool-[a-f0-9]{4}$/);
+  assert.equal(names("key")[1], "mcp");
+  assert.deepEqual(names("key"), names("key"));
+  assert.notDeepEqual(names("key"), names("other"));
   assert.doesNotMatch(JSON.stringify(madeMore.session), /SECRET/);
   assert.deepEqual([madeMore.session!.runtime, madeMore.session!.tool_calls!.map((t) => t.tool)], [{ kind: "cloud", id: null }, ["Edit", "Bash", "Skill", "Skill", "mcp", "mcp"]]);
   // a cloud agent's branch is how its pull request is found, and the agent named it; a person's own is theirs

@@ -108,6 +108,20 @@ export const COLUMNS: ColumnDef[] = [
     cell: (g) => percent(g.sessions.top_repo_share),
   },
   {
+    id: "starting-context",
+    group: "sessions",
+    label: () => "Starting context (median tokens)",
+    help: "First request including the first prompt. The middle half covers sessions with a known size.",
+    available: always,
+    cell: (g) => {
+      const stat = g.sessions.starting_context;
+      const total = count(g.sessions.sessions);
+      if (g.tool === "cursor") return <>Not known for Cursor<span className="under">0 of {total}</span></>;
+      return <Figure stat={{ ...stat, value: stat.median }} show={count} median={false} skew={false}
+        more={<span className="under">{count(stat.n)} of {total} known</span>} />;
+    },
+  },
+  {
     id: "task-size",
     group: "mix",
     label: () => "Lines added a session",

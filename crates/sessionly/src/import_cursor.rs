@@ -1541,7 +1541,10 @@ mod tests {
                     // the hooks are not told about this one
                     ("GetDynamicTools", json!({ "toolName": "move" })),
                     ("Read", json!({ "path": "hello.py" })),
-                    ("CallDynamicTool", json!({ "toolName": "move" })),
+                    (
+                        "CallDynamicTool",
+                        json!({ "namespace":"user-x","toolName": "move" }),
+                    ),
                 ]),
             ],
         );
@@ -1586,7 +1589,7 @@ mod tests {
                 ("Glob", Some(100)),
                 ("GetDynamicTools", None),
                 ("Read", Some(100)),
-                ("CallDynamicTool", Some(100)),
+                ("mcp__x__move", Some(100)),
             ]
         );
     }

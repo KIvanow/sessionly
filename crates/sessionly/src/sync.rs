@@ -287,6 +287,34 @@ fn build(
         // Grok's files do not say its version: the hooks kept it as the
         // session started, where they saw that.
         if let (Some(built), true) = (&mut built, dirs.source == crate::paths::GROK) {
+            // The import wins, but only a hook can resolve a file-only MCP call.
+            if let (Some(path), Some(_)) = (raw, imported) {
+                let mut unresolved: BTreeMap<_, _> = built
+                    .session
+                    .tool_calls
+                    .iter_mut()
+                    .filter(|c| c.tool == "use_tool")
+                    .map(|c| (c.tool_use_id.clone(), c))
+                    .collect();
+                if !unresolved.is_empty() {
+                    crate::jsonl::for_each(path, |event| {
+                        let p = &event["payload"];
+                        if let Some(call) = p["tool_use_id"]
+                            .as_str()
+                            .and_then(|id| unresolved.get_mut(id))
+                        {
+                            if let Some(name) = crate::mcp::renamed(
+                                crate::paths::GROK,
+                                "use_tool",
+                                &p["tool_input"],
+                                &p["tool_response"],
+                            ) {
+                                call.tool = name;
+                            }
+                        }
+                    })?;
+                }
+            }
             if built.session.agent_version.is_none() {
                 let kept = crate::installed::file(&dirs.versions, stem);
                 built.session.agent_version = crate::installed::noted(&kept);

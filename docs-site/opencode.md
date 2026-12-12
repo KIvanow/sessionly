@@ -128,3 +128,14 @@ record; the plugin says the session happened. `sessionly import --tool opencode`
 backfill for sessions from before the plugin was installed.
 
 A child session's note is enough: the parent is imported with it.
+
+## First request and MCP
+
+The first root step with usage supplies input including your first prompt and cache reads
+and writes. A reply without steps counts as one request. A provider such as Ollama may
+truncate the input. Sessionly keeps the reported count.
+
+At import Sessionly matches the longest configured server prefix followed by an underscore
+using the MCP keys in global and session-directory opencode.json and opencode.jsonc, plus
+global config.json. Removed servers may go unrecognised. The imported copy keeps the
+[resolved name](mcp.md).

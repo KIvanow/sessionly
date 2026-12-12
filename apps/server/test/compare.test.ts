@@ -13,6 +13,8 @@ const DAY = 86_400_000;
 /** One session as a test needs it: what it is not given is of no account. */
 interface Made {
   id: string;
+  input?: number;
+  calls?: NonNullable<Upload["session"]>["tool_calls"];
   tool?: string;
   /** Days ago it ended: 40 unless said. */
   ended?: number;
@@ -43,6 +45,8 @@ function upload(m: Made): Upload {
       schema_version: 1,
       source: m.tool ?? "claude-code",
       collector_version: "0.11.0",
+      starting_context: m.input == null ? undefined : { input_tokens: m.input, cache_read_tokens: 0, basis: "first_request" },
+      tool_calls: m.calls,
       machine_id: "m1",
       captured_by: "hooks",
       content: "metadata",
@@ -416,4 +420,44 @@ test("what cannot be compared is refused, and nothing asked for is put in the qu
   assert.equal((await get(t.admin, "/summary?by=tool&lines_min=5&lines_max=4")).status, 400);
   // the data is as it was
   assert.equal(group(await compared(t.admin), "claude-code").sessions.sessions, 1);
+});
+
+test("first request quartiles use known sessions only and have no pooled value", async () => {
+  const t = await org("context");
+  for (let i = 1; i <= 10; i++) await put(t.ann, { id: String(i), input: i * 100 });
+  await put(t.ann, { id: "missing" });
+  await put(t.ann, { id: "cursor", tool: "cursor" });
+  const result = await compared(t.admin);
+  assert.deepEqual(group(result, "claude-code").sessions.starting_context,
+    { n: 10, value: null, p25: 325, median: 550, p75: 775, status: "low" });
+  assert.equal(group(result, "cursor").sessions.starting_context.n, 0);
+});
+
+test("MCP counts calls once and limits sessions and people by role", async () => {
+  const t = await org("mcp");
+  const tool = "mcp__my_server__get__one";
+  await put(t.ann, { id: "one", calls: [
+    { tool, status: "failed", duration_ms: 20, agent_id: "child" },
+    { tool, status: "denied" }, { tool, status: "interrupted" },
+    { tool: "mcp__my_server__move", status: "ok", duration_ms: 10 },
+    { tool: "MCP:move" }, { tool: "GetDynamicTools" },
+  ] });
+  await put(t.bob, { id: "two", tool: "codex", calls: [{ tool, status: "rejected" }] });
+  const list = await get(t.admin, "/mcp");
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.equal(list.body.length, 1);
+  const [s] = list.body;
+  assert.deepEqual(s, { server: "my_server", calls: 5, sessions: 2, people: 2, failed: 1, not_run: 3, tools: 2,
+    duration_ms: 30, last_used: s.last_used, by_agent: [
+      { source: "claude-code", calls: 4, sessions: 1 }, { source: "codex", calls: 1, sessions: 1 },
+    ] });
+  const [own] = (await get(t.ann, "/mcp")).body;
+  assert.equal(own.people, null);
+  assert.equal(own.calls, 4);
+  assert.equal((await get(t.admin, "/mcp?tool=codex")).body[0].duration_ms, null);
+  const detail = await get(t.ann, "/mcp/my_server");
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.deepEqual(detail.body.map((r: any) => [r.tool, r.calls]), [["get__one", 3], ["move", 1]]);
+  await put(t.ann, { id: "one" });
+  assert.deepEqual((await get(t.ann, "/mcp")).body, []);
 });

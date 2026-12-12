@@ -391,6 +391,11 @@ function HowToRead() {
       {open && (
         <ul className="reading">
           <li>
+            <strong>Starting context includes your first prompt.</strong> The median covers sessions with known first requests.
+            Forks include earlier history. Cursor reports no first request size. A local model may receive less if input
+            is truncated. Grok estimates can include the first output.
+          </li>
+          <li>
             <strong>People choose the agent for the task.</strong> Which agent got the hard work, and which the easy, is not in the record. Only people
             who used two or more of these agents, or one task size, holds more of that the same.
           </li>

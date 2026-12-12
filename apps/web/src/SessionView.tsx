@@ -162,6 +162,12 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                 .join("; ")}
             />
           )}
+          <Fact
+            label="First request"
+            value={s.starting_context
+              ? `${s.starting_context.basis === "after_first_request" ? "about " : ""}${compact(s.starting_context.input_tokens).toLowerCase()} tokens (the system prompt, tool definitions, instructions and your first prompt)`
+              : "Not known"}
+          />
           <Fact label="Captured" value={`from ${s.captured_by === "transcript" ? "the transcript" : "hooks"}, uploaded as ${s.content}`} />
         </dl>
         {s.cost && (s.cost.unpriced_requests ?? 0) > 0 && (

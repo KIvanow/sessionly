@@ -16,6 +16,7 @@ import type { Db, OrgDb } from "./db.ts";
 import { compare, COMPARE_BY, type Age } from "./compare/index.ts";
 import { exportLines } from "./export.ts";
 import { EVENTS, GRACE_DAYS, INACTIVE_DAYS, inventory, versionTimeline } from "./inventory.ts";
+import * as mcp from "./mcp.ts";
 import { allowed, exportKey, onceEvery } from "./limits.ts";
 import { openRoutes } from "./open.ts";
 import { emailFrom, forgetAccount, listUsers, orgName, removeUser, UserProblem } from "./users.ts";
@@ -768,6 +769,11 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   });
 
   // For anyone who may read sessions: a member's are their own.
+  api.get("/mcp", async (c) => c.json(await mcp.servers(c.get("db"), c.get("principal"), filtersFrom(c.req.query()))));
+  api.get("/mcp/:server", async (c) =>
+    c.json(await mcp.tools(c.get("db"), c.get("principal"), filtersFrom(c.req.query()), c.req.param("server"))),
+  );
+
   api.get("/compare", async (c) => {
     const query = c.req.query();
     const by = (query.by || "tool") as CompareBy;

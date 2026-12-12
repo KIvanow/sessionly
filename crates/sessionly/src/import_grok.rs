@@ -214,6 +214,8 @@ fn canonical(call: &Call) -> (String, Value) {
 /// What one thread's updates came to, besides the events they gave.
 #[derive(Default)]
 struct Thread {
+    initial: Option<u64>,
+    after_first: Option<u64>,
     first: Option<i64>,
     last: Option<i64>,
     model: Option<String>,
@@ -332,6 +334,15 @@ pub fn session(updates: &Path, subagents: &[PathBuf]) -> Result<(Vec<Value>, Opt
         created,
         updated,
     );
+    if facts.starting_context.is_none() {
+        facts.starting_context =
+            main.after_first
+                .map(|input_tokens| crate::session::StartingContext {
+                    input_tokens,
+                    cache_read_tokens: 0,
+                    basis: crate::session::StartingBasis::AfterFirstRequest,
+                });
+    }
     facts.review_replies = main.said;
     facts.subagents = subagent_facts;
     Ok((out.finish(), Some(facts)))
@@ -391,6 +402,11 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
         thread.first = Some(thread.first.map_or(at, |f| f.min(at)));
         thread.last = Some(thread.last.map_or(at, |l| l.max(at)));
         let update = &row["params"]["update"];
+        if let Some(n) = row["params"]["_meta"]["totalTokens"].as_u64() {
+            if *thread.initial.get_or_insert(n) != n {
+                thread.after_first.get_or_insert(n);
+            }
+        }
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         if kind != "user_message_chunk" {
             if let Some(now) = flush_prompt(out, &prompt_id, &mut prompt_text, prompt_started) {
@@ -448,6 +464,10 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
                 });
                 if let Some(name) = update["_meta"]["x.ai/tool"]["name"].as_str() {
                     call.name = name.to_string();
+                } else if call.name.is_empty()
+                    && matches!(update["title"].as_str(), Some("use_tool" | "search_tool"))
+                {
+                    call.name = update["title"].as_str().unwrap().to_string();
                 }
                 if update["rawInput"]
                     .as_object()
@@ -592,7 +612,22 @@ fn facts(
         .collect();
     models.sort_by(|a, b| b.requests.cmp(&a.requests).then(a.model.cmp(&b.model)));
     let total = dollars(&usage["session"]);
+    let turns = usage["turns"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let turn = turns
+        .iter()
+        .find(|t| t["turnNumber"] == 1)
+        .or_else(|| turns.first().filter(|t| t["turnNumber"].is_null()))
+        .unwrap_or(&Value::Null);
     Facts {
+        starting_context: turn["inputTokens"]
+            .as_u64()
+            .filter(|_| turn["modelCalls"] == 1)
+            .map(|input| {
+                crate::session::StartingContext::first(input, n(turn, "cachedReadTokens"))
+            }),
         first_at,
         last_at,
         git_branch: summary["head_branch"].as_str().map(String::from),
@@ -718,6 +753,61 @@ pub(crate) mod tests {
         session.join("updates.jsonl")
     }
 
+    #[test]
+    fn inline_mcp_call_from_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sample(dir.path());
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let row = update(
+            1794212750,
+            json!({"sessionUpdate":"tool_call","title":"use_tool","toolCallId":"remote",
+            "rawInput":{"tool_name":"a_server__get","tool_input":{"query":"private"}}}),
+        );
+        writeln!(f, "{row}").unwrap();
+        let (events, facts) = session(&path, &[]).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), GROK).unwrap();
+        let remote = s
+            .tool_calls
+            .iter()
+            .find(|c| c.tool_use_id == "remote")
+            .unwrap();
+        assert_eq!(remote.tool, "mcp__a_server__get");
+        assert!(remote.input_summary.is_none());
+    }
+
+    #[test]
+    fn starting_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sample(dir.path());
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        for n in [10, 10, 24000, 30000] {
+            writeln!(
+                f,
+                "{}",
+                json!({"timestamp":1700000000,"params":{"_meta":{"totalTokens":n},"update":{}}})
+            )
+            .unwrap();
+        }
+        let read = || {
+            session(&path, &[])
+                .unwrap()
+                .1
+                .unwrap()
+                .starting_context
+                .unwrap()
+        };
+        assert_eq!(read().input_tokens, 24000);
+        assert_eq!(
+            read().basis,
+            crate::session::StartingBasis::AfterFirstRequest
+        );
+        fs::write(
+            path.with_file_name("usage.json"),
+            r#"{"turns":[{"modelCalls":1,"inputTokens":23000,"cachedReadTokens":15}]}"#,
+        )
+        .unwrap();
+        assert_eq!(read(), crate::session::StartingContext::first(23000, 15));
+    }
     #[test]
     fn rebuilds_a_grok_session() {
         let dir = tempfile::tempdir().unwrap();

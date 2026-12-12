@@ -568,6 +568,18 @@ mod tests {
     }
 
     #[test]
+    fn starting_context_survives_redaction() {
+        let mut s = local_record();
+        s.starting_context = Some(crate::session::StartingContext::first(42, 10));
+        for mode in [Content::Metadata, Content::Previews, Content::Local] {
+            assert_eq!(
+                redact_at_home(&s, mode).starting_context,
+                s.starting_context
+            );
+        }
+    }
+
+    #[test]
     fn local_level_is_left_alone() {
         let record = local_record();
         assert_eq!(redact_at_home(&record, Content::Local), record);

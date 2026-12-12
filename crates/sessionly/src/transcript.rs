@@ -209,6 +209,7 @@ struct Message {
 
 #[derive(Debug, Default, Clone)]
 pub struct TranscriptSummary {
+    starting_context: Option<session::StartingContext>,
     pub path: PathBuf,
     pub session_id: Option<String>,
     pub first_at: Option<DateTime<Utc>>,
@@ -355,6 +356,7 @@ impl TranscriptSummary {
             .collect();
         usage.sort_by(|a, b| b.requests.cmp(&a.requests).then(a.model.cmp(&b.model)));
         Facts {
+            starting_context: self.starting_context,
             first_at: self.first_at,
             last_at: self.last_at,
             git_branch: self.git_branch.clone(),
@@ -452,6 +454,7 @@ impl TranscriptSummary {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Facts {
+    pub starting_context: Option<session::StartingContext>,
     pub first_at: Option<DateTime<Utc>>,
     pub last_at: Option<DateTime<Utc>>,
     pub git_branch: Option<String>,
@@ -850,6 +853,20 @@ fn scan(
     summary.skipped_lines += skipped;
 
     let mut usage = UsageByModel::new();
+    if is_main {
+        summary.starting_context = responses
+            .iter()
+            .filter(|r| r.usage["input_tokens"].is_u64())
+            .min_by_key(|r| (r.at.is_none(), r.at))
+            .map(|r| {
+                let mut u = Usage::default();
+                u.add_message(&r.model, &r.usage);
+                session::StartingContext::first(
+                    u.input + u.cache_read + u.cache_write_5m + u.cache_write_1h,
+                    u.cache_read,
+                )
+            });
+    }
     for response in responses {
         let cost = usage
             .entry(response.model.clone())
@@ -1425,6 +1442,10 @@ mod tests {
     fn facts_round_trip_and_tree_size() {
         let (dir, path) = fixture();
         let facts = parse(&path).unwrap().facts();
+        assert_eq!(
+            facts.starting_context,
+            Some(session::StartingContext::first(2_000_010, 1_000_000))
+        );
         assert_eq!(facts.usage[0].model, "claude-haiku-5-5");
         assert_eq!(facts.usage.len(), 2, "synthetic is left out");
         assert_eq!(facts.subagents[0].output_tokens, 2_000);

@@ -1331,6 +1331,7 @@ fn emit_calls(
     diffs: &[Diff],
     cwd: &str,
     scope: &Scope,
+    servers: &[String],
 ) {
     let owned = claim_diffs(calls, diffs, cwd);
     let mut claimed = vec![false; diffs.len()];
@@ -1387,6 +1388,7 @@ fn emit_calls(
             continue;
         }
         let (tool, input) = canonical(call, cwd);
+        let tool = crate::mcp::opencode(servers, &call.name).unwrap_or(tool);
         let changes = (Some(index) == bash_at && !leftovers.is_empty()).then(|| {
             leftovers
                 .iter()
@@ -1487,6 +1489,7 @@ fn child_descriptions(messages: &[Msg]) -> HashMap<String, String> {
 /// Where a session's paths are from, and what its child sessions changed.
 #[derive(Clone, Copy)]
 struct Place<'a> {
+    servers: &'a [String],
     /// The session's folder, which a tool's path is from.
     cwd: &'a str,
     /// The repository's root, which a recorded diff's path is from.
@@ -1569,7 +1572,7 @@ fn emit_session(
         } = turn_diffs(user, &calls, place, agent.map(|(id, _)| id));
         let mut diffs = without_children(recorded, &lines_of_started(&calls, place));
         diffs.extend(from_tools);
-        emit_calls(out, &calls, &models, &diffs, cwd, &scope);
+        emit_calls(out, &calls, &models, &diffs, cwd, &scope, place.servers);
         if typed[index] {
             // The turn is the prompt and what OpenCode went on with by
             // itself, up to the next prompt: the user message it writes
@@ -1634,7 +1637,7 @@ fn emit_session(
         };
         // No user message, so no diffs OpenCode recorded for it.
         let diffs = diffs_from_calls(&calls, cwd);
-        emit_calls(out, &calls, &models, &diffs, cwd, &scope);
+        emit_calls(out, &calls, &models, &diffs, cwd, &scope, place.servers);
     }
     TurnOut { last_ms, model }
 }
@@ -1992,6 +1995,7 @@ pub(crate) fn session(db: &Path, id: &str) -> Result<(Vec<Value>, Option<Facts>)
     let kept = files_of_children((id, &messages), &children, &cwd, &repo_root);
     let no_lines = HashMap::new();
     let first = Place {
+        servers: &crate::mcp::servers(&cwd),
         cwd: &cwd,
         root: &repo_root,
         child_lines: &no_lines,
@@ -2088,6 +2092,17 @@ pub(crate) fn session(db: &Path, id: &str) -> Result<(Vec<Value>, Option<Facts>)
             .then(a.provider.cmp(&b.provider))
     });
     let facts = Facts {
+        starting_context: messages
+            .iter()
+            .filter(|m| m.data["role"] == "assistant")
+            .flat_map(requests_of)
+            .find(any_tokens)
+            .map(|t| {
+                crate::session::StartingContext::first(
+                    t.input + t.cache_read + t.cache_write,
+                    t.cache_read,
+                )
+            }),
         first_at: at(start_ms),
         last_at: at(last_ms),
         version: meta.version,
@@ -2895,6 +2910,7 @@ mod tests {
         }
         drop(conn);
         let s = normalized(&path, "ses_cut");
+        assert_eq!(s.starting_context.unwrap().input_tokens, 1);
         let files: Vec<_> = s.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(files, ["/work/repo/a.txt"]);
         assert_eq!(s.counts.lines_added, 1);
@@ -4022,6 +4038,7 @@ mod tests {
         );
         drop(conn);
         let s = normalized(&path, "ses_cut");
+        assert!(s.starting_context.is_none());
         assert!(s.cost.is_none_or(|cost| cost.total_usd == 0.0));
         assert_eq!(s.usage.iter().map(|u| u.requests).sum::<u64>(), 0);
     }
@@ -4075,6 +4092,7 @@ mod tests {
         add_part(&conn, "s2", "a", "ses_steps", 22, step(2_000, 300_000, 20));
         drop(conn);
         let s = normalized(&path, "ses_steps");
+        assert_eq!(s.starting_context.unwrap().input_tokens, 1000);
         let used = &s.usage[0];
         assert_eq!(
             (

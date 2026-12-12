@@ -26,6 +26,7 @@ import { SessionView } from "./SessionView.tsx";
 import { Sessions } from "./Sessions.tsx";
 import { Team } from "./Team.tsx";
 import { Versions } from "./Versions.tsx";
+import { Mcp } from "./Mcp.tsx";
 import { dayLabel, modelName, toolName } from "./format.ts";
 import { useApi } from "./useApi.ts";
 
@@ -373,6 +374,7 @@ const HEADINGS: Record<string, { title: string; about: string }> = {
   "": { title: "Overview", about: "What the agents did, what it cost, and how much of what they wrote is still there." },
   sessions: { title: "Sessions", about: "Every session that was uploaded, newest first." },
   versions: { title: "Agent versions", about: "Which agent and which version each person and machine runs, and who is behind." },
+  mcp: { title: "MCP", about: "Calls to MCP servers and their tools, including calls by subagents." },
   compare: { title: "Compare", about: "Agents side by side, with the sample size next to every number." },
   pulls: { title: "Pull requests", about: "How much of each pull request agents wrote, and how those lines fared in review." },
   team: { title: "Team", about: "Who can get in, and the tokens machines and services connect with." },
@@ -439,6 +441,7 @@ function Shell({
     if (page === "session" && rest.length === 3) {
       return <SessionView token={token} address={rest.join("/")} onSignOut={onSignOut} />;
     }
+    if (page === "mcp") return <Mcp key={revision} token={token} scope={scope} showUsers={seesAll} onSignOut={onSignOut} />;
     if (page === "versions") {
       return <Versions key={revision} token={token} showUsers={seesAll} users={options.data?.users ?? []} tools={options.data?.tools ?? []} onSignOut={onSignOut} />;
     }
@@ -497,7 +500,7 @@ function Shell({
     );
   }, [page, rest.join("/"), token, scope, isAdmin, viewer, seesAll, options.data, people, address, hosted, me, revision]);
 
-  const scoped = page === "" || page === "sessions";
+  const scoped = page === "" || page === "sessions" || page === "mcp";
   const repos = options.data?.repos ?? [];
   // A stopped repository leaves the list once its sessions are gone. Keep it
   // while it is selected, so the control under the filters still names it.
@@ -528,6 +531,7 @@ function Shell({
             {link("", "Overview")}
             {link("sessions", "Sessions")}
             {link("versions", "Versions")}
+            {link("mcp", "MCP")}
             {/* Once there are two agents to set side by side. The page itself is always there, and says why when there are not. */}
             {((options.data?.tools.length ?? 0) > 1 || page === "compare") && link("compare", "Compare")}
             {seesAll && link("pulls", "Pull requests")}

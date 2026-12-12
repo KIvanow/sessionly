@@ -99,3 +99,13 @@ the session's.
 
 A Cursor session's repository is worked out from the project folder's name, which Cursor
 derives from the path; if that directory no longer exists the session has no repository.
+
+## First request and MCP
+
+Cursor has no first-request figure. Its transcript identifies [MCP](mcp.md) servers.
+Sessionly removes the user- namespace prefix and treats cursor tools as built-ins.
+Hooks alone lack a server name.
+
+Grok reports input including your first prompt directly for a single-call first turn.
+Otherwise Sessionly uses the second distinct context size, which includes the first
+output. A file-only tool reference needs a hook response to identify the server.

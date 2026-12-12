@@ -20,6 +20,7 @@ mod import_opencode;
 mod installed;
 mod jsonl;
 mod ledger;
+mod mcp;
 mod normalize;
 mod opencode;
 mod outcomes;

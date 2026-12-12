@@ -131,3 +131,10 @@ kept.
 ## From the API
 
 `GET /api/v1/compare` gives the same figures: see the [API reference](api.md).
+
+## Starting context
+
+The median and middle half cover sessions with a measured first request, including your
+first prompt. The sample size counts those sessions. Cursor has no measurement. Forks
+can include prior history, Grok estimates can include the first output and a local provider
+can truncate input. See [the record](session-record.md#starting-context).

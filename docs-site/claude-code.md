@@ -58,3 +58,10 @@ Two events do more than append a line:
   `sessionly settings --shell-edits off` leaves that out.
 - **The end of a turn or of a session** starts the [automatic sync](cli.md#automatic-sync) as
   a process of its own, and does not wait for it.
+
+## First request and MCP
+
+Sessionly uses the earliest main assistant message with usage after grouping rows by message
+ID. It saves the first request size including your first prompt in transcript facts. If the
+transcript disappeared before that measurement, the size stays unknown. Claude Code's
+[MCP names](mcp.md) carry through unchanged.

@@ -508,6 +508,7 @@ impl Tokens {
 /// Everything read from one rollout file.
 #[derive(Default)]
 struct Thread {
+    starting_context: Option<crate::session::StartingContext>,
     meta: Value,
     first_at: Option<String>,
     last_at: Option<String>,
@@ -1011,6 +1012,17 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                     );
                 }
                 "token_count" => {
+                    let usage = &p["info"]["last_token_usage"];
+                    if t.starting_context.is_none()
+                        && !other_thread(&p["thread_id"])
+                        && usage["input_tokens"].is_u64()
+                    {
+                        let last = Tokens::of(usage);
+                        t.starting_context = Some(crate::session::StartingContext::first(
+                            last.input,
+                            last.cached,
+                        ));
+                    }
                     let now = &p["info"]["total_token_usage"];
                     if now.is_object() {
                         let now = Tokens::of(now);
@@ -1662,6 +1674,7 @@ pub fn session(
         .as_str()
         .or(main.meta["originator"].as_str());
     let facts = Facts {
+        starting_context: main.starting_context,
         first_at: parse_time(&first),
         last_at: main.last_at.as_deref().and_then(parse_time),
         git_branch: main.meta["git"]["branch"].as_str().map(String::from),
@@ -2731,6 +2744,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn first_count_skips_missing_usage_and_other_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!(
+            "sessions/2026/11/16/rollout-2026-11-16T12-00-00-{MAIN}.jsonl"
+        ));
+        let count = |id: &str, n: u64| {
+            event(
+                2,
+                "token_count",
+                json!({"thread_id":id,"info":{"last_token_usage":{"input_tokens":n,"cached_input_tokens":12}}}),
+            )
+        };
+        write(
+            &path,
+            &[
+                meta(MAIN, json!({})),
+                event(1, "token_count", json!({"info":null})),
+                count("child", 55),
+                count(MAIN, 22000),
+                count(MAIN, 32000),
+            ],
+        );
+        assert_eq!(
+            read(&path, MAIN).unwrap().starting_context,
+            Some(crate::session::StartingContext::first(22000, 12))
+        );
+    }
+
+    #[test]
     fn a_running_total_is_priced_long_only_for_one_long_response() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(format!(
@@ -2753,10 +2795,14 @@ pub(crate) mod tests {
                     json!({ "turn_id": "t1", "cwd": "/w", "model": "gpt-6.1-sol" }),
                 ),
             ];
+            let expected = counts
+                .iter()
+                .find_map(|r| r["payload"]["info"]["last_token_usage"]["input_tokens"].as_u64());
             rows.extend(counts);
             write(&path, &rows);
             let (events, facts) = session(&path, &[], None).unwrap();
             let s = crate::normalize::from_events(&events, facts.as_ref(), CODEX).unwrap();
+            assert_eq!(s.starting_context.map(|c| c.input_tokens), expected);
             s.cost.unwrap().total_usd
         };
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
