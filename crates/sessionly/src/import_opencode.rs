@@ -1388,7 +1388,12 @@ fn emit_calls(
             continue;
         }
         let (tool, input) = canonical(call, cwd);
-        let tool = crate::mcp::opencode(servers, &call.name).unwrap_or(tool);
+        // File tools also reach this path when they failed or have no diff.
+        let tool = if is_file_tool(&call.name) {
+            tool
+        } else {
+            crate::mcp::opencode(servers, &call.name).unwrap_or(tool)
+        };
         let changes = (Some(index) == bash_at && !leftovers.is_empty()).then(|| {
             leftovers
                 .iter()
@@ -4066,6 +4071,76 @@ mod tests {
         drop(conn);
         let s = normalized(&path, "ses_mcp");
         assert_eq!(s.tool_calls[0].model.as_deref(), Some("gpt-5"));
+    }
+
+    #[test]
+    fn a_failed_file_tool_is_not_an_mcp_call() {
+        let (dir, path) = fresh();
+        let conn = write(&path);
+        std::fs::write(dir.path().join("opencode.json"), r#"{"mcp":{"apply":{}}}"#).unwrap();
+        add_session(&conn, "root", None, "build", "test", 10, json!({}));
+        conn.execute(
+            "UPDATE session SET directory=?1",
+            [dir.path().to_str().unwrap()],
+        )
+        .unwrap();
+        add_message(&conn, "u", "root", 10, json!({"role":"user"}));
+        add_message(&conn, "a", "root", 14, assistant("u", "model", 0.0, 1, 1));
+        for (i, name) in ["apply_patch", "apply_get"].iter().enumerate() {
+            let at = 15 + i as i64;
+            add_part(
+                &conn,
+                name,
+                "a",
+                "root",
+                at,
+                tool(name, name, json!({}), "error", at),
+            );
+        }
+        drop(conn);
+        let calls = normalized(&path, "root").tool_calls;
+        assert_eq!(calls[0].tool, "apply_patch");
+        assert_eq!(calls[1].tool, "mcp__apply__get");
+    }
+
+    #[test]
+    fn starting_context_uses_first_root_reply_with_usage() {
+        let (_dir, path) = fresh();
+        let conn = write(&path);
+        add_session(&conn, "root", None, "build", "test", 10, json!({}));
+        add_session(
+            &conn,
+            "child",
+            Some("root"),
+            "explore",
+            "child",
+            11,
+            json!({}),
+        );
+        add_message(&conn, "u", "root", 10, json!({"role":"user"}));
+        add_message(&conn, "cu", "child", 11, json!({"role":"user"}));
+        add_message(
+            &conn,
+            "ca",
+            "child",
+            12,
+            assistant("cu", "child-model", 0.0, 999, 1),
+        );
+        add_message(
+            &conn,
+            "failed",
+            "root",
+            13,
+            assistant("u", "other", 0.0, 0, 0),
+        );
+        let mut reply = assistant("u", "model", 0.0, 1, 1);
+        reply["tokens"]["cache"] = json!({"read":25,"write":4});
+        add_message(&conn, "a", "root", 14, reply);
+        drop(conn);
+        assert_eq!(
+            normalized(&path, "root").starting_context,
+            Some(crate::session::StartingContext::first(30, 25))
+        );
     }
 
     #[test]

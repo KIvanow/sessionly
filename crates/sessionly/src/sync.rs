@@ -241,6 +241,50 @@ fn permission_requests<'a>(captures: impl Iterator<Item = &'a PathBuf>) -> u64 {
     asked
 }
 
+/// A child has its own hook capture even when its calls were imported
+/// into the parent. Match within that capture, never across sessions.
+fn resolve_grok_calls<'a>(
+    stem: &str,
+    calls: &mut [crate::session::ToolCall],
+    captures: impl Iterator<Item = &'a PathBuf>,
+) {
+    let mut unresolved = BTreeMap::<_, BTreeMap<_, _>>::new();
+    for call in calls.iter_mut().filter(|c| c.tool == "use_tool") {
+        let agent = call
+            .agent_id
+            .as_deref()
+            .map_or_else(|| stem.to_owned(), |id| crate::capture::file_stem(Some(id)));
+        unresolved
+            .entry(agent)
+            .or_default()
+            .insert(call.tool_use_id.clone(), call);
+    }
+    for path in captures {
+        let Some(by_id) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|agent| unresolved.get_mut(agent))
+        else {
+            continue;
+        };
+        // The import is still usable if a capture disappears or cannot be read.
+        let _ = crate::jsonl::for_each(path, |event| {
+            let p = &event["payload"];
+            let Some(call) = p["tool_use_id"].as_str().and_then(|id| by_id.get_mut(id)) else {
+                return;
+            };
+            if let Some(name) = crate::mcp::renamed(
+                crate::paths::GROK,
+                "use_tool",
+                &p["tool_input"],
+                &p["tool_response"],
+            ) {
+                call.tool = name;
+            }
+        });
+    }
+}
+
 /// Build a session from its hook capture, its import, or both.
 ///
 /// For Claude Code a capture that saw the session from its start is the
@@ -288,32 +332,12 @@ fn build(
         // session started, where they saw that.
         if let (Some(built), true) = (&mut built, dirs.source == crate::paths::GROK) {
             // The import wins, but only a hook can resolve a file-only MCP call.
-            if let (Some(path), Some(_)) = (raw, imported) {
-                let mut unresolved: BTreeMap<_, _> = built
-                    .session
-                    .tool_calls
-                    .iter_mut()
-                    .filter(|c| c.tool == "use_tool")
-                    .map(|c| (c.tool_use_id.clone(), c))
-                    .collect();
-                if !unresolved.is_empty() {
-                    crate::jsonl::for_each(path, |event| {
-                        let p = &event["payload"];
-                        if let Some(call) = p["tool_use_id"]
-                            .as_str()
-                            .and_then(|id| unresolved.get_mut(id))
-                        {
-                            if let Some(name) = crate::mcp::renamed(
-                                crate::paths::GROK,
-                                "use_tool",
-                                &p["tool_input"],
-                                &p["tool_response"],
-                            ) {
-                                call.tool = name;
-                            }
-                        }
-                    })?;
-                }
+            if imported.is_some() {
+                resolve_grok_calls(
+                    stem,
+                    &mut built.session.tool_calls,
+                    raw.into_iter().chain(subagent_raw),
+                );
             }
             if built.session.agent_version.is_none() {
                 let kept = crate::installed::file(&dirs.versions, stem);
@@ -790,6 +814,28 @@ mod tests {
     }
 
     #[test]
+    fn first_request_is_kept_after_claude_deletes_the_transcript() {
+        let mut env = env();
+        env.capture("s1", 1);
+        fs::create_dir_all(&env.transcripts).unwrap();
+        let path = env.transcripts.join("s1.jsonl");
+        fs::write(
+            &path,
+            json!({"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5",
+            "usage":{"input_tokens":100,"cache_read_input_tokens":25}}})
+            .to_string(),
+        )
+        .unwrap();
+        env.sync(false);
+        fs::remove_file(path).unwrap();
+        env.sync(true);
+        assert_eq!(
+            env.ledger.get("s1").unwrap().unwrap().starting_context,
+            Some(crate::session::StartingContext::first(125, 25))
+        );
+    }
+
+    #[test]
     fn cost_is_kept_when_the_transcript_is_deleted_and_the_ledger_rebuilt() {
         let mut env = env();
         env.capture("s1", 1);
@@ -904,6 +950,51 @@ mod tests {
         fs::write(imported.join("s3.jsonl"), start.replace("s2", "s3")).unwrap();
         assert_eq!(env.sync(false).empty, 1);
         assert!(env.ledger.get("s3").unwrap().is_none());
+    }
+
+    #[test]
+    fn grok_file_calls_use_their_own_capture_and_survive_read_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = SourceDirs::in_data_dir(dir.path(), "grok");
+        fs::create_dir_all(&dirs.raw).unwrap();
+        fs::create_dir_all(&dirs.imported).unwrap();
+        fs::write(dirs.imported.join("_parents.json"), r#"{"child":"main"}"#).unwrap();
+        let start =
+            json!({"hook":"SessionStart","payload":{"session_id":"main","subagents":["child"]}});
+        let call = |id: &str, agent: Option<&str>| {
+            json!({"hook":"PreToolUse","payload":{"session_id":"main",
+            "agent_id":agent,"tool_use_id":id,"tool_name":"use_tool","tool_input":{"file":"args"}}})
+        };
+        fs::write(
+            dirs.imported.join("main.jsonl"),
+            format!(
+                "{}\n{}\n{}\n",
+                start,
+                call("c1", None),
+                call("c2", Some("child"))
+            ),
+        )
+        .unwrap();
+        let response = |id: &str| {
+            json!({"hook":"PostToolUse","payload":{"tool_use_id":id,
+            "tool_response":{"type":"MCP","server_name":"db","tool_name":"find"}}})
+        };
+        fs::write(
+            dirs.raw.join("child.jsonl"),
+            format!("{}\n{}\n", response("c1"), response("c2")),
+        )
+        .unwrap();
+        let mut ledger = Ledger::open(&dir.path().join("l.db")).unwrap();
+        for unreadable in [false, true] {
+            if unreadable {
+                fs::create_dir(dirs.raw.join("main.jsonl")).unwrap();
+            }
+            let report = run(std::slice::from_ref(&dirs), &mut ledger, "m", true).unwrap();
+            assert!(report.failed.is_empty());
+            let calls = ledger.get("main").unwrap().unwrap().tool_calls;
+            assert_eq!(calls[0].tool, "use_tool");
+            assert_eq!(calls[1].tool, "mcp__db__find");
+        }
     }
 
     #[test]

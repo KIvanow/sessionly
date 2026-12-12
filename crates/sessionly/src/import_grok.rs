@@ -616,11 +616,18 @@ fn facts(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // Only advance past a turn when it explicitly made no requests.
+    // A partial history starting after turn one cannot supply this figure.
     let turn = turns
         .iter()
-        .find(|t| t["turnNumber"] == 1)
-        .or_else(|| turns.first().filter(|t| t["turnNumber"].is_null()))
-        .unwrap_or(&Value::Null);
+        .enumerate()
+        .find(|(_, t)| t["modelCalls"] != 0)
+        .filter(|(index, t)| {
+            t["turnNumber"]
+                .as_u64()
+                .is_none_or(|n| n == *index as u64 + 1)
+        })
+        .map_or(&Value::Null, |(_, t)| t);
     Facts {
         starting_context: turn["inputTokens"]
             .as_u64()
@@ -1016,6 +1023,31 @@ pub(crate) mod tests {
                          "outputTokens": 60, "modelCalls": 6 }
         }).to_string()).unwrap();
         (parent.join("updates.jsonl"), child.join("updates.jsonl"))
+    }
+
+    #[test]
+    fn starting_context_skips_empty_turns_and_child_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, child) = reviewed(dir.path());
+        fs::write(
+            parent.with_file_name("usage.json"),
+            json!({"turns":[
+                {"turnNumber":1,"modelCalls":0},
+                {"turnNumber":2,"modelCalls":1,"inputTokens":23,"cachedReadTokens":7}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            child.with_file_name("usage.json"),
+            r#"{"turns":[{"turnNumber":1,"modelCalls":1,"inputTokens":999}]}"#,
+        )
+        .unwrap();
+        let (_, facts) = session(&parent, &[child]).unwrap();
+        assert_eq!(
+            facts.unwrap().starting_context,
+            Some(crate::session::StartingContext::first(23, 7))
+        );
     }
 
     #[test]

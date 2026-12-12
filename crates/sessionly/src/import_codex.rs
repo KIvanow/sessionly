@@ -791,7 +791,14 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                     .is_none_or(|id| responses_seen.insert(id.to_string()));
                 if fresh && !other_thread(&p["thread_id"]) {
                     let turn = p["turn_id"].as_str().map(String::from);
-                    records.push((turn, model.clone(), Tokens::of(&p["usage"])));
+                    let tokens = Tokens::of(&p["usage"]);
+                    if t.starting_context.is_none() && p["usage"]["input_tokens"].is_u64() {
+                        t.starting_context = Some(crate::session::StartingContext::first(
+                            tokens.input,
+                            tokens.cached,
+                        ));
+                    }
+                    records.push((turn, model.clone(), tokens));
                 }
             }
             "response_item" => {
@@ -2208,6 +2215,10 @@ pub(crate) mod tests {
 
         let s = crate::normalize::from_events(&events, Some(&facts), CODEX).unwrap();
         assert_eq!(s.session_id, MAIN);
+        assert_eq!(
+            s.starting_context,
+            Some(crate::session::StartingContext::first(1000, 400))
+        );
         assert_eq!(s.title.as_deref(), Some("Add a feature"));
         assert_eq!(s.cwd.as_deref(), Some("/work/repo"));
         assert_eq!(s.agent_version.as_deref(), Some("0.169.0"));
@@ -2740,6 +2751,30 @@ pub(crate) mod tests {
         assert_eq!(
             (requests("model-a"), requests("model-b")),
             (Some(1), Some(1))
+        );
+    }
+
+    #[test]
+    fn first_record_ignores_child_and_missing_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sample(dir.path());
+        write(
+            &path,
+            &[
+                meta(MAIN, json!({})),
+                tokens(1, "c", "r0", CHILD, 800),
+                row(
+                    2,
+                    "token_usage_record",
+                    json!({"thread_id":MAIN,"response_id":"failed"}),
+                ),
+                tokens(3, "t", "r1", MAIN, 1000),
+                tokens(4, "t", "r2", MAIN, 2000),
+            ],
+        );
+        assert_eq!(
+            read(&path, MAIN).unwrap().starting_context,
+            Some(crate::session::StartingContext::first(1000, 400))
         );
     }
 

@@ -856,7 +856,7 @@ fn scan(
     if is_main {
         summary.starting_context = responses
             .iter()
-            .filter(|r| r.usage["input_tokens"].is_u64())
+            .filter(|r| r.model != "<synthetic>" && r.usage["input_tokens"].is_u64())
             .min_by_key(|r| (r.at.is_none(), r.at))
             .map(|r| {
                 let mut u = Usage::default();
@@ -1435,6 +1435,47 @@ mod tests {
                 ]
             ),
             found
+        );
+    }
+
+    #[test]
+    fn first_real_response_excludes_synthetic_and_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        write_jsonl(
+            &path,
+            &[
+                assistant(
+                    "empty",
+                    "<synthetic>",
+                    usage(0, 0, 0, 0, 0),
+                    "2026-11-13T10:00:01Z",
+                ),
+                assistant("failed", "model", Value::Null, "2026-11-13T10:00:02Z"),
+            ],
+        );
+        assert_eq!(parse(&path).unwrap().facts().starting_context, None);
+        write_jsonl(
+            &dir.path().join("s1/subagents/agent-early.jsonl"),
+            &[assistant(
+                "child",
+                "model",
+                usage(500, 1, 0, 0, 0),
+                "2026-11-13T10:00:00Z",
+            )],
+        );
+        append(
+            &path,
+            &assistant(
+                "real",
+                "model",
+                usage(10, 1, 20, 30, 40),
+                "2026-11-13T10:00:03Z",
+            ),
+        );
+        assert_eq!(
+            parse(&path).unwrap().facts().starting_context,
+            Some(session::StartingContext::first(100, 20))
         );
     }
 
