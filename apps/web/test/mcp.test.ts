@@ -14,7 +14,7 @@ test("failure percentages appear from twenty calls", () => {
 });
 
 test("reported time distinguishes fast calls from zero and missing durations", () => {
-  assert.deepEqual([null, 0, 30, 999, 1000].map(elapsed), ["–", "0s", "30 ms", "999 ms", "1s"]);
+  assert.deepEqual([null, 0, 30, 999, 1000].map(elapsed), ["–", "0s", "30ms", "999ms", "1s"]);
 });
 
 test("tool drill-down preserves dot names and filters through URL normalization", () => {
