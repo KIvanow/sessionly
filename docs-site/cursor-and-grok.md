@@ -103,7 +103,7 @@ derives from the path; if that directory no longer exists the session has no rep
 ## First request and MCP
 
 Cursor has no first-request figure. Its transcript identifies [MCP](mcp.md) servers.
-Sessionly removes the user- namespace prefix and treats cursor tools as built-ins.
+Sessionly removes the user- prefix from a server's name and treats cursor tools as built-ins.
 Hooks alone lack a server name.
 
 Grok reports input including your first prompt directly for a single-call first turn.

@@ -446,21 +446,28 @@ test("MCP counts calls once and limits sessions and people by role", async () =>
   await put(t.bob, { id: "two", tool: "codex", calls: [{ tool, status: "rejected" }] });
   const list = await get(t.admin, "/mcp");
   assert.equal(list.status, 200, JSON.stringify(list.body));
-  assert.equal(list.body.length, 1);
-  const [s] = list.body;
+  assert.equal(list.body.pending_sessions, 0);
+  assert.equal(list.body.servers.length, 1);
+  const [s] = list.body.servers;
   assert.deepEqual(s, { server: "my_server", calls: 5, sessions: 2, people: 2, failed: 1, not_run: 3, tools: 2,
     duration_ms: 30, last_used: s.last_used, by_agent: [
       { source: "claude-code", calls: 4, sessions: 1 }, { source: "codex", calls: 1, sessions: 1 },
     ] });
-  const [own] = (await get(t.ann, "/mcp")).body;
+  const [own] = (await get(t.ann, "/mcp")).body.servers;
   assert.equal(own.people, null);
   assert.equal(own.calls, 4);
-  assert.equal((await get(t.admin, "/mcp?tool=codex")).body[0].duration_ms, null);
+  assert.equal((await get(t.admin, "/mcp?tool=codex")).body.servers[0].duration_ms, null);
   const detail = await get(t.ann, "/mcp/my_server");
   assert.equal(detail.status, 200, JSON.stringify(detail.body));
   assert.deepEqual(detail.body.map((r: any) => [r.tool, r.calls]), [["get__one", 3], ["move", 1]]);
+  // Not read after an upgrade yet: in no row, and said to be pending to those who may see it.
+  await db.query(`UPDATE sessions SET mcp = NULL WHERE org_id = 'mcp' AND session_id = 'two'`);
+  const unread = (await get(t.admin, "/mcp")).body;
+  assert.deepEqual([unread.pending_sessions, unread.servers[0].sessions], [1, 1]);
+  assert.equal((await get(t.ann, "/mcp")).body.pending_sessions, 0);
+  assert.deepEqual((await compared(t.admin)).notes, [{ code: "context_pending", sessions: 1 }]);
   await put(t.ann, { id: "one" });
-  assert.deepEqual((await get(t.ann, "/mcp")).body, []);
+  assert.deepEqual((await get(t.ann, "/mcp")).body, { servers: [], pending_sessions: 0 });
 });
 
 test("dot-only servers support tool details through a scoped query", async () => {

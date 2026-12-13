@@ -136,7 +136,11 @@ and writes. A reply without steps counts as one request. A provider such as Olla
 truncate the input. Sessionly keeps the reported count.
 
 At import Sessionly matches the longest configured server prefix followed by an underscore
-using the MCP keys in global and session-directory opencode.json and opencode.jsonc, plus
-global config.json. Removed servers may go unrecognised. The imported copy keeps the
+using the MCP keys in the configuration OpenCode reads: global config.json, opencode.json
+and opencode.jsonc, the two in each folder from the session's directory up to its worktree
+and in a `.opencode` folder there or at home, and `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`
+when the sync runs with them set. A server's name is matched as OpenCode writes it in a tool's
+name, with `_` for anything but letters, digits, `_` and `-`, and recorded that way. Removed
+servers may go unrecognised. The imported copy keeps the
 [resolved name](mcp.md). Changing configuration alone does not reimport saved sessions.
 An unmatched name remains visible as an ordinary tool name, including in demo sessions.

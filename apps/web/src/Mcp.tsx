@@ -1,4 +1,4 @@
-import type { McpServerRow, McpToolRow } from "@sessionly/schema";
+import type { McpServerRow, McpToolRow, McpUsage } from "@sessionly/schema";
 import { Fragment, useState, type ReactNode } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Scope } from "./App.tsx";
@@ -57,12 +57,19 @@ export function Mcp(props: Props) {
 
 function Usage(props: Props & { search: string; server?: string }) {
   const { server, search, token, onSignOut, showUsers } = props;
-  const { data, error } = useApi<Row[]>(token, usagePath(search, server), onSignOut);
+  const usage = useApi<McpUsage | McpToolRow[]>(token, usagePath(search, server), onSignOut);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [sort, setSort] = useState({ index: 0, descending: false });
-  if (error) return <p role="alert">{error}</p>;
-  if (!data) return <Loader />;
-  if (!data.length) return <p className="muted">No MCP calls match these filters.</p>;
+  if (usage.error) return <p role="alert">{usage.error}</p>;
+  if (!usage.data) return <Loader />;
+  const data: Row[] = Array.isArray(usage.data) ? usage.data : usage.data.servers;
+  const unread = Array.isArray(usage.data) ? 0 : usage.data.pending_sessions;
+  const pending = unread > 0 && (
+    <p className="muted">
+      {count(unread)} {unread === 1 ? "session is" : "sessions are"} still being read after an upgrade, and not counted here yet.
+    </p>
+  );
+  if (!data.length) return <>{pending}<p className="muted">No MCP calls match these filters.</p></>;
 
   const visible: Column[] = [
     { label: server ? "Tool" : "Server", value: name, text: true },
@@ -82,6 +89,8 @@ function Usage(props: Props & { search: string; server?: string }) {
   });
 
   return (
+    <>
+    {pending}
     <div className={server ? "files" : "scroll"}>
       <table className="rows" aria-label={server ? `Tools on ${server}` : "MCP servers"}>
         <thead><tr>
@@ -123,5 +132,6 @@ function Usage(props: Props & { search: string; server?: string }) {
         </tbody>
       </table>
     </div>
+    </>
   );
 }

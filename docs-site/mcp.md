@@ -19,6 +19,9 @@ a call.
 Admins and viewers see the organisation and a count of distinct people. Use Person to
 narrow the sessions. Members see their own calls without a people count.
 
+Just after a server upgrade, the page says how many sessions are still being read. Their
+calls appear once that is done.
+
 With a valid [hash key](server-configuration.md), the demo uses stable pseudonyms for
 recognized MCP server and tool names. Without one, the demo labels these calls `mcp`
 and they do not appear on this page. Unrecognized OpenCode names remain visible as

@@ -97,6 +97,9 @@ calls without a server also get this label.
 missing or no server matches, Sessionly treats a name such as `db_get` as an ordinary tool.
 The demo keeps that name verbatim, so it can reveal the service used.
 
+What is copied is written anew from what is safe to show, and the second organisation holds
+nothing else:
+
 - **Kept:** who ran the session and under whose address it is filed, when, for how long, the
   agent and its models, token counts and cost, how each prompt and tool call ended and the
   name of the tool, whether it ran in the cloud and, for one that did, on which branch, the files it read or

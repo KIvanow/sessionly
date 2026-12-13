@@ -392,8 +392,13 @@ export interface Compare {
  * Something about the figures that is not a figure. `cost_floor`: an
  * agent's sessions left out of cost per kept line for a partial cost.
  * `single_agent`: the groups are of one agent, and nothing is beside it.
+ * `context_pending`: sessions whose first request the server has not read
+ * yet, just after an upgrade, and that count as not known until then.
  */
-export type CompareNote = { code: "cost_floor"; tool: string; sessions: number } | { code: "single_agent" };
+export type CompareNote =
+  | { code: "cost_floor"; tool: string; sessions: number }
+  | { code: "single_agent" }
+  | { code: "context_pending"; sessions: number };
 
 /**
  * Which agents, and which versions of them, people and machines run
@@ -1905,4 +1910,14 @@ export interface McpServerRow extends McpCounts {
 
 export interface McpToolRow extends McpCounts {
   tool: string;
+}
+
+/**
+ * MCP usage by server (`GET /mcp`). `pending_sessions` counts sessions the
+ * server has not read the calls of yet, just after an upgrade: they are in
+ * none of `servers`.
+ */
+export interface McpUsage {
+  servers: McpServerRow[];
+  pending_sessions: number;
 }

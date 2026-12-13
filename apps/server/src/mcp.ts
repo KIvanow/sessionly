@@ -1,4 +1,4 @@
-import type { McpServerRow, McpToolRow } from "@sessionly/schema";
+import type { McpServerRow, McpToolRow, McpUsage } from "@sessionly/schema";
 import type { Principal } from "./auth.ts";
 import type { OrgDb } from "./db.ts";
 import { iso } from "./pulls.ts";
@@ -14,7 +14,7 @@ const totals = `
   sum((v->>'duration_ms')::float8) AS duration_ms,
   max(ended) AS last_used`;
 
-export async function servers(db: OrgDb, viewer: Principal, filters: Filters): Promise<McpServerRow[]> {
+export async function servers(db: OrgDb, viewer: Principal, filters: Filters): Promise<McpUsage> {
   const { sql, params } = where(viewer, filters);
   const rows = await db.query<McpServerRow>(`
     WITH used AS (
@@ -33,7 +33,14 @@ export async function servers(db: OrgDb, viewer: Principal, filters: Filters): P
     SELECT counts.*, tools,
       (SELECT jsonb_agg(to_jsonb(a) - 'server' ORDER BY source) FROM agents a WHERE a.server = counts.server) AS by_agent
     FROM counts JOIN tools USING (server) ORDER BY server`, params);
-  return rows.map((r) => ({ ...r, last_used: iso(r.last_used)! }));
+  return { servers: rows.map((r) => ({ ...r, last_used: iso(r.last_used)! })), pending_sessions: await pending(db, viewer, filters) };
+}
+
+// Sessions from before an upgrade that the server has not read MCP calls and the first request of yet.
+export async function pending(db: OrgDb, viewer: Principal, filters: Filters): Promise<number> {
+  const { sql, params } = where(viewer, filters);
+  const [row] = await db.query<{ n: unknown }>(`SELECT count(*) AS n FROM sessions ${sql} AND mcp IS NULL`, params);
+  return Number(row?.n ?? 0);
 }
 
 export async function tools(db: OrgDb, viewer: Principal, filters: Filters, server: string): Promise<McpToolRow[]> {

@@ -1,6 +1,6 @@
 use crate::paths::{CURSOR, GROK};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn name(server: &str, tool: &str) -> Option<String> {
     (!server.is_empty() && !tool.is_empty()).then(|| format!("mcp__{server}__{tool}"))
@@ -10,13 +10,12 @@ pub fn renamed(source: &str, tool: &str, input: &Value, response: &Value) -> Opt
     match (source, tool) {
         (CURSOR, "CallDynamicTool" | "CallMcpTool") => {
             let t = input["toolName"].as_str().filter(|s| !s.is_empty())?;
-            if tool == "CallMcpTool" {
-                return name(input["server"].as_str()?, t);
-            }
-            let ns = input["namespace"].as_str()?;
-            if ns == "cursor" {
+            let direct = tool == "CallMcpTool";
+            let ns = input[if direct { "server" } else { "namespace" }].as_str()?;
+            if !direct && ns == "cursor" {
                 Some(t.into())
             } else {
+                // Cursor prefixes the servers a person configured, under either wrapper.
                 name(ns.strip_prefix("user-").unwrap_or(ns), t)
             }
         }
@@ -79,40 +78,80 @@ fn config(text: &str) -> Option<Value> {
     serde_json::from_str(&out).ok()
 }
 
-pub fn servers(cwd: &str) -> Vec<String> {
-    let mut dirs = Vec::new();
+// Every file OpenCode 1.19.6 merges for a session in `cwd`: the global ones,
+// `OPENCODE_CONFIG`, those from `cwd` up to the worktree, and `.opencode`
+// folders there, at home and in `OPENCODE_CONFIG_DIR`.
+fn config_files(cwd: &str, worktree: Option<&str>) -> Vec<PathBuf> {
+    let both = ["opencode.json", "opencode.jsonc"];
+    let env = |key| std::env::var_os(key).filter(|v| !v.is_empty());
+    let mut files = Vec::new();
     if let Some(dir) = crate::opencode::config_dir() {
-        dirs.push((dir, true));
+        files.push(dir.join("config.json"));
+        files.extend(both.map(|file| dir.join(file)));
     }
+    files.extend(env("OPENCODE_CONFIG").map(PathBuf::from));
+    let mut folders: Vec<PathBuf> = env("OPENCODE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    folders.extend(crate::paths::home_dir().map(|home| home.join(".opencode")));
     if !cwd.is_empty() {
-        dirs.push((Path::new(cwd).to_owned(), false));
+        // Without a worktree OpenCode looks all the way up.
+        for dir in Path::new(cwd).ancestors() {
+            folders.push(dir.to_owned());
+            folders.push(dir.join(".opencode"));
+            if Some(dir) == worktree.map(Path::new) {
+                break;
+            }
+        }
     }
+    files.extend(
+        folders
+            .iter()
+            .flat_map(|dir| both.map(|file| dir.join(file))),
+    );
+    files
+}
+
+pub fn servers(cwd: &str, worktree: Option<&str>) -> Vec<String> {
     let mut servers = Vec::new();
-    for (dir, global) in dirs {
-        for file in ["opencode.json", "opencode.jsonc", "config.json"] {
-            if !global && file == "config.json" {
-                continue;
-            }
-            let path = dir.join(file);
-            if !path.is_file() {
-                continue;
-            }
-            if let Some(v) = std::fs::read_to_string(path).ok().and_then(|s| config(&s)) {
-                if let Some(map) = v["mcp"].as_object() {
-                    servers.extend(map.keys().cloned());
-                }
+    for path in config_files(cwd, worktree) {
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(v) = std::fs::read_to_string(path).ok().and_then(|s| config(&s)) {
+            if let Some(map) = v["mcp"].as_object() {
+                servers.extend(map.keys().cloned());
             }
         }
     }
     servers
 }
 
+// OpenCode replaces every UTF-16 unit outside these before joining the server
+// and the tool with an underscore.
+fn sanitized(server: &str) -> String {
+    let mut out = String::new();
+    for c in server.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c);
+        } else {
+            out.push_str(&"_".repeat(c.len_utf16()));
+        }
+    }
+    out
+}
+
 pub fn opencode(servers: &[String], tool: &str) -> Option<String> {
     servers
         .iter()
-        .filter_map(|s| Some((s, tool.strip_prefix(s)?.strip_prefix('_')?)))
-        .max_by_key(|(s, _)| s.len())
-        .and_then(|(s, t)| name(s, t))
+        .map(|s| sanitized(s))
+        .filter_map(|s| {
+            let t = tool.strip_prefix(s.as_str())?.strip_prefix('_')?;
+            Some((t, s))
+        })
+        .max_by_key(|(_, s)| s.len())
+        .and_then(|(t, s)| name(&s, t))
 }
 
 #[cfg(test)]
@@ -165,15 +204,27 @@ mod tests {
                 Some(want)
             );
         }
+        for server in ["x", "user-x"] {
+            assert_eq!(
+                renamed(
+                    CURSOR,
+                    "CallMcpTool",
+                    &json!({"server":server,"toolName":"move"}),
+                    &Value::Null
+                )
+                .as_deref(),
+                Some("mcp__x__move")
+            );
+        }
         assert_eq!(
             renamed(
                 CURSOR,
                 "CallMcpTool",
-                &json!({"server":"x","toolName":"move"}),
+                &json!({"server":"cursor","toolName":"move"}),
                 &Value::Null
             )
             .as_deref(),
-            Some("mcp__x__move")
+            Some("mcp__cursor__move")
         );
     }
     #[test]
@@ -185,12 +236,57 @@ mod tests {
         "my":{}, "my_server":{"url":"https://host",}, /* end */ },}"#,
         )
         .unwrap();
-        let names = servers(dir.path().to_str().unwrap());
+        let root = dir.path().to_str().unwrap();
+        let names = servers(root, Some(root));
         assert_eq!(
             opencode(&names, "my_server_get_x").as_deref(),
             Some("mcp__my_server__get_x")
         );
         assert_eq!(opencode(&names, "my_get").as_deref(), Some("mcp__my__get"));
         assert_eq!(opencode(&[], "my_get"), None);
+    }
+    #[test]
+    fn project_files_up_to_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let cwd = root.join("packages/api");
+        std::fs::create_dir_all(cwd.join(".opencode")).unwrap();
+        std::fs::create_dir_all(root.join(".opencode")).unwrap();
+        for (file, server) in [
+            ("opencode.json", "outside"),
+            ("repo/opencode.json", "top"),
+            ("repo/.opencode/opencode.jsonc", "folder"),
+            ("repo/packages/opencode.jsonc", "between"),
+            ("repo/packages/api/.opencode/opencode.json", "here"),
+        ] {
+            std::fs::write(
+                dir.path().join(file),
+                json!({"mcp":{server:{}}}).to_string(),
+            )
+            .unwrap();
+        }
+        let names = servers(cwd.to_str().unwrap(), root.to_str());
+        for server in ["top", "folder", "between", "here"] {
+            assert!(names.iter().any(|n| n == server), "{server}");
+        }
+        assert!(!names.iter().any(|n| n == "outside"));
+    }
+    #[test]
+    fn sanitized_server_names() {
+        let names = [
+            "my.server".to_string(),
+            "@acme/db".into(),
+            "\u{1F600}".into(),
+        ];
+        assert_eq!(
+            opencode(&names, "my_server_get").as_deref(),
+            Some("mcp__my_server__get")
+        );
+        assert_eq!(
+            opencode(&names, "_acme_db_get").as_deref(),
+            Some("mcp___acme_db__get")
+        );
+        assert_eq!(opencode(&names, "___get").as_deref(), Some("mcp______get"));
+        assert_eq!(opencode(&names, "my.server_get"), None);
     }
 }

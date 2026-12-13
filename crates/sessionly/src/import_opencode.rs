@@ -1990,7 +1990,9 @@ pub(crate) fn session(db: &Path, id: &str) -> Result<(Vec<Value>, Option<Facts>)
     let mut usage = Vec::new();
     let mut acc = Acc::default();
     let cwd = meta.directory.clone();
-    let repo_root = worktree(&conn, id)?.unwrap_or_else(|| cwd.clone());
+    let worktree = worktree(&conn, id)?;
+    let servers = crate::mcp::servers(&cwd, worktree.as_deref());
+    let repo_root = worktree.unwrap_or_else(|| cwd.clone());
     let mut children = Vec::new();
     for child_id in ids.iter().skip(1) {
         let child = load_meta(&conn, child_id)?;
@@ -2000,7 +2002,7 @@ pub(crate) fn session(db: &Path, id: &str) -> Result<(Vec<Value>, Option<Facts>)
     let kept = files_of_children((id, &messages), &children, &cwd, &repo_root);
     let no_lines = HashMap::new();
     let first = Place {
-        servers: &crate::mcp::servers(&cwd),
+        servers: &servers,
         cwd: &cwd,
         root: &repo_root,
         child_lines: &no_lines,

@@ -297,6 +297,15 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
         />
         {data.notes.map(
           (note) =>
+            note.code === "context_pending" && (
+              <p className="muted" key={note.code}>
+                {count(note.sessions)} {note.sessions === 1 ? "session is" : "sessions are"} still being read after an upgrade, and {note.sessions === 1 ? "its" : "their"} starting
+                context is not known here yet.
+              </p>
+            ),
+        )}
+        {data.notes.map(
+          (note) =>
             note.code === "cost_floor" && (
               <p className="muted" key={`${note.code}/${note.tool}`}>
                 {count(note.sessions)} {toolName(note.tool)} {note.sessions === 1 ? "session is" : "sessions are"} left out of cost per kept line: the cost
