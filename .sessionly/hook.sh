@@ -1,7 +1,7 @@
 #!/bin/sh
 # Sessionly capture for cloud agent sessions. https://sessionly.dev
 #
-# Written by `sessionly install --repo` (sessionly 0.12.0). To update it,
+# Written by `sessionly install --repo` (sessionly 0.13.0). To update it,
 # run that again with a newer sessionly rather than editing it.
 #
 # The hooks in .claude/settings.json and .cursor/hooks.json run this on every
@@ -18,10 +18,10 @@
 #
 # It prints nothing and always exits 0, so it cannot block or change a session.
 
-VERSION=0.12.0
+VERSION=0.13.0
 BASE=https://github.com/KIvanow/sessionly/releases/download
-SHA256_X86_64=e2440193eb0e2a7851b559870226af59ed56a464dd46bf45608b273d7731f16f
-SHA256_AARCH64=6f060126c594a6bf9a9e9edc40a128179ac1368d269fe07dcb16d6d0a2faf677
+SHA256_X86_64=c9b68d5baeb7367a8fa3e9bb8b202a1a70b8548912a417bc1a12f0de26a225e0
+SHA256_AARCH64=c3bbda77624ab6e8385b518f12365abc7973b1f3fe6b3874b75e254f5fac8158
 
 case "${1:-}" in
   # Cursor's cloud also runs the hooks in .claude/settings.json. There the
