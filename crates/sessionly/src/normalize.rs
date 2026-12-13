@@ -53,8 +53,8 @@ pub fn build_with(
 ) -> Result<Option<Built>> {
     let mut events: Vec<Value> = Vec::new();
     crate::jsonl::for_each(raw_path, |record| events.push(record))?;
-    crate::changes::restore_starts(&mut events, &seen.unpaired);
-    crate::changes::add_seen(&mut events, &seen.changes);
+    crate::changes::restore_starts(&mut events, &seen.fallback_starts);
+    let applied = crate::changes::add_seen(&mut events, &seen.changes);
     let transcript_path = events
         .iter()
         .find_map(|e| e["payload"]["transcript_path"].as_str())
@@ -77,6 +77,10 @@ pub fn build_with(
     let Some((mut session, reviews)) = assemble(&events, facts.as_ref(), source) else {
         return Ok(None);
     };
+    session.counts.shell_capture = seen.coverage.clone().map(|mut stats| {
+        stats.recovered = applied.intersection(&seen.missing).count() as u64;
+        stats
+    });
     // Nothing was asked and no tool ran: an agent that was opened and closed
     // again, or the blank chat Cursor announces before anyone types.
     // One in which only a review ran is a session: a command Claude Code

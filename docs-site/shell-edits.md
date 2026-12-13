@@ -68,8 +68,10 @@ works in (a git worktree of its own, say).
 - Agents of one session running commands side by side, in one worktree or in several, are
   each counted. Where two run at once in the same worktree, what changes while both run is
   told once, with whichever ends first. On your own machine, where only what a command's text
-  spells out counts, each one is counted by its own text. A command whose end is never heard
-  of (one you turned down, say) is not counted, and does not hold up the others.
+  spells out counts, each one is counted by its own text. If Codex misses a command’s end,
+  Sessionly can still count matching lines in a file the command names as a destination
+  when a later snapshot confirms the edit. A real result with a diff replaces the
+  provisional evidence. Unconfirmed commands contribute no lines.
 - A home directory that is itself a git repository is not looked at on your own machine:
   that would be every file you have.
 - It applies to sessions captured by hooks. Sessions already recorded are not changed, and

@@ -513,6 +513,7 @@ struct Thread {
     last_at: Option<String>,
     /// When, in which turn, and what was asked.
     prompts: Vec<(String, Option<String>, String)>,
+    retained_turns: std::collections::BTreeSet<String>,
     /// When a turn ended, and which.
     stops: Vec<(String, Option<String>)>,
     calls: Vec<Call>,
@@ -768,6 +769,18 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
         }
         t.last_at = Some(at.to_string());
         let other_thread = |id: &Value| id.as_str().is_some_and(|id| id != thread);
+        if (kind == "turn_context"
+            || (kind == "event_msg"
+                && matches!(
+                    p["type"].as_str(),
+                    Some("task_started" | "turn_started" | "turn_complete" | "task_complete")
+                )))
+            && !other_thread(&p["thread_id"])
+        {
+            if let Some(id) = p["turn_id"].as_str() {
+                t.retained_turns.insert(id.to_owned());
+            }
+        }
         match kind {
             "turn_context" => {
                 if let Some(now) = p["model"].as_str() {
@@ -1602,7 +1615,11 @@ pub fn session(
             role => role,
         };
         let identity = json!({ "agent_id": agent_id, "agent_type": role });
-        out.push(first, "SubagentStart", identity.clone());
+        // Child prompts are not session prompts. Retain only their turn
+        // membership so a missing shell call can be restored safely.
+        let mut start = identity.clone();
+        start["retained_turns"] = json!(thread.retained_turns);
+        out.push(first, "SubagentStart", start);
         out.push(last, "SubagentStop", identity);
         push_calls(&thread, Some((&agent_id, role)), &mut out, &mut tool_models);
         let mut facts = SubagentFacts {
@@ -2169,6 +2186,31 @@ pub(crate) mod tests {
         // what the reviewer's tokens cost, and it is named for what it is
         assert!(s.reviews[0].estimated_cost_usd.is_some());
         assert_eq!(s.subagents[0].agent_type.as_deref(), Some("review"));
+    }
+
+    #[test]
+    fn restores_only_retained_child_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, child) = (sample(dir.path()), subagent(dir.path()));
+        write(
+            &child,
+            &[
+                meta(CHILD, json!({"parent_thread_id":MAIN})),
+                event(8, "task_started", json!({"turn_id":"only"})),
+                event(10, "task_complete", json!({"turn_id":"only"})),
+            ],
+        );
+        let (mut events, _) = session(&main, &[child], None).unwrap();
+        let starts=["only","removed"].map(|turn|json!({"hook":"PreToolUse","received_at":ts(9),"payload":{"session_id":CHILD,"turn_id":turn,"tool_use_id":turn,"tool_name":"Bash"}}));
+        let before = events.len();
+        crate::changes::restore_starts(&mut events, &starts);
+        assert_eq!(events.len(), before + 1);
+        let restored = events
+            .iter()
+            .find(|e| e["payload"]["tool_use_id"] == "only")
+            .unwrap();
+        assert_eq!(restored["payload"]["agent_id"], CHILD);
+        assert_eq!(restored["payload"]["session_id"], MAIN);
     }
 
     #[test]

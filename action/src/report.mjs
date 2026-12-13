@@ -303,11 +303,12 @@ export function renderMany(reported, server, failed = []) {
     "",
     "| Pull request | Lines added | By an agent | Share |",
     "|---|---:|---:|---:|",
-    ...reported.map(({ report, attribution: { now } }) => {
+    ...reported.map(({ report, attribution: { now, shell_capture } }) => {
       // A title is someone's text: nothing in it may end the cell or start a link.
       const title = (report.title ?? "").replace(/[|\[\]<>`\r\n]/g, " ").trim();
       const name = `#${report.number}${title ? ` ${title}` : ""}`;
-      return `| ${name} | ${count(now.lines)} | ${count(now.agent_lines)} | ${percent(now.agent_lines, now.lines)} |`;
+      const warning = shell_capture?.missing_ends > 0 ? " (incomplete shell capture)" : "";
+      return `| ${name}${warning} | ${count(now.lines)} | ${count(now.agent_lines)} | ${percent(now.agent_lines, now.lines)} |`;
     }),
     ...not,
   );

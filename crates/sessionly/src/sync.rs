@@ -274,7 +274,6 @@ fn build(
                 built = raw.map(read).transpose()?.flatten();
             }
             if let Some(built) = &mut built {
-                built.session.counts.shell_capture = captured.coverage;
                 if raw.is_some() || !subagent_raw.is_empty() {
                     built.session.counts.permission_requests =
                         permission_requests(raw.into_iter().chain(subagent_raw));

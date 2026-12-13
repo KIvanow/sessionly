@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { all, branchFor, fileOn, filesAt, FILES_AT_ONCE, github, rateLimited } from "../src/github.mjs";
 import { addedHashes, fileHashes, ignoring, lineHash } from "../src/lines.mjs";
 import { ask, eventName, MOST_AT_ONCE, MOST_FILES, run, send, wanted, whenOpened } from "../src/main.mjs";
-import { buildReport, feedbackOf, MARKER, render, roundAuthors } from "../src/report.mjs";
+import { buildReport, feedbackOf, MARKER, render, renderMany, roundAuthors } from "../src/report.mjs";
 import { noPolicy } from "./server.mjs";
 
 
@@ -941,5 +941,9 @@ test("a report warns about missing shell hooks without calling them lost lines",
   const text = render(build(), { ...ATTRIBUTION, shell_capture: { starts: 20, missing_ends: 4, recovered: 2 } });
   assert.match(text, /4 of 20 Codex shell commands/);
   assert.match(text, /recovered edits for 2/);
-  assert.doesNotMatch(render(build(), ATTRIBUTION), /missing completion/);
+  assert.doesNotMatch(render(build(), ATTRIBUTION), /Incomplete shell capture/);
+  const report = build();
+  const gap = { ...ATTRIBUTION, shell_capture: { starts: 2, missing_ends: 1 } };
+  const rows = renderMany([{ report, attribution: gap }, { report, attribution: ATTRIBUTION }]);
+  assert.equal(rows.match(/incomplete shell capture/gi)?.length, 1);
 });

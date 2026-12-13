@@ -196,7 +196,7 @@ struct Before {
 }
 
 /// A file one of the agent's file tools was seen at work on.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Edited {
     path: String,
@@ -958,7 +958,10 @@ fn shell(
             continue;
         }
         // One another answered by its text is answered by text again.
-        let by = by_text || look.marks[i].spoken;
+        // A checkpoint is provisional. Its own command's real end can still
+        // take the whole stretch, including changes with no textual match.
+        let own_checkpoint = mine.recovered && look.marks[i].seen.seq == mine.seen.seq;
+        let by = by_text || (look.marks[i].spoken && !own_checkpoint);
         match runs.last_mut() {
             Some((run, alike)) if *alike == by && run.last() == Some(&(i - 1)) => run.push(i),
             _ => runs.push((vec![i], by)),
@@ -1333,7 +1336,8 @@ fn patch_lines(patch: &str) -> Vec<Vec<String>> {
 #[derive(Default)]
 pub struct Captured {
     pub changes: HashMap<String, Value>,
-    pub unpaired: Vec<Value>,
+    pub fallback_starts: Vec<Value>,
+    pub missing: HashSet<String>,
     pub coverage: Option<crate::session::ShellCapture>,
 }
 
@@ -1344,14 +1348,15 @@ pub struct Captured {
 pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
     let mut seen = HashMap::new();
     let mut coverage = crate::session::ShellCapture::default();
-    let mut unpaired = Vec::new();
+    let mut fallback_starts = Vec::new();
+    let mut missing = HashSet::new();
     for path in paths {
         let mut starts = BTreeMap::new();
         let mut ends = HashSet::new();
         let mut recovered = HashMap::new();
-        let mut edits = Vec::new();
+        let mut edits = recovery::FileEdits::default();
         let _ = crate::jsonl::for_each(path, |record| {
-            recovery::edit(&record, &mut edits);
+            edits.observe(&record);
             let p = &record["payload"];
             if let Some(id) = p["tool_use_id"]
                 .as_str()
@@ -1391,25 +1396,31 @@ pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
         // Prefer a real diff or an explicit skip, never lose a checkpoint
         // just because an empty end arrived. An end that looked and found
         // nothing left of what was recovered says so (`changes`, empty).
-        starts.retain(|id, _| !ends.contains(id) || recovered.contains_key(id));
         if !starts.is_empty() {
-            recovery::retained(path, &starts, &mut recovered, edits);
+            recovery::retained(path, &starts, &ends, &mut recovered, edits);
         }
-        for (id, mut evidence) in recovered {
-            if let Some(start) = starts
+        for (id, start) in starts {
+            if let Some(mut evidence) = recovered
                 .remove(&id)
-                .filter(|_| !seen.contains_key(&id) && evidence["changes"].is_array())
+                .filter(|e| !seen.contains_key(&id) && e["changes"].is_array())
             {
-                unpaired.push(start);
                 evidence["recovered_edit"] = json!(true);
                 if !ends.contains(&id) {
-                    coverage.recovered += 1;
+                    missing.insert(id.clone());
                 }
-                seen.insert(id, evidence);
+                seen.insert(id.clone(), evidence);
+            }
+            // Keep the original start even when a real diff arrived. The
+            // rollout can still be missing the entire call or its end.
+            if seen
+                .get(&id)
+                .is_some_and(|s| s["changes"].as_array().is_some_and(|a| !a.is_empty()))
+            {
+                fallback_starts.push(start);
             }
         }
     }
-    unpaired.sort_by(|a, b| {
+    fallback_starts.sort_by(|a, b| {
         a["received_at"]
             .as_str()
             .cmp(&b["received_at"].as_str())
@@ -1420,7 +1431,8 @@ pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
             })
     });
     Captured {
-        unpaired,
+        fallback_starts,
+        missing,
         changes: seen,
         coverage: (coverage.starts > 0).then_some(coverage),
     }
@@ -1450,11 +1462,22 @@ pub fn restore_starts(events: &mut Vec<Value>, starts: &[Value]) {
             continue;
         };
         // A reverted or forked rollout may deliberately omit old turns.
-        let turn = start["payload"]["turn_id"].as_str();
-        if !events
-            .iter()
-            .any(|e| turn.is_some() && e["payload"]["prompt_id"].as_str() == turn)
-        {
+        let Some(turn) = start["payload"]["turn_id"].as_str() else {
+            continue;
+        };
+        let owner = &start["payload"]["session_id"];
+        if !events.iter().any(|e| {
+            let p = &e["payload"];
+            if owner == session {
+                p["agent_id"].is_null() && p["prompt_id"] == turn
+            } else {
+                p["agent_id"] == *owner
+                    && (p["prompt_id"] == turn
+                        || p["retained_turns"]
+                            .as_array()
+                            .is_some_and(|ids| ids.iter().any(|id| id == turn)))
+            }
+        }) {
             continue;
         }
         let mut start = start.clone();
@@ -1475,9 +1498,9 @@ pub fn restore_starts(events: &mut Vec<Value>, starts: &[Value]) {
 
 /// Prefer the transcript's end. An edit backed by a checkpoint can
 /// alternatively be attached to a start, without assuming success.
-pub fn add_seen(events: &mut [Value], seen: &HashMap<String, Value>) {
+pub fn add_seen(events: &mut [Value], seen: &HashMap<String, Value>) -> HashSet<String> {
     if seen.is_empty() {
-        return;
+        return HashSet::new();
     }
     let ended_ids: HashSet<String> = events
         .iter()
@@ -1510,17 +1533,24 @@ pub fn add_seen(events: &mut [Value], seen: &HashMap<String, Value>) {
         if !ended
             && (event["hook"] != "PreToolUse"
                 || ended_ids.contains(id)
-                || !said.contains_key("recovered_edit"))
+                || said
+                    .get("changes")
+                    .and_then(Value::as_array)
+                    .is_none_or(|a| a.is_empty()))
         {
             continue;
         }
         if !used.insert(id.to_string()) {
             continue;
         }
+        if !ended {
+            event["recovered_edit"] = json!(true);
+        }
         for (key, value) in said {
             event[key] = value.clone();
         }
     }
+    used
 }
 
 /// Whether an event may say what a shell command changed: the command's
@@ -1934,10 +1964,7 @@ mod tests {
             crate::capture::append(&path, format!("{start}\n{stop}\n").as_bytes()).unwrap();
             let captured = seen_in([&path].into_iter());
             let stats = captured.coverage.as_ref().unwrap();
-            assert_eq!(
-                (stats.starts, stats.missing_ends, stats.recovered),
-                (1, 1, 1)
-            );
+            assert_eq!((stats.starts, stats.missing_ends), (1, 1));
             let import = home.join("rollout.jsonl");
             let prompt = json!({"hook":"UserPromptSubmit","origin":"transcript","received_at":"2026-11-10T00:00:00Z",
                  "payload":{"session_id":"s1","prompt_id":"turn","prompt":"write"}});
@@ -1946,6 +1973,16 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(built.session.counts.lines_added, 1);
+            assert_eq!(
+                built
+                    .session
+                    .counts
+                    .shell_capture
+                    .as_ref()
+                    .unwrap()
+                    .recovered,
+                1
+            );
             assert_eq!(built.added_lines[0].hashes().count(), 1);
             assert_eq!(
                 built.session.tool_calls[0].status,
@@ -1954,16 +1991,24 @@ mod tests {
             // A reverted turn is absent from the rollout.
             let mut other = prompt.clone();
             other["payload"]["prompt_id"] = json!("other");
-            let mut events = vec![other];
-            restore_starts(&mut events, &captured.unpaired);
-            assert_eq!(events.len(), 1);
+            let excluded = home.join("excluded.jsonl");
+            fs::write(&excluded, format!("{other}\n")).unwrap();
+            let excluded = crate::normalize::build_with(&excluded, home, "codex", &captured)
+                .unwrap()
+                .unwrap();
+            assert!(excluded.session.tool_calls.is_empty());
+            assert_eq!(excluded.session.counts.shell_capture.unwrap().recovered, 0);
             let mut end = start.clone();
             end["hook"] = json!("PostToolUse");
             end["changes"] = said["recovered"]["a"]["changes"].clone();
             crate::capture::append(&path, format!("{end}\n").as_bytes()).unwrap();
             let captured = seen_in([&path].into_iter());
-            assert!(captured.unpaired.is_empty());
-            assert_eq!(captured.coverage.unwrap().missing_ends, 0);
+            let rebuilt = crate::normalize::build_with(&import, home, "codex", &captured)
+                .unwrap()
+                .unwrap();
+            assert_eq!(rebuilt.added_lines[0].hashes().count(), 1);
+            let coverage = rebuilt.session.counts.shell_capture.unwrap();
+            assert_eq!((coverage.missing_ends, coverage.recovered), (0, 0));
             let mut events = vec![start, end];
             add_seen(&mut events, &captured.changes);
             let hashes = crate::rewrite::added_lines_by_model(&events, &HashMap::new());
@@ -3529,7 +3574,7 @@ mod tests {
         let path = home.join("raw/codex/s1.jsonl");
         crate::capture::append(&path, format!("{start}\n{beside}\n{end}\n").as_bytes()).unwrap();
         let captured = seen_in([&path].into_iter());
-        assert!(captured.unpaired.is_empty());
+        assert!(captured.fallback_starts.is_empty());
         assert_eq!(captured.changes["a"], json!({ "changes": [] }));
         let mut events = vec![start, end];
         add_seen(&mut events, &captured.changes);
@@ -3588,6 +3633,7 @@ mod tests {
         // A read, whatever it is given and wherever it sends what it finds.
         assert!(!told(&format!("grep -i \"{line}\" src/a.py | tee out.log")));
         assert!(!told(&format!("rg -i '{line}' src/a.py > found.txt")));
+        assert!(!told(&format!("rg -F '{line} > src/a.py' src/a.py")));
         // A write to another file of the same name.
         assert!(!told(&format!("echo '{line}' > docs/a.py")));
         assert!(told(&format!("echo '{line}' > src/a.py")));
@@ -3666,8 +3712,125 @@ mod tests {
         fs::copy(&path, &other).unwrap();
         crate::capture::append(&path, format!("{patch}\n").as_bytes()).unwrap();
         assert!(seen_in([&path].into_iter()).changes.is_empty());
-        // Without the patch, the same looks tell the lines.
+        // A finished earlier patch and an unrelated later patch do not overlap.
+        for (hook, id, offset) in [
+            ("PreToolUse", "earlier", -6),
+            ("PostToolUse", "earlier", -5),
+            ("PostToolUse", "later-patch", 10),
+        ] {
+            patch["hook"] = json!(hook);
+            patch["payload"]["tool_use_id"] = json!(id);
+            patch["received_at"] =
+                json!((chrono::Utc::now() + chrono::Duration::seconds(offset)).to_rfc3339());
+            crate::capture::append(&other, format!("{patch}\n").as_bytes()).unwrap();
+        }
         fs::rename(data.join("snapshots/s1"), data.join("snapshots/s2")).unwrap();
         assert!(seen_in([&other].into_iter()).changes["old"]["changes"].is_array());
+    }
+    #[test]
+    fn an_unchanged_stop_allows_a_write_before_session_end() {
+        let repo = Repo::new();
+        let d = repo._home.path();
+        let at = Where::Machine { sure: true };
+        let start = codex_event(
+            &repo,
+            "PreToolUse",
+            "a",
+            "echo 'a substantial piece of text' > f.txt",
+        );
+        observe(d, &start, at);
+        let stop = json!({"source":"codex","session_id":"s1","hook":"Stop"});
+        assert!(observe(d, &stop, at).is_none());
+        repo.write("f.txt", "a substantial piece of text\n");
+        let end = json!({"source":"codex","session_id":"s1","hook":"SessionEnd"});
+        assert!(observe(d, &end, at).is_some(), "lost write after Stop");
+    }
+    #[test]
+    fn a_completed_command_owns_its_interval_on_replay() {
+        let repo = Repo::new();
+        let d = repo._home.path();
+        let at = Where::Machine { sure: false };
+        let a = codex_event(&repo, "PreToolUse", "a", "npm test");
+        let b = codex_event(
+            &repo,
+            "PreToolUse",
+            "b",
+            "echo 'a substantial piece of text' > f.txt",
+        );
+        observe(d, &a, at);
+        observe(d, &b, at);
+        repo.write("f.txt", "a substantial piece of text\n");
+        let mut end = codex_event(&repo, "PostToolUse", "a", "npm test");
+        end["changes"] = observe(d, &end, at).unwrap()["changes"].clone();
+        let path = d.join("raw/codex/s1.jsonl");
+        crate::capture::append(&path, format!("{a}\n{b}\n{end}\n").as_bytes()).unwrap();
+        let c = seen_in([&path].into_iter());
+        assert_eq!(c.changes.len(), 1, "{c:?}", c = c.changes);
+    }
+    #[test]
+    fn an_empty_late_completion_preserves_cached_changes() {
+        let repo = Repo::new();
+        let d = repo._home.path();
+        let at = Where::Machine { sure: true };
+        let a = codex_event(
+            &repo,
+            "PreToolUse",
+            "a",
+            "echo 'a substantial piece of text' > f.txt",
+        );
+        observe(d, &a, at);
+        repo.write("f.txt", "a substantial piece of text\n");
+        let b = codex_event(&repo, "PreToolUse", "b", "git status");
+        observe(d, &b, at);
+        let path = d.join("raw/codex/s1.jsonl");
+        crate::capture::append(&path, format!("{a}\n{b}\n").as_bytes()).unwrap();
+        assert!(seen_in([&path].into_iter()).changes.contains_key("a"));
+        let mut end = a.clone();
+        end["hook"] = json!("PostToolUse");
+        crate::capture::append(&path, format!("{end}\n").as_bytes()).unwrap();
+        assert!(
+            seen_in([&path].into_iter()).changes.contains_key("a"),
+            "lost sidecar"
+        );
+    }
+    #[test]
+    fn a_script_writing_a_different_path_does_not_match() {
+        let file =
+            json!({"path":"/repo/right/status.txt","lines":["+a substantial piece of text"]});
+        let cmd="python -c \"from pathlib import Path; Path('left/status.txt').write_text('a substantial piece of text')\"";
+        assert!(recovery::formatted(&file, cmd, &recovery::compact(cmd)).is_none());
+        for command in [
+            cmd.replace("left/", "right/"),
+            cmd.replace("Path('left/status.txt')", "p=Path('right/status.txt'); p"),
+            "node -e \"fs.writeFileSync('right/status.txt','a substantial piece of text')\""
+                .to_string(),
+        ] {
+            assert!(
+                recovery::formatted(&file, &command, &recovery::compact(&command)).is_some(),
+                "{command}"
+            );
+        }
+    }
+    #[test]
+    fn a_partial_checkpoint_does_not_limit_the_actual_completion_in_all_mode() {
+        let repo = Repo::new();
+        let d = repo._home.path();
+        let at = Where::Machine { sure: false };
+        let cmd = "echo 'a substantial piece of text' > f.txt; echo ok > b.txt; make test";
+        let a = codex_event(&repo, "PreToolUse", "a", cmd);
+        observe(d, &a, at);
+        repo.write("f.txt", "a substantial piece of text\n");
+        repo.write("b.txt", "ok\n");
+        let b = codex_event(&repo, "PreToolUse", "b", "git status");
+        assert!(observe(d, &b, at).is_some());
+        let end = codex_event(&repo, "PostToolUse", "a", cmd);
+        let result = observe(d, &end, at).unwrap();
+        assert_eq!(result["changes"].as_array().unwrap().len(), 2, "{result:?}");
+    }
+    #[test]
+    fn a_search_for_a_write_call_is_not_a_write() {
+        let file = json!({"path":"/repo/src/a.py","lines":["+stream.write(payload)"]});
+        let cmd = "rg -F 'stream.write(payload)' src/a.py";
+        assert!(recovery::formatted(&file, cmd, &recovery::compact(cmd)).is_none());
     }
 }

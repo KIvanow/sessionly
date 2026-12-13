@@ -100,7 +100,10 @@ read-only command or one still running.
 After upgrading, run `sessionly install` again to update the hook timing. To rebuild older
 sessions, run `sessionly sync --force` while the snapshots are still available. Sessionly
 keeps recovered patch lines locally under `raw/codex/recovered` so they survive snapshot
-cleanup. It cannot reconstruct an edit from command text alone or from today's working
+cleanup. For historical recovery, Sessionly compares a command’s starting snapshot
+with the very next snapshot in the same worktree. It reuses previously saved evidence,
+including edits recovered by earlier versions. A rebuild without that cache may recover
+fewer edits, especially after snapshot cleanup. It cannot reconstruct an edit from command text alone or from today's working
 tree. Uploads follow the same content and line-hash settings as other shell edits.
 
 **Codex does not run a new or changed hook until you have approved it.** After `sessionly

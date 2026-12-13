@@ -1075,8 +1075,8 @@ async function claimsFor(db: OrgDb, report: Matched, coverage?: Map<string, Shel
   if (coverage) {
     for (const row of rows) {
       if (row.source !== "codex" || !row.capture) continue;
-      const stats = json<ShellCapture>(row.capture);
-      if (stats && [stats.starts, stats.missing_ends, stats.recovered].every(Number.isSafeInteger) &&
+      const stats = { starts: 0, missing_ends: 0, recovered: 0, ...json<Partial<ShellCapture>>(row.capture) };
+      if ([stats.starts, stats.missing_ends, stats.recovered].every(Number.isSafeInteger) &&
           stats.starts > 0 && stats.recovered >= 0 && stats.recovered <= stats.missing_ends && stats.missing_ends <= stats.starts) {
         coverage.set(sessionKey({ machine_id: row.machine_id, source: row.source, session_id: row.session_id }), stats);
       }
@@ -2286,7 +2286,8 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
  */
 export async function matchedBy(db: OrgDb, key: SessionKey, { hold = false }: { hold?: boolean } = {}): Promise<string | null> {
   const [row] = await db.query<{ by: string | null }>(
-    `SELECT md5(jsonb_build_array(payload->'lines', ${SESSION_EMAIL}, repo, branch, runtime, started_at, primary_model)::text) AS by FROM sessions
+    `SELECT md5(jsonb_build_array(payload->'lines', ${SESSION_EMAIL}, repo, branch, runtime, started_at,
+             ended_at, primary_model, payload #> '{session,counts,shell_capture}')::text) AS by FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4${hold ? " FOR UPDATE" : ""}`,
     [db.orgId, key.machine_id, key.source, key.session_id],
   );

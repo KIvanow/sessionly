@@ -9,9 +9,9 @@ pub(super) fn compact(s: &str) -> String {
     s.chars().filter(|c| !c.is_ascii_whitespace()).collect()
 }
 
-/// The simple commands of a shell command's text, each as its words: split
+/// Check redirects and in-place edits in simple commands. Split
 /// at `|`, `;`, `&` and line ends that no quote holds.
-fn simple_commands(command: &str) -> Vec<Vec<&str>> {
+fn shell_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
     let mut parts = Vec::new();
     let (mut from, mut quote, mut escaped) = (0, None, false);
     for (i, c) in command.char_indices() {
@@ -23,6 +23,15 @@ fn simple_commands(command: &str) -> Vec<Vec<&str>> {
             (None | Some('"'), '\\') => escaped = true,
             (None, '\'' | '"') => quote = Some(c),
             (Some(q), c) if q == c => quote = None,
+            (None, '>') => {
+                if command[i + 1..]
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|word| names(&word))
+                {
+                    return true;
+                }
+            }
             (None, '|' | ';' | '&' | '\n') => {
                 parts.push(&command[from..i]);
                 from = i + 1;
@@ -31,10 +40,10 @@ fn simple_commands(command: &str) -> Vec<Vec<&str>> {
         }
     }
     parts.push(&command[from..]);
-    parts
-        .into_iter()
-        .map(|part| part.split_whitespace().collect())
-        .collect()
+    parts.into_iter().any(|part| {
+        let words: Vec<_> = part.split_whitespace().collect();
+        writes_its_files(&words).is_some_and(|at| words[at + 1..].iter().any(&names))
+    })
 }
 
 /// Whether a simple command is one that writes the files it is given: `tee`,
@@ -58,6 +67,99 @@ fn writes_its_files(words: &[&str]) -> Option<usize> {
     (program == "tee" || words[at + 1..].iter().any(in_place)).then_some(at)
 }
 
+/// Recognize literal destinations in common inline scripts. A mention of
+/// a filename elsewhere in the script is insufficient evidence.
+fn script_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
+    fn literal(expr: &str) -> Option<&str> {
+        let expr = expr.trim();
+        let expr = expr
+            .strip_prefix("Path(")
+            .or_else(|| expr.strip_prefix("pathlib.Path("))
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(expr)
+            .trim();
+        let quote = expr.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let path = expr.strip_prefix(quote)?.strip_suffix(quote)?;
+        (!path.is_empty() && !path.contains(quote)).then_some(path)
+    }
+    let Some((program, args)) = command.trim().split_once(char::is_whitespace) else {
+        return false;
+    };
+    let program = Path::new(program).file_name().and_then(|s| s.to_str());
+    if program == Some("apply_patch") {
+        return args.lines().any(|line| {
+            ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+                .iter()
+                .any(|prefix| line.strip_prefix(prefix).is_some_and(|s| names(&s)))
+        });
+    }
+    if !matches!(program, Some("python" | "python3" | "node" | "nodejs")) {
+        return false;
+    }
+    let args = args.trim_start();
+    let script = if let Some(source) = args
+        .strip_prefix("-c ")
+        .or_else(|| args.strip_prefix("-e "))
+    {
+        source.trim().trim_matches(['\'', '"'])
+    } else if args.lines().next().is_some_and(|line| line.contains("<<")) {
+        args.split_once('\n').map_or("", |(_, body)| body)
+    } else {
+        return false;
+    };
+    let mut vars = HashMap::new();
+    for line in script.split([';', '\n']).map(str::trim) {
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            if let Some(path) = literal(value) {
+                vars.insert(key, path);
+            } else {
+                vars.remove(key);
+            }
+        }
+        let matches = |expr: &str| {
+            literal(expr)
+                .or_else(|| vars.get(expr.trim()).copied())
+                .is_some_and(|s| names(&s))
+        };
+        for method in [".write_text(", ".write_bytes("] {
+            if line
+                .split_once(method)
+                .is_some_and(|(receiver, _)| matches(receiver))
+            {
+                return true;
+            }
+        }
+        for func in [
+            "fs.writeFileSync(",
+            "fs.writeFile(",
+            "writeFile(",
+            "writeFileSync(",
+            "write_file(",
+        ] {
+            if line
+                .strip_prefix(func)
+                .and_then(|s| s.split_once(','))
+                .is_some_and(|(arg, _)| matches(arg))
+            {
+                return true;
+            }
+        }
+        if let Some((arg, rest)) = line
+            .strip_prefix("with ")
+            .unwrap_or(line)
+            .strip_prefix("open(")
+            .and_then(|s| s.split_once(','))
+        {
+            let mode = rest.split([',', ')']).next().and_then(literal);
+            if mode.is_some_and(|m| m.contains(['w', 'a', 'x'])) && matches(arg) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn formatted(file: &Value, command: &str, text: &str) -> Option<Value> {
     let path = Path::new(file["path"].as_str()?);
     let name = path.file_name()?.to_str()?;
@@ -65,6 +167,9 @@ pub(super) fn formatted(file: &Value, command: &str, text: &str) -> Option<Value
     // plainly: `> docs/notes.md` is not a write to `src/notes.md`.
     let names = |word: &&str| {
         let word = word.trim_matches(['\'', '"', ';']);
+        if word.is_empty() {
+            return false;
+        }
         let named = Path::new(word.strip_prefix("./").unwrap_or(word));
         let plain = !word.contains(['$', '~', '`'])
             && !named
@@ -78,20 +183,7 @@ pub(super) fn formatted(file: &Value, command: &str, text: &str) -> Option<Value
         }
     };
     // A read such as grep '...' file > log is not a write to file.
-    let redirect = command
-        .split('>')
-        .skip(1)
-        .any(|s| s.split_whitespace().next().is_some_and(|word| names(&word)));
-    let script = command.contains(name)
-        && [".write", "write_file", "writeFile", "apply_patch"]
-            .iter()
-            .any(|hint| command.contains(hint));
-    let in_place = || {
-        simple_commands(command).iter().any(|words| {
-            writes_its_files(words).is_some_and(|at| words[at + 1..].iter().any(names))
-        })
-    };
-    if !(redirect || script || in_place()) || text.len() < TELLING {
+    if text.len() < TELLING || !(shell_writes(command, names) || script_writes(command, names)) {
         return None;
     }
     let lines = file["lines"].as_array()?;
@@ -190,10 +282,12 @@ fn evidence(
         .iter()
         .filter_map(|file| {
             let path = place(Path::new(file["path"].as_str()?));
-            if edited
-                .iter()
-                .any(|e| Path::new(&e.path) == path && (e.at >= before.at || e.open))
-            {
+            if edited.iter().any(|e| {
+                Path::new(&e.path) == path
+                    && e.at <= after.at
+                    && (e.at >= before.at
+                        || (e.open && before.at.saturating_sub(e.at) < EDIT_LASTS_MS))
+            }) {
                 return None;
             }
             formatted(file, &open.command, &text)
@@ -207,7 +301,7 @@ fn evidence(
 ///
 /// The stretch is then one answered for by a command's text: a command at
 /// work beside it answers for it by its own text, not whole, or the lines
-/// would be told twice. So does the command itself, should its end come.
+/// would be told twice. Its own end can replace the provisional answer.
 pub(super) fn next(git: &Git<'_>, look: &mut Look, edited: &[Edited]) -> Option<Value> {
     let [.., before, after] = look.marks.as_mut_slice() else {
         return None;
@@ -255,6 +349,11 @@ pub(super) fn checkpoint(dir: &Path, state: &mut State, now: u64) -> Option<Valu
                 continue;
             }
         };
+        // An unchanged turn boundary is not the final look. The process
+        // may write before SessionEnd or the next shell command starts.
+        if tree == open.seen.tree && head == open.seen.head {
+            continue;
+        }
         state.looks += 1;
         let seen = Seen {
             tree,
@@ -279,38 +378,64 @@ pub(super) fn checkpoint(dir: &Path, state: &mut State, now: u64) -> Option<Valu
     (!recovered.is_empty()).then(|| json!({"recovered":recovered}))
 }
 
-/// A file tool's event in a capture, as `observe` notes it for the session
-/// while it runs: what the session remembers of them it forgets in time,
-/// and the capture does not. A tool seen to start is taken to be at work for
-/// as long as one never seen to end is.
-pub(super) fn edit(record: &Value, edits: &mut Vec<Edited>) {
-    let p = &record["payload"];
-    let tool = p["tool_name"].as_str().unwrap_or_default();
-    let ended = match record["hook"].as_str().map(str::to_lowercase).as_deref() {
-        Some("pretooluse") => false,
-        Some("posttooluse" | "posttoolusefailure" | "afterfileedit") => true,
-        _ => return,
-    };
-    if tool.is_empty()
-        || tool == TURN_TOOL
-        || SHELL_TOOLS.contains(&tool)
-        || READ_ONLY.contains(&tool)
-    {
-        return;
+/// Hook events can arrive out of order. Pair by call and path before
+/// deciding whether a file tool was active between the two snapshots.
+#[derive(Default)]
+pub(super) struct FileEdits {
+    calls: HashMap<(String, PathBuf), (Option<u64>, Option<u64>)>,
+}
+
+impl FileEdits {
+    pub(super) fn observe(&mut self, record: &Value) {
+        let p = &record["payload"];
+        let tool = p["tool_name"].as_str().unwrap_or_default();
+        let ended = match record["hook"].as_str().map(str::to_lowercase).as_deref() {
+            Some("pretooluse") => false,
+            Some("posttooluse" | "posttoolusefailure" | "afterfileedit") => true,
+            _ => return,
+        };
+        if tool.is_empty()
+            || tool == TURN_TOOL
+            || SHELL_TOOLS.contains(&tool)
+            || READ_ONLY.contains(&tool)
+        {
+            return;
+        }
+        let Some(at) = record["received_at"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
+        else {
+            return;
+        };
+        let id = p["tool_use_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("unpaired:{}", self.calls.len()));
+        for path in named_in(p).1 {
+            let pair = self.calls.entry((id.clone(), path)).or_default();
+            if ended {
+                pair.1 = Some(at);
+            } else {
+                pair.0 = Some(at);
+            }
+        }
     }
-    let at = record["received_at"]
-        .as_str()
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .and_then(|at| u64::try_from(at.timestamp_millis()).ok());
-    let Some(at) = at else {
-        return;
-    };
-    for path in named_in(p).1 {
-        edits.push(Edited {
-            path: path.to_string_lossy().into_owned(),
-            at: if ended { at } else { at + EDIT_LASTS_MS },
-            open: false,
-        });
+
+    fn overlapping(&self, from: u64, to: u64) -> Vec<Edited> {
+        self.calls
+            .iter()
+            .filter_map(|((_, path), &(start, end))| {
+                let first = start.or(end)?;
+                let last = end.unwrap_or_else(|| first.saturating_add(EDIT_LASTS_MS));
+                (first <= to && last >= from).then(|| Edited {
+                    path: place(path).to_string_lossy().into_owned(),
+                    at: from,
+                    open: false,
+                })
+            })
+            .collect()
     }
 }
 
@@ -319,14 +444,15 @@ pub(super) fn edit(record: &Value, edits: &mut Vec<Edited>) {
 /// Persist verified lines beside the raw capture so trimming the snapshots
 /// cannot erase them from the next rebuild. What is sure never to be found
 /// is kept there too, for this version, and not worked out at each rebuild.
-/// `edits` are the capture's own file tool events (see `edit`).
+/// `edits` are the capture's own file tool events.
 pub(super) fn retained(
     path: &Path,
     missing: &BTreeMap<String, Value>,
+    ends: &HashSet<String>,
     saved: &mut HashMap<String, Value>,
-    edits: Vec<Edited>,
+    edits: FileEdits,
 ) {
-    const VERSION: &str = env!("CARGO_PKG_VERSION");
+    const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-intervals-2");
     let (Some(parent), Some(name), Some(stem)) =
         (path.parent(), path.file_name(), path.file_stem())
     else {
@@ -353,7 +479,7 @@ pub(super) fn retained(
     let mut left: HashSet<&str> = missing
         .keys()
         .map(String::as_str)
-        .filter(|id| !saved.contains_key(*id) && !never.contains(*id))
+        .filter(|id| !ends.contains(*id) && !saved.contains_key(*id) && !never.contains(*id))
         .collect();
     if left.is_empty()
         || !dir.is_dir()
@@ -361,7 +487,7 @@ pub(super) fn retained(
     {
         return;
     }
-    let Some(mut state) = fs::read(dir.join("state.json"))
+    let Some(state) = fs::read(dir.join("state.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<State>(&b).ok())
     else {
@@ -371,8 +497,6 @@ pub(super) fn retained(
         let row = json!({"id":id,"evidence":evidence,"by":VERSION});
         crate::capture::append(&cache, format!("{row}\n").as_bytes()).is_ok()
     };
-    // By the names the file system knows them by, as the session's own are.
-    let mut edits = Some(edits);
     let deadline = Instant::now() + BUDGET;
     // Git that gave no answer may give one at the next rebuild.
     let mut unknown = false;
@@ -388,6 +512,8 @@ pub(super) fn retained(
             // that follows its start's, or, once the rolling history was
             // trimmed, a start still outstanding that was the very next.
             let after = match look.marks.iter().position(|m| m.seen.seq == open.seen.seq) {
+                // A different completion already accounted for this interval.
+                Some(at) if look.marks[at].told => continue,
                 Some(at) => match look.marks.get(at + 1) {
                     Some(next) => Some(&next.seen),
                     // No look since: there may be one yet.
@@ -415,13 +541,9 @@ pub(super) fn retained(
                 unknown = true;
                 break 'roots;
             }
-            if let Some(edits) = edits.take() {
-                state.edited.extend(edits.into_iter().map(|mut edit| {
-                    edit.path = place(Path::new(&edit.path)).to_string_lossy().into_owned();
-                    edit
-                }));
-            }
-            match evidence(&git, open, after, &state.edited) {
+            let mut active = edits.overlapping(open.seen.at, after.at);
+            active.extend(state.edited.iter().filter(|e| !e.open).cloned());
+            match evidence(&git, open, after, &active) {
                 Ok(Some(said)) => {
                     if keep(&open.id, Some(&said)) {
                         saved.insert(open.id.clone(), said);
