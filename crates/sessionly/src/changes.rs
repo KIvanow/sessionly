@@ -3833,4 +3833,49 @@ mod tests {
         let cmd = "rg -F 'stream.write(payload)' src/a.py";
         assert!(recovery::formatted(&file, cmd, &recovery::compact(cmd)).is_none());
     }
+
+    #[test]
+    fn a_write_is_known_wherever_in_a_command_it_is() {
+        let line = "total = compute(items)";
+        let told = |command: &str| {
+            let file =
+                json!({ "path": "/r/src/a.py", "status": "M", "lines": [format!("+{line}")] });
+            recovery::formatted(&file, command, &recovery::compact(command)).is_some()
+        };
+        let script = format!("from pathlib import Path\np=Path('a.py');s=p.read_text().replace('x','{line}')\np.write_text(s)");
+        // A script run after going somewhere, or with something set for it.
+        assert!(told(&format!("cd src; python3 - <<'PY'\n{script}\nPY")));
+        assert!(told(&format!(
+            "cd src && uv run python - <<'PY'\n{script}\nPY"
+        )));
+        assert!(told(&format!(
+            "PYTHONPATH=. python3 -c \"open('src/a.py','w').write('{line}')\""
+        )));
+        assert!(told(&format!(
+            "python3 - <<'PY'\nf = open('src/a.py', 'w', encoding='utf-8')\nf.write('{line}')\nPY"
+        )));
+        assert!(told(&format!("python3 - <<'PY'\nwith open('src/a.py', 'w', encoding='utf-8') as f:\n    f.write('{line}')\nPY")));
+        assert!(told(&format!(
+            "node -e \"require('fs').writeFileSync('src/a.py', '{line}')\""
+        )));
+        // One that only reads it, or writes another.
+        assert!(!told(&format!(
+            "cd src; python3 - <<'PY'\nprint(open('a.py').read().count('{line}'))\nPY"
+        )));
+        assert!(!told(&format!(
+            "cd src; python3 - <<'PY'\nopen('b.py', 'w').write('{line}')\nPY"
+        )));
+        // A heredoc's text is not shell: its apostrophe opens no quote,
+        assert!(told(&format!(
+            "cat > notes.txt <<'EOF'\nit's the first\nEOF\ncat > src/a.py <<'EOF'\n{line}\nEOF"
+        )));
+        // and what it says of a file writes nothing to it.
+        assert!(!told(&format!(
+            "cat > notes.txt <<'EOF'\n{line} > src/a.py\nsed -i s/x/y/ src/a.py\nEOF"
+        )));
+        // A word given with `<<<` has no body to pass over.
+        assert!(told(&format!(
+            "grep -c x <<< \"$text\"\necho '{line}' > src/a.py"
+        )));
+    }
 }

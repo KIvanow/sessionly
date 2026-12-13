@@ -9,41 +9,76 @@ pub(super) fn compact(s: &str) -> String {
     s.chars().filter(|c| !c.is_ascii_whitespace()).collect()
 }
 
-/// Check redirects and in-place edits in simple commands. Split
-/// at `|`, `;`, `&` and line ends that no quote holds.
-fn shell_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
-    let mut parts = Vec::new();
-    let (mut from, mut quote, mut escaped) = (0, None, false);
-    for (i, c) in command.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
+/// The simple commands of a shell text, each from its start to the `|`,
+/// `;`, `&` or line end that ends it, and the words it redirects to. A quote
+/// holds any of these, and a heredoc's body is text, not shell: an
+/// apostrophe in one opens no quote, and a `>` in one redirects nothing.
+fn shell_parts(command: &str) -> (Vec<std::ops::Range<usize>>, Vec<&str>) {
+    let bytes = command.as_bytes();
+    let (mut parts, mut targets) = (Vec::new(), Vec::new());
+    // The words that end the heredocs begun on this line.
+    let mut ends: Vec<&str> = Vec::new();
+    let (mut from, mut quote, mut i) = (0, None, 0);
+    while i < bytes.len() {
+        let c = bytes[i];
         match (quote, c) {
-            (None | Some('"'), '\\') => escaped = true,
-            (None, '\'' | '"') => quote = Some(c),
+            (None | Some(b'"'), b'\\') => i += 1,
+            (None, b'\'' | b'"') => quote = Some(c),
             (Some(q), c) if q == c => quote = None,
-            (None, '>') => {
-                if command[i + 1..]
-                    .split_whitespace()
+            // Not `<<<`, which gives a word and has no body.
+            (None, b'<')
+                if bytes.get(i + 1) == Some(&b'<')
+                    && bytes.get(i + 2) != Some(&b'<')
+                    && (i == 0 || bytes[i - 1] != b'<') =>
+            {
+                let word = command[i + 2..]
+                    .trim_start_matches(['-', ' ', '\t'])
+                    .split(|c: char| c.is_whitespace() || ";|&<>()".contains(c))
                     .next()
-                    .is_some_and(|word| names(&word))
-                {
-                    return true;
+                    .unwrap_or_default()
+                    .trim_matches(['\'', '"', '\\']);
+                if !word.is_empty() {
+                    ends.push(word);
                 }
+                i += 1;
             }
-            (None, '|' | ';' | '&' | '\n') => {
-                parts.push(&command[from..i]);
+            (None, b'>') => {
+                let word = command[i + 1..].trim_start_matches(['>', '|']);
+                targets.extend(word.split_whitespace().next());
+            }
+            (None, b'|' | b';' | b'&' | b'\n') => {
+                parts.push(from..i);
                 from = i + 1;
+                if c == b'\n' {
+                    for end in ends.drain(..) {
+                        while from < bytes.len() {
+                            let line = command[from..].lines().next().unwrap_or_default();
+                            from = (from + line.len() + 1).min(bytes.len());
+                            if line.trim() == end {
+                                break;
+                            }
+                        }
+                    }
+                    i = from;
+                    continue;
+                }
             }
             _ => {}
         }
+        i += 1;
     }
-    parts.push(&command[from..]);
-    parts.into_iter().any(|part| {
-        let words: Vec<_> = part.split_whitespace().collect();
-        writes_its_files(&words).is_some_and(|at| words[at + 1..].iter().any(&names))
-    })
+    parts.push(from.min(bytes.len())..bytes.len());
+    (parts, targets)
+}
+
+/// Check redirects and in-place edits in simple commands.
+fn shell_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
+    let (parts, targets) = shell_parts(command);
+    targets.iter().any(&names)
+        || parts.into_iter().any(|part| {
+            let words: Vec<_> = command[part].split_whitespace().collect();
+            writes_its_files(&words).is_some_and(|at| words[at + 1..].iter().any(&names))
+        })
 }
 
 /// Whether a simple command is one that writes the files it is given: `tee`,
@@ -70,6 +105,27 @@ fn writes_its_files(words: &[&str]) -> Option<usize> {
 /// Recognize literal destinations in common inline scripts. A mention of
 /// a filename elsewhere in the script is insufficient evidence.
 fn script_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
+    // Wherever in the command it is run: after `cd src &&`, with a variable
+    // set for it, through `uv run`.
+    shell_parts(command).0.into_iter().any(|part| {
+        let run = command[part].split_whitespace().find(|word| {
+            let sets = word.split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            let through = [
+                "env", "sudo", "exec", "time", "command", "uv", "poetry", "pipenv", "run",
+            ];
+            !sets && !through.contains(word)
+        });
+        run.is_some_and(|program| {
+            let after = program.as_ptr() as usize - command.as_ptr() as usize + program.len();
+            script_run_writes(program, &command[after..], &names)
+        })
+    })
+}
+
+/// As `script_writes`, for one program and all that follows it.
+fn script_run_writes(program: &str, args: &str, names: &impl Fn(&&str) -> bool) -> bool {
     fn literal(expr: &str) -> Option<&str> {
         let expr = expr.trim();
         let expr = expr
@@ -82,9 +138,6 @@ fn script_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
         let path = expr.strip_prefix(quote)?.strip_suffix(quote)?;
         (!path.is_empty() && !path.contains(quote)).then_some(path)
     }
-    let Some((program, args)) = command.trim().split_once(char::is_whitespace) else {
-        return false;
-    };
     let program = Path::new(program).file_name().and_then(|s| s.to_str());
     if program == Some("apply_patch") {
         return args.lines().any(|line| {
@@ -130,27 +183,29 @@ fn script_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
                 return true;
             }
         }
+        // Called on whatever has it: `fs`, `require('fs')`, `fs.promises`.
         for func in [
-            "fs.writeFileSync(",
-            "fs.writeFile(",
-            "writeFile(",
             "writeFileSync(",
+            "writeFile(",
+            "appendFileSync(",
+            "appendFile(",
             "write_file(",
         ] {
             if line
-                .strip_prefix(func)
-                .and_then(|s| s.split_once(','))
+                .split_once(func)
+                .and_then(|(_, s)| s.split_once(','))
                 .is_some_and(|(arg, _)| matches(arg))
             {
                 return true;
             }
         }
-        if let Some((arg, rest)) = line
-            .strip_prefix("with ")
-            .unwrap_or(line)
-            .strip_prefix("open(")
-            .and_then(|s| s.split_once(','))
-        {
+        // Opened to be written, as `with open(…) as f:` or `f = open(…)`.
+        let opened = line.strip_prefix("with ").unwrap_or(line);
+        let opened = match opened.split_once('=') {
+            Some((_, value)) if value.trim_start().starts_with("open(") => value.trim_start(),
+            _ => opened,
+        };
+        if let Some((arg, rest)) = opened.strip_prefix("open(").and_then(|s| s.split_once(',')) {
             let mode = rest.split([',', ')']).next().and_then(literal);
             if mode.is_some_and(|m| m.contains(['w', 'a', 'x'])) && matches(arg) {
                 return true;

@@ -2286,8 +2286,13 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
  */
 export async function matchedBy(db: OrgDb, key: SessionKey, { hold = false }: { hold?: boolean } = {}): Promise<string | null> {
   const [row] = await db.query<{ by: string | null }>(
+    // The day it ended, not the moment: a session at work ends later with every upload, and a
+    // pull request asks only whether that was within days of its opening. Nor how many shell
+    // commands it has begun, which grows the same way: those whose end is missing, and recovered.
     `SELECT md5(jsonb_build_array(payload->'lines', ${SESSION_EMAIL}, repo, branch, runtime, started_at,
-             ended_at, primary_model, payload #> '{session,counts,shell_capture}')::text) AS by FROM sessions
+             (ended_at AT TIME ZONE 'UTC')::date, primary_model,
+             payload #> '{session,counts,shell_capture,missing_ends}',
+             payload #> '{session,counts,shell_capture,recovered}')::text) AS by FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4${hold ? " FOR UPDATE" : ""}`,
     [db.orgId, key.machine_id, key.source, key.session_id],
   );
