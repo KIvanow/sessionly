@@ -580,8 +580,9 @@ pub struct Upload {
     /// The lines the agent added, as hashes, so a server can tell which lines
     /// of a pull request an agent wrote. Sent only when that is switched on
     /// (`sessionly settings --line-hashes on`); empty otherwise.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub lines: Vec<AddedLines>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<AddedLines>")]
+    pub lines: Option<Vec<AddedLines>>,
     /// The rewrite measurement as it was 1, 7 and 30 days after the session
     /// ended, for each of those ages it has reached and was measured at.
     /// Left out while there is none.

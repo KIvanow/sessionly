@@ -9,52 +9,86 @@ pub(super) fn compact(s: &str) -> String {
     s.chars().filter(|c| !c.is_ascii_whitespace()).collect()
 }
 
-/// The simple commands of a shell text, each from its start to the `|`,
-/// `;`, `&` or line end that ends it, and the words it redirects to. A quote
-/// holds any of these, and a heredoc's body is text, not shell: an
-/// apostrophe in one opens no quote, and a `>` in one redirects nothing.
-fn shell_parts(command: &str) -> (Vec<std::ops::Range<usize>>, Vec<&str>) {
+/// Keep each program's redirects and heredoc separate from later commands.
+#[derive(Default)]
+struct Simple<'a> {
+    text: &'a str,
+    targets: Vec<&'a str>,
+    body: Option<&'a str>,
+}
+
+fn shell_parts(command: &str) -> Vec<Simple<'_>> {
     let bytes = command.as_bytes();
-    let (mut parts, mut targets) = (Vec::new(), Vec::new());
-    // The words that end the heredocs begun on this line.
-    let mut ends: Vec<&str> = Vec::new();
+    let mut parts = Vec::new();
+    let mut part = Simple::default();
+    let mut ends = Vec::new();
     let (mut from, mut quote, mut i) = (0, None, 0);
+    let mut arithmetic = 0usize;
     while i < bytes.len() {
         let c = bytes[i];
         match (quote, c) {
             (None | Some(b'"'), b'\\') => i += 1,
             (None, b'\'' | b'"') => quote = Some(c),
             (Some(q), c) if q == c => quote = None,
-            // Not `<<<`, which gives a word and has no body.
+            (None, b'#') if i == from || bytes[i - 1].is_ascii_whitespace() => {
+                part.text = &command[from..i];
+                i += command[i..].find('\n').unwrap_or(bytes.len() - i);
+                from = i;
+                continue;
+            }
+            (None, b'(') if arithmetic > 0 || bytes.get(i + 1) == Some(&b'(') => arithmetic += 1,
+            (None, b')') if arithmetic > 0 => arithmetic -= 1,
+            (None, _) if arithmetic > 0 => {}
             (None, b'<')
                 if bytes.get(i + 1) == Some(&b'<')
                     && bytes.get(i + 2) != Some(&b'<')
                     && (i == 0 || bytes[i - 1] != b'<') =>
             {
-                let word = command[i + 2..]
-                    .trim_start_matches(['-', ' ', '\t'])
+                let rest = &command[i + 2..];
+                let tabs = rest.starts_with('-');
+                let word = rest
+                    .strip_prefix('-')
+                    .unwrap_or(rest)
+                    .trim_start_matches([' ', '\t'])
                     .split(|c: char| c.is_whitespace() || ";|&<>()".contains(c))
                     .next()
                     .unwrap_or_default()
                     .trim_matches(['\'', '"', '\\']);
                 if !word.is_empty() {
-                    ends.push(word);
+                    ends.push((parts.len(), word, tabs));
                 }
                 i += 1;
             }
             (None, b'>') => {
-                let word = command[i + 1..].trim_start_matches(['>', '|']);
-                targets.extend(word.split_whitespace().next());
+                let word = command[i + 1..]
+                    .trim_start_matches(['>', '|', ' ', '\t'])
+                    .split(|c: char| c.is_whitespace() || ";|&<>".contains(c))
+                    .next()
+                    .unwrap_or_default();
+                if !word.is_empty() {
+                    part.targets.push(word);
+                }
             }
             (None, b'|' | b';' | b'&' | b'\n') => {
-                parts.push(from..i);
+                if part.text.is_empty() {
+                    part.text = &command[from..i];
+                }
+                parts.push(std::mem::take(&mut part));
                 from = i + 1;
                 if c == b'\n' {
-                    for end in ends.drain(..) {
-                        while from < bytes.len() {
-                            let line = command[from..].lines().next().unwrap_or_default();
-                            from = (from + line.len() + 1).min(bytes.len());
-                            if line.trim() == end {
+                    for (index, end, tabs) in ends.drain(..) {
+                        let start = from;
+                        for line in command[start..].split_inclusive('\n') {
+                            let bare = line.strip_suffix('\n').unwrap_or(line);
+                            let delimiter = if tabs {
+                                bare.trim_start_matches('\t')
+                            } else {
+                                bare
+                            };
+                            let before = from;
+                            from += line.len();
+                            if delimiter == end {
+                                parts[index].body = Some(&command[start..before]);
                                 break;
                             }
                         }
@@ -67,28 +101,96 @@ fn shell_parts(command: &str) -> (Vec<std::ops::Range<usize>>, Vec<&str>) {
         }
         i += 1;
     }
-    parts.push(from.min(bytes.len())..bytes.len());
-    (parts, targets)
+    if part.text.is_empty() {
+        part.text = &command[from..];
+    }
+    parts.push(part);
+    parts
 }
 
-/// Check redirects and in-place edits in simple commands.
-fn shell_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
-    let (parts, targets) = shell_parts(command);
-    targets.iter().any(&names)
-        || parts.into_iter().any(|part| {
-            let words: Vec<_> = command[part].split_whitespace().collect();
-            writes_its_files(&words).is_some_and(|at| words[at + 1..].iter().any(&names))
-        })
+/// Skip shell assignments and common launchers, never arbitrary arguments.
+fn program(words: &[&str]) -> Option<usize> {
+    words.iter().position(|word| {
+        let sets = word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        !sets
+            && ![
+                "env", "sudo", "exec", "time", "command", "uv", "poetry", "pipenv", "run",
+            ]
+            .contains(word)
+    })
+}
+
+fn writes_path(command: &str, path: &Path) -> bool {
+    let mut dir = PathBuf::new();
+    for part in shell_parts(command) {
+        let names = |word: &&str| {
+            let word = word.trim_matches(['\'', '"']);
+            if word.is_empty() {
+                return false;
+            }
+            let named = Path::new(word.strip_prefix("./").unwrap_or(word));
+            if word.contains(['$', '~', '`'])
+                || named
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return named
+                    .file_name()
+                    .is_some_and(|n| Some(n) == path.file_name());
+            }
+            let named = dir.join(named);
+            path.ends_with(&named) || (named.is_absolute() && place(&named) == place(path))
+        };
+        if part.targets.iter().any(&names) {
+            return true;
+        }
+        let words: Vec<_> = part.text.split_whitespace().collect();
+        let Some(at) = program(&words) else {
+            continue;
+        };
+        let executable = words[at];
+        let args = &words[at + 1..];
+        if writes_its_files(executable, args) && args.iter().any(&names) {
+            return true;
+        }
+        let after = executable.as_ptr() as usize - part.text.as_ptr() as usize + executable.len();
+        if script_run_writes(executable, &part.text[after..], part.body, &names) {
+            return true;
+        }
+        if executable == "cd" {
+            if let Some(to) = args.last() {
+                let to = to.trim_matches(['\'', '"']);
+                if to.contains(['$', '~', '`']) {
+                    dir.clear();
+                } else {
+                    for item in Path::new(to).components() {
+                        match item {
+                            std::path::Component::ParentDir => {
+                                dir.pop();
+                            }
+                            std::path::Component::CurDir => {}
+                            _ => dir.push(item),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Whether a simple command is one that writes the files it is given: `tee`,
 /// or `sed`, `perl` or `ruby` told to edit in place. `grep -i` reads.
-fn writes_its_files(words: &[&str]) -> Option<usize> {
-    let at = words.iter().position(|word| {
-        let program = Path::new(word).file_name().and_then(|n| n.to_str());
-        matches!(program, Some("tee" | "sed" | "gsed" | "perl" | "ruby"))
-    })?;
-    let program = Path::new(words[at]).file_name()?.to_str()?;
+fn writes_its_files(executable: &str, args: &[&str]) -> bool {
+    let program = Path::new(executable).file_name().and_then(|n| n.to_str());
+    if program == Some("tee") {
+        return true;
+    }
+    if !matches!(program, Some("sed" | "gsed" | "perl" | "ruby")) {
+        return false;
+    }
     let in_place = |flag: &&str| {
         if flag.starts_with("--") {
             return flag.starts_with("--in-place");
@@ -99,33 +201,58 @@ fn writes_its_files(words: &[&str]) -> Option<usize> {
             !letters.starts_with(['M', 'I', 'e']) && letters.contains('i')
         })
     };
-    (program == "tee" || words[at + 1..].iter().any(in_place)).then_some(at)
+    args.iter().any(in_place)
 }
 
-/// Recognize literal destinations in common inline scripts. A mention of
-/// a filename elsewhere in the script is insufficient evidence.
-fn script_writes(command: &str, names: impl Fn(&&str) -> bool) -> bool {
-    // Wherever in the command it is run: after `cd src &&`, with a variable
-    // set for it, through `uv run`.
-    shell_parts(command).0.into_iter().any(|part| {
-        let run = command[part].split_whitespace().find(|word| {
-            let sets = word.split_once('=').is_some_and(|(name, _)| {
-                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            });
-            let through = [
-                "env", "sudo", "exec", "time", "command", "uv", "poetry", "pipenv", "run",
-            ];
-            !sets && !through.contains(word)
-        });
-        run.is_some_and(|program| {
-            let after = program.as_ptr() as usize - command.as_ptr() as usize + program.len();
-            script_run_writes(program, &command[after..], &names)
-        })
-    })
+/// Split only at statement boundaries outside strings and comments. The
+/// original quoted operands are needed to identify literal destinations.
+fn statements(script: &str, js: bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = script.char_indices().peekable();
+    let mut quote = None;
+    while let Some((i, c)) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        let next = chars.peek().map(|(_, c)| *c);
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+        } else if c == ';' || c == '\n' {
+            out.push(script[start..i].trim());
+            start = i + 1;
+        } else if (!js && c == '#') || (js && c == '/' && next == Some('/')) {
+            out.push(script[start..i].trim());
+            start = chars
+                .find(|(_, c)| *c == '\n')
+                .map_or(script.len(), |(i, _)| i + 1);
+        } else if js && c == '/' && next == Some('*') {
+            chars.next();
+            start = script.len();
+            while let Some((_, c)) = chars.next() {
+                if c == '*' && chars.peek().is_some_and(|(_, c)| *c == '/') {
+                    start = chars.next().unwrap().0 + 1;
+                    break;
+                }
+            }
+        }
+    }
+    out.push(script[start..].trim());
+    out
 }
 
-/// As `script_writes`, for one program and all that follows it.
-fn script_run_writes(program: &str, args: &str, names: &impl Fn(&&str) -> bool) -> bool {
+/// Recognize literal destinations in one interpreter invocation only.
+fn script_run_writes(
+    program: &str,
+    args: &str,
+    body: Option<&str>,
+    names: &impl Fn(&&str) -> bool,
+) -> bool {
     fn literal(expr: &str) -> Option<&str> {
         let expr = expr.trim();
         let expr = expr
@@ -140,7 +267,7 @@ fn script_run_writes(program: &str, args: &str, names: &impl Fn(&&str) -> bool) 
     }
     let program = Path::new(program).file_name().and_then(|s| s.to_str());
     if program == Some("apply_patch") {
-        return args.lines().any(|line| {
+        return body.unwrap_or(args).lines().any(|line| {
             ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
                 .iter()
                 .any(|prefix| line.strip_prefix(prefix).is_some_and(|s| names(&s)))
@@ -150,18 +277,23 @@ fn script_run_writes(program: &str, args: &str, names: &impl Fn(&&str) -> bool) 
         return false;
     }
     let args = args.trim_start();
-    let script = if let Some(source) = args
-        .strip_prefix("-c ")
-        .or_else(|| args.strip_prefix("-e "))
-    {
-        source.trim().trim_matches(['\'', '"'])
-    } else if args.lines().next().is_some_and(|line| line.contains("<<")) {
-        args.split_once('\n').map_or("", |(_, body)| body)
+    let js = matches!(program, Some("node" | "nodejs"));
+    let script = if let Some(source) = args.strip_prefix(if js { "-e " } else { "-c " }) {
+        let source = source.trim();
+        let Some(q) = source.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+            return false;
+        };
+        let Some(source) = source.strip_prefix(q).and_then(|s| s.strip_suffix(q)) else {
+            return false;
+        };
+        source
+    } else if let Some(body) = body {
+        body
     } else {
         return false;
     };
     let mut vars = HashMap::new();
-    for line in script.split([';', '\n']).map(str::trim) {
+    for line in statements(script, js) {
         if let Some((key, value)) = line.split_once('=') {
             let key = key.trim();
             if let Some(path) = literal(value) {
@@ -193,6 +325,16 @@ fn script_run_writes(program: &str, args: &str, names: &impl Fn(&&str) -> bool) 
         ] {
             if line
                 .split_once(func)
+                .filter(|(prefix, _)| {
+                    let receiver = prefix.trim_start_matches("await ").trim_start();
+                    receiver.is_empty()
+                        || (receiver.ends_with('.')
+                            && (receiver.starts_with("require('fs').")
+                                || receiver.starts_with("require(\"fs\").")
+                                || receiver
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_'))))
+                })
                 .and_then(|(_, s)| s.split_once(','))
                 .is_some_and(|(arg, _)| matches(arg))
             {
@@ -217,28 +359,7 @@ fn script_run_writes(program: &str, args: &str, names: &impl Fn(&&str) -> bool) 
 
 pub(super) fn formatted(file: &Value, command: &str, text: &str) -> Option<Value> {
     let path = Path::new(file["path"].as_str()?);
-    let name = path.file_name()?.to_str()?;
-    // By as much of its path as the command gives, where it gives it
-    // plainly: `> docs/notes.md` is not a write to `src/notes.md`.
-    let names = |word: &&str| {
-        let word = word.trim_matches(['\'', '"', ';']);
-        if word.is_empty() {
-            return false;
-        }
-        let named = Path::new(word.strip_prefix("./").unwrap_or(word));
-        let plain = !word.contains(['$', '~', '`'])
-            && !named
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir));
-        if plain {
-            // In full, it may name the checkout through a link.
-            path.ends_with(named) || (named.is_absolute() && place(named) == place(path))
-        } else {
-            named.file_name().is_some_and(|n| n == name)
-        }
-    };
-    // A read such as grep '...' file > log is not a write to file.
-    if text.len() < TELLING || !(shell_writes(command, names) || script_writes(command, names)) {
+    if text.len() < TELLING || !writes_path(command, path) {
         return None;
     }
     let lines = file["lines"].as_array()?;
@@ -307,10 +428,10 @@ pub(super) fn formatted(file: &Value, command: &str, text: &str) -> Option<Value
 fn evidence(
     git: &Git<'_>,
     open: &Open,
+    before: &Seen,
     after: &Seen,
     edited: &[Edited],
 ) -> Result<Option<Value>, Stop> {
-    let before = &open.seen;
     if open.command.is_empty()
         || open.id.is_empty()
         || !open.running(after.at)
@@ -368,7 +489,7 @@ pub(super) fn next(git: &Git<'_>, look: &mut Look, edited: &[Edited]) -> Option<
     if before.seen.tree == after.seen.tree || open.command.is_empty() {
         return None;
     }
-    let said = evidence(git, open, &after.seen, edited).ok()??;
+    let said = evidence(git, open, &open.seen, &after.seen, edited).ok()??;
     open.recovered = true;
     before.spoken = true;
     Some(json!({"recovered":{(open.id.clone()):said}}))
@@ -381,12 +502,13 @@ pub(super) fn checkpoint(dir: &Path, state: &mut State, now: u64) -> Option<Valu
         let Some(open) = look.open.last_mut() else {
             continue;
         };
+        let Some(last) = look.marks.last() else {
+            continue;
+        };
         if !open.running(now)
             || open.command.is_empty()
-            || look
-                .marks
-                .last()
-                .is_none_or(|m| m.seen.seq != open.seen.seq)
+            || open.recovered
+            || (last.seen.seq != open.seen.seq && last.retry_for != Some(open.seen.seq))
         {
             continue;
         }
@@ -406,7 +528,7 @@ pub(super) fn checkpoint(dir: &Path, state: &mut State, now: u64) -> Option<Valu
         };
         // An unchanged turn boundary is not the final look. The process
         // may write before SessionEnd or the next shell command starts.
-        if tree == open.seen.tree && head == open.seen.head {
+        if tree == last.seen.tree && head == last.seen.head {
             continue;
         }
         state.looks += 1;
@@ -416,15 +538,16 @@ pub(super) fn checkpoint(dir: &Path, state: &mut State, now: u64) -> Option<Valu
             at: now,
             seq: state.looks,
         };
-        if let Ok(Some(said)) = evidence(&git, open, &seen, &state.edited) {
+        if let Ok(Some(said)) = evidence(&git, open, &last.seen, &seen, &state.edited) {
             recovered.insert(open.id.clone(), said);
             open.recovered = true;
-            // Its start's, the last look so far: see `next`.
+            // Only the interval since the last checkpoint has evidence.
             if let Some(start) = look.marks.last_mut() {
                 start.spoken = true;
             }
         }
         look.marks.push(Mark {
+            retry_for: (!open.recovered).then_some(open.seen.seq),
             seen,
             ..Mark::default()
         });
@@ -507,7 +630,7 @@ pub(super) fn retained(
     saved: &mut HashMap<String, Value>,
     edits: FileEdits,
 ) {
-    const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-intervals-2");
+    const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-intervals-3");
     let (Some(parent), Some(name), Some(stem)) =
         (path.parent(), path.file_name(), path.file_stem())
     else {
@@ -598,7 +721,7 @@ pub(super) fn retained(
             }
             let mut active = edits.overlapping(open.seen.at, after.at);
             active.extend(state.edited.iter().filter(|e| !e.open).cloned());
-            match evidence(&git, open, after, &active) {
+            match evidence(&git, open, &open.seen, after, &active) {
                 Ok(Some(said)) => {
                     if keep(&open.id, Some(&said)) {
                         saved.insert(open.id.clone(), said);

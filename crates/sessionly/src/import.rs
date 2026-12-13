@@ -490,7 +490,7 @@ impl AgentHomes {
 
 /// Raised when an importer reads more, or differently, from the same files,
 /// so that sessions imported by an older binary are imported again.
-const IMPORT_VERSION: u64 = 13;
+const IMPORT_VERSION: u64 = 14;
 
 /// The source file, its size, the importer's version and the stamp of the
 /// session's name recorded in an import file's first record.

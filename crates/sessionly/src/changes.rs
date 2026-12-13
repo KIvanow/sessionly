@@ -166,6 +166,9 @@ struct Mark {
     told: bool,
     /// A command answered for it by its text: the others answer by theirs.
     spoken: bool,
+    /// An inconclusive live checkpoint can be compared to the next
+    /// checkpoint for this command, without skipping over other commands.
+    retry_for: Option<u64>,
 }
 
 /// A shell command seen to begin.
@@ -960,7 +963,9 @@ fn shell(
         // One another answered by its text is answered by text again.
         // A checkpoint is provisional. Its own command's real end can still
         // take the whole stretch, including changes with no textual match.
-        let own_checkpoint = mine.recovered && look.marks[i].seen.seq == mine.seen.seq;
+        let own_checkpoint = mine.recovered
+            && (look.marks[i].seen.seq == mine.seen.seq
+                || look.marks[i].retry_for == Some(mine.seen.seq));
         let by = by_text || (look.marks[i].spoken && !own_checkpoint);
         match runs.last_mut() {
             Some((run, alike)) if *alike == by && run.last() == Some(&(i - 1)) => run.push(i),
@@ -1337,6 +1342,7 @@ fn patch_lines(patch: &str) -> Vec<Vec<String>> {
 pub struct Captured {
     pub changes: HashMap<String, Value>,
     pub fallback_starts: Vec<Value>,
+    completed_at: HashMap<String, chrono::DateTime<chrono::FixedOffset>>,
     pub missing: HashSet<String>,
     pub coverage: Option<crate::session::ShellCapture>,
 }
@@ -1349,6 +1355,7 @@ pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
     let mut seen = HashMap::new();
     let mut coverage = crate::session::ShellCapture::default();
     let mut fallback_starts = Vec::new();
+    let mut completed_at = HashMap::new();
     let mut missing = HashSet::new();
     for path in paths {
         let mut starts = BTreeMap::new();
@@ -1373,6 +1380,11 @@ pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
                     }
                     Some("PostToolUse" | "PostToolUseFailure") => {
                         ends.insert(id.to_owned());
+                        if record["changes"].is_array() {
+                            if let Some(at) = event_time(&record) {
+                                completed_at.insert(id.to_owned(), at);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -1432,9 +1444,32 @@ pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
     });
     Captured {
         fallback_starts,
+        completed_at,
         missing,
         changes: seen,
         coverage: (coverage.starts > 0).then_some(coverage),
+    }
+}
+
+fn event_time(event: &Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(event["received_at"].as_str()?).ok()
+}
+
+impl Captured {
+    /// Only line accounting needs the actual completion order. Leave tool
+    /// identity, status and start time as reported by the rollout.
+    pub fn order_for_rewrite(&self, events: &mut [Value]) {
+        let completion = |event: &Value| {
+            if event["hook"] != "PreToolUse" || event["recovered_edit"] != true {
+                return None;
+            }
+            self.completed_at
+                .get(event["payload"]["tool_use_id"].as_str()?)
+                .copied()
+        };
+        if !self.completed_at.is_empty() && events.iter().any(|e| completion(e).is_some()) {
+            events.sort_by_cached_key(|e| completion(e).or_else(|| event_time(e)));
+        }
     }
 }
 
@@ -3728,7 +3763,28 @@ mod tests {
         assert!(seen_in([&other].into_iter()).changes["old"]["changes"].is_array());
     }
     #[test]
-    fn an_unchanged_stop_allows_a_write_before_session_end() {
+    fn replay_uses_the_raw_completion_time_for_a_missing_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("calls.jsonl");
+        let event = |id: &str, hook: &str, second: u8| json!({"hook":hook,"received_at":format!("2026-11-10T00:00:0{second}Z"),"payload":{"tool_name":"Bash","tool_use_id":id}});
+        let start = event("a", "PreToolUse", 1);
+        let mut remove = event("b", "PostToolUse", 2);
+        remove["changes"] =
+            json!([{"path":"file","status":"M","lines":["-a substantial piece of text"]}]);
+        let mut add = event("a", "PostToolUse", 3);
+        add["changes"] =
+            json!([{"path":"file","status":"M","lines":["+a substantial piece of text"]}]);
+        fs::write(&path, format!("{start}\n{remove}\n{add}\n")).unwrap();
+        let captured = seen_in([&path].into_iter());
+        let mut events = vec![start, remove];
+        add_seen(&mut events, &captured.changes);
+        captured.order_for_rewrite(&mut events);
+        let lines = crate::rewrite::added_lines_by_model(&events, &HashMap::new());
+        assert_eq!(lines[0].hashes().count(), 1);
+    }
+
+    #[test]
+    fn an_inconclusive_stop_allows_a_write_before_session_end() {
         let repo = Repo::new();
         let d = repo._home.path();
         let at = Where::Machine { sure: true };
@@ -3740,6 +3796,8 @@ mod tests {
         );
         observe(d, &start, at);
         let stop = json!({"source":"codex","session_id":"s1","hook":"Stop"});
+        assert!(observe(d, &stop, at).is_none());
+        repo.write("unrelated.txt", "not the pending command\n");
         assert!(observe(d, &stop, at).is_none());
         repo.write("f.txt", "a substantial piece of text\n");
         let end = json!({"source":"codex","session_id":"s1","hook":"SessionEnd"});
@@ -3873,7 +3931,28 @@ mod tests {
         assert!(!told(&format!(
             "cat > notes.txt <<'EOF'\n{line} > src/a.py\nsed -i s/x/y/ src/a.py\nEOF"
         )));
-        // A word given with `<<<` has no body to pass over.
+        // A write has to be executed and name this destination.
+        for command in [
+            "cd docs && python3 -c \"open('a.py','w').write('total = compute(items)')\"",
+            "cd src && python3 -c 'pass'\ncat > notes <<'EOF'\nopen('a.py','w').write('total = compute(items)')\nEOF",
+            "node -e \"// fs.writeFileSync('src/a.py', 'total = compute(items)')\"",
+            "node -e 'console.log(`Example; fs.writeFileSync(\"src/a.py\", \"total = compute(items)\")`)'",
+            "node -e \"/* fs.writeFileSync('src/a.py', 'total = compute(items)') */\"",
+            "cat > notes <<'EOF'\n  EOF\ntotal = compute(items) > src/a.py\nEOF",
+            "printf '%s' tee src/a.py 'total = compute(items)'",
+            "printf '%s' 'total = compute(items)' # > src/a.py",
+        ] {
+            assert!(!told(command), "{command}");
+        }
+        assert!(told(
+            "(( n = 1 << 2 ))\necho 'total = compute(items)' > src/a.py"
+        ));
+        assert!(told(
+            "# use <<EOF\necho 'total = compute(items)' > src/a.py"
+        ));
+        assert!(told(
+            "cat <<-EOF\n\tEOF\necho 'total = compute(items)' > src/a.py"
+        ));
         assert!(told(&format!(
             "grep -c x <<< \"$text\"\necho '{line}' > src/a.py"
         )));

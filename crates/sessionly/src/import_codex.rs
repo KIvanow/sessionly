@@ -1072,11 +1072,14 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
 /// the model's for the same command in the same turn is that command seen
 /// twice. Each item stands for one call.
 fn drop_shell_calls_kept_as_items(t: &mut Thread) {
-    let mut ran: HashMap<(Option<String>, String), usize> = HashMap::new();
-    for part in t.parts.iter().filter(|p| p.tool == "Bash") {
+    // Pair repeated commands in order. Keep the item's result and the
+    // function ID used by Codex hooks so replay can find the same call.
+    let mut ran: HashMap<_, Vec<_>> = HashMap::new();
+    for part in t.parts.iter_mut().rev().filter(|p| p.tool == "Bash") {
         let command = part.input["command"].as_str().unwrap_or_default();
-        *ran.entry((part.turn.clone(), command.to_string()))
-            .or_default() += 1;
+        ran.entry((part.turn.clone(), command.to_string()))
+            .or_default()
+            .push(part);
     }
     t.calls.retain(|call| {
         if !matches!(
@@ -1087,9 +1090,14 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
         }
         let (_, input) = canonical(call);
         let command = input["command"].as_str().unwrap_or_default().to_string();
-        match ran.get_mut(&(call.turn.clone(), command)) {
-            Some(left) if *left > 0 => {
-                *left -= 1;
+        match ran
+            .get_mut(&(call.turn.clone(), command))
+            .and_then(Vec::pop)
+        {
+            Some(part) => {
+                if !call.id.is_empty() {
+                    part.id.clone_from(&call.id);
+                }
                 false
             }
             _ => true,
@@ -2705,6 +2713,11 @@ pub(crate) mod tests {
         ids.dedup();
         assert_eq!(ids.len(), 6, "{ids:?}");
         assert!(ids.iter().all(|id| !id.is_empty()));
+        assert!(ids.contains(&"c1") && ids.contains(&"c2"));
+        let mut events = events;
+        let start = json!({"hook":"PreToolUse","received_at":ts(2),"payload":{"session_id":MAIN,"turn_id":"t1","tool_use_id":"c1","tool_name":"Bash"}});
+        crate::changes::restore_starts(&mut events, &[start]);
+        assert_eq!(tool_names(&events, "PreToolUse"), ["Bash"; 6]);
     }
 
     #[test]

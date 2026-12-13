@@ -2192,9 +2192,9 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
   if (!s?.repo) return [];
   const added = json<{ path?: string; hashes?: string[] }[] | null>(s.lines) ?? [];
   const hashes = [...new Set(added.flatMap((lines) => lines.hashes ?? []))];
-  // None at all says nothing of the lines it had (sent without them, as an
-  // older sessionly does): what pull requests have of it stays.
-  if (hashes.length === 0) return [];
+  // Only an explicit empty list withdraws previous credit. Legacy uploads
+  // can omit lines or send file metadata without sharing any hashes.
+  if (s.lines == null || (added.length > 0 && hashes.length === 0)) return [];
   // Shared: uploads do not wait for each other, only for a report under way.
   await db.query(`SELECT pg_advisory_xact_lock_shared(hashtext($1))`, [`sessionly-pull-sessions:${db.orgId}`]);
   const recent = (p = "") => `(${p}state = 'open' OR coalesce(${p}merged_at, ${p}closed_at, ${p}updated_at) >= now() - interval '14 days')`;
@@ -2212,7 +2212,7 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
   // Which have one of its lines is asked of the database, file by file below.
   const has = (column: string) =>
     `EXISTS (SELECT 1 FROM jsonb_array_elements(${column}) AS f, jsonb_array_elements_text(f->'hashes') AS h WHERE h = ANY($7::text[]))`;
-  const rows = await db.query(
+  const rows = hashes.length === 0 ? [] : await db.query(
     `SELECT repo, number, updated_at, first_files, last_files FROM pull_requests
      WHERE org_id = $1 AND committers IS NOT NULL
        AND (repo = $2 OR head_repo = $2 OR coalesce(aliases, '[]'::jsonb) ? $2)
@@ -2221,7 +2221,7 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
        AND ($3::timestamptz IS NULL OR coalesce(merged_at, closed_at) IS NULL OR $3::timestamptz <= coalesce(merged_at, closed_at))
        AND (committers = '[]'::jsonb OR ($5::text IS NOT NULL AND committers ? $5::text) OR ($6::text IS NOT NULL AND head_ref = $6::text))
        AND (head_ref IS NULL OR head_ref = '' OR $8::text IS NULL OR head_ref = $8::text OR $9::timestamptz IS NULL
-            OR created_at IS NULL OR created_at <= $9::timestamptz + make_interval(days => $10::int))
+            OR created_at IS NULL OR created_at <= $9::timestamptz + make_interval(hours => 24 * $10::int))
        AND (${has("last_files")} OR ${has("first_files")})`,
     [db.orgId, s.repo, started, LOOK_BACK_DAYS, kept, branch, hashes, s.branch || null, iso(s.ended_at), OTHER_BRANCH_DAYS],
   );
@@ -2286,13 +2286,10 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
  */
 export async function matchedBy(db: OrgDb, key: SessionKey, { hold = false }: { hold?: boolean } = {}): Promise<string | null> {
   const [row] = await db.query<{ by: string | null }>(
-    // The day it ended, not the moment: a session at work ends later with every upload, and a
-    // pull request asks only whether that was within days of its opening. Nor how many shell
-    // commands it has begun, which grows the same way: those whose end is missing, and recovered.
+    // The cross-branch cutoff is an instant. The displayed capture ratio
+    // also depends on starts, even if the missing count is unchanged.
     `SELECT md5(jsonb_build_array(payload->'lines', ${SESSION_EMAIL}, repo, branch, runtime, started_at,
-             (ended_at AT TIME ZONE 'UTC')::date, primary_model,
-             payload #> '{session,counts,shell_capture,missing_ends}',
-             payload #> '{session,counts,shell_capture,recovered}')::text) AS by FROM sessions
+             ended_at, primary_model, payload #> '{session,counts,shell_capture}')::text) AS by FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4${hold ? " FOR UPDATE" : ""}`,
     [db.orgId, key.machine_id, key.source, key.session_id],
   );

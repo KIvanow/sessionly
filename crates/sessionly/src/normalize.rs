@@ -106,6 +106,7 @@ pub fn build_with(
         .iter()
         .filter_map(|c| Some((c.tool_use_id.as_str(), c.model.as_ref().or(main)?.as_str())))
         .collect();
+    seen.order_for_rewrite(&mut events);
     let added_lines = crate::rewrite::added_lines_by_model(&events, &models);
     Ok(Some(Built {
         session,

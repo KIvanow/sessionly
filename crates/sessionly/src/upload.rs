@@ -365,9 +365,11 @@ pub fn build(
         session: redact(session, content, &paths),
         rewrite: rewrite_measurement(ledger, session, &paths)?,
         lines: if line_hashes && content != Content::Local {
-            added_lines(ledger, session, &paths)?
+            // An empty measurement clears earlier credit. Disabled hashing
+            // omits the field altogether, as older collectors do.
+            Some(added_lines(ledger, session, &paths)?)
         } else {
-            Vec::new()
+            None
         },
         checkpoints: ledger.checkpoints_of(&session.session_id)?,
         outcomes: if outcomes {
@@ -1405,7 +1407,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
                 lines_surviving: 4,
                 ..Default::default()
             }),
-            lines: Vec::new(),
+            lines: None,
             checkpoints: Vec::new(),
             outcomes: Vec::new(),
         };
@@ -1427,7 +1429,7 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
                 ..Default::default()
             },
             rewrite: None,
-            lines: Vec::new(),
+            lines: None,
             checkpoints: Vec::new(),
             outcomes: Vec::new(),
         };
@@ -1586,12 +1588,14 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         ledger.upsert(&session, &built_from, &lines).unwrap();
 
         let off = build(&ledger, &session, Content::Metadata, false, true).unwrap();
-        assert!(off.lines.is_empty());
+        assert!(off.lines.is_none());
         assert!(!serde_json::to_string(&off).unwrap().contains("\"lines\""));
 
         let on = build(&ledger, &session, Content::Metadata, true, true).unwrap();
         let sent: Vec<_> = on
             .lines
+            .as_ref()
+            .unwrap()
             .iter()
             .map(|l| (l.path.as_str(), l.model.as_deref(), l.hashes.clone()))
             .collect();
@@ -1610,11 +1614,17 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             ]
         );
         assert_ne!(payload_hash(&on), payload_hash(&off));
+        ledger.upsert(&session, &built_from, &[]).unwrap();
+        let cleared = build(&ledger, &session, Content::Metadata, true, true).unwrap();
+        assert_eq!(
+            serde_json::to_value(cleared).unwrap()["lines"],
+            serde_json::json!([])
+        );
         // a record that stays on the machine carries none
         assert!(build(&ledger, &session, Content::Local, true, true)
             .unwrap()
             .lines
-            .is_empty());
+            .is_none());
     }
 
     #[test]
@@ -1722,6 +1732,8 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
         let as_before = |path: &str| relative_path(path, Some("/r/main"), home.as_deref());
         let sent: Vec<_> = upload
             .lines
+            .as_ref()
+            .unwrap()
             .iter()
             .map(|l| (l.path.clone(), l.hashes.len()))
             .collect();
