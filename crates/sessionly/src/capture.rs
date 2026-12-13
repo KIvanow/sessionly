@@ -181,6 +181,9 @@ fn where_it_runs(record: &mut Value) {
         return;
     };
     around(&data_dir, record);
+    if record["hook"] == "SessionEnd" && record["runtime"].is_null() {
+        crate::changes::forget(&data_dir, record);
+    }
     crate::worktrees::capture(&data_dir, record);
     installed_version(&data_dir, record, crate::paths::grok_home);
 }
@@ -263,11 +266,10 @@ fn around(data_dir: &Path, record: &mut Value) {
             Where::Sandbox
         }
         None => {
-            if text("hook") == "SessionEnd" {
-                crate::changes::forget(data_dir, record);
-            }
+            let boundary = text("source") == "codex"
+                && matches!(text("hook").as_str(), "Stop" | "StopFailure" | "SessionEnd");
             // Only tool events are looked at: the setting is not read for the rest.
-            if !record["payload"]["tool_name"].is_string() {
+            if !boundary && !record["payload"]["tool_name"].is_string() {
                 return;
             }
             let counted = crate::paths::config_path()

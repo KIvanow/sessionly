@@ -48,7 +48,7 @@
 //!   call returned.
 //! - Files git ignores are not looked at. New files over 1 MB are left out.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -57,6 +57,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::git::Stop;
+mod recovery;
 
 /// The shell tool as Claude Code and as Cursor name it.
 const SHELL_TOOLS: &[&str] = &["Bash", "Shell"];
@@ -199,6 +200,7 @@ struct Edited {
 
 /// One event, as far as it matters here.
 enum Event<'a> {
+    Checkpoint,
     /// A shell command began, or ended, in the repository at `root`. With
     /// `sure`, only what is sure to be the command's is counted, going by
     /// its text in `command`.
@@ -211,7 +213,10 @@ enum Event<'a> {
         sure: bool,
     },
     /// A file tool began, or ended, its work on a file.
-    Edit { path: PathBuf, ended: bool },
+    Edit {
+        path: PathBuf,
+        ended: bool,
+    },
 }
 
 /// Called with each captured tool event. For a shell command's start it
@@ -232,6 +237,21 @@ pub fn observe(data_dir: &Path, record: &Value, at: Where) -> Option<Value> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
     let p = &record["payload"];
+    let codex = record["source"] == "codex" && matches!(at, Where::Machine { .. });
+    if codex
+        && matches!(
+            record["hook"].as_str(),
+            Some("Stop" | "StopFailure" | "SessionEnd")
+        )
+    {
+        let dir = data_dir
+            .join("snapshots")
+            .join(crate::capture::file_stem(record["session_id"].as_str()));
+        if !dir.join("state.json").exists() {
+            return None;
+        }
+        return step(&dir, Event::Checkpoint, now, began, true);
+    }
     let ended = match record["hook"].as_str()?.to_lowercase().as_str() {
         "pretooluse" => false,
         "posttooluse" | "posttoolusefailure" | "afterfileedit" => true,
@@ -246,7 +266,7 @@ pub fn observe(data_dir: &Path, record: &Value, at: Where) -> Option<Value> {
             .join("snapshots")
             .join(crate::capture::file_stem(record["session_id"].as_str()));
         for path in named {
-            step(&dir, Event::Edit { path, ended }, now, began);
+            step(&dir, Event::Edit { path, ended }, now, began, false);
         }
         return None;
     }
@@ -298,7 +318,13 @@ pub fn observe(data_dir: &Path, record: &Value, at: Where) -> Option<Value> {
         }
     };
     let stem = crate::capture::file_stem(record["session_id"].as_str());
-    step(&data_dir.join("snapshots").join(stem), event, now, began)
+    step(
+        &data_dir.join("snapshots").join(stem),
+        event,
+        now,
+        began,
+        codex,
+    )
 }
 
 fn text(v: &Value) -> Option<&Path> {
@@ -588,7 +614,8 @@ fn others_at_work(dir: &Path, root: &Path, since: u64, now: u64) -> bool {
 /// short line says nothing either way, and goes with the rest of its file:
 /// `else:` or `}` is in any script, and in whatever a person saved meanwhile.
 fn spelled_out(files: Vec<Value>, command: &str) -> Vec<Value> {
-    let whole: std::collections::HashSet<&str> = command.lines().map(str::trim).collect();
+    let compact = recovery::compact(command);
+    let whole: HashSet<&str> = command.lines().map(str::trim).collect();
     let says = |line: &str| {
         let text = line[1..].trim();
         let length = text.chars().count();
@@ -607,7 +634,7 @@ fn spelled_out(files: Vec<Value>, command: &str) -> Vec<Value> {
             let told: Vec<bool> = added().filter_map(|line| says(line)).collect();
             let spelled = told.iter().filter(|told| **told).count();
             if spelled == 0 || spelled * 2 < told.len() {
-                return None;
+                return recovery::formatted(&file, command, &compact);
             }
             if told.contains(&false) {
                 let sure: Vec<&str> = added()
@@ -634,7 +661,7 @@ fn place(path: &Path) -> PathBuf {
 
 /// One event at `now` (in milliseconds), which was `began`, with `dir` to
 /// keep what is remembered.
-fn step(dir: &Path, event: Event, now: u64, began: Instant) -> Option<Value> {
+fn step(dir: &Path, event: Event, now: u64, began: Instant, codex: bool) -> Option<Value> {
     crate::paths::create_private_dir(dir).ok()?;
     // Hooks run in parallel: one at a time looks at the tree.
     let lock = File::create(dir.join("lock")).ok()?;
@@ -652,6 +679,7 @@ fn step(dir: &Path, event: Event, now: u64, began: Instant) -> Option<Value> {
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     let said = match event {
+        Event::Checkpoint => recovery::checkpoint(dir, &mut state, now),
         Event::Edit { path, ended } => {
             let path = place(&path).to_string_lossy().into_owned();
             state.edited.retain(|edited| edited.path != path);
@@ -669,12 +697,13 @@ fn step(dir: &Path, event: Event, now: u64, began: Instant) -> Option<Value> {
             command,
             sure,
         } => {
-            let command = ShellCommand {
+            let cmd = ShellCommand {
                 id,
                 text: command,
                 sure,
+                codex,
             };
-            shell(dir, &mut state, root, ended, command, now, began)
+            shell(dir, &mut state, root, ended, cmd, now, began)
         }
     };
     // File tools heard of long ago no longer matter, but to a command at
@@ -735,6 +764,7 @@ struct ShellCommand<'a> {
     /// What its start and end both name it by.
     id: &'a str,
     text: &'a str,
+    codex: bool,
     /// Only what is sure to be its, going by its text.
     sure: bool,
 }
@@ -846,7 +876,7 @@ fn shell(
         look.open.push(Open {
             id: command.id.to_string(),
             root: spelled,
-            command: if command.sure {
+            command: if command.sure || command.codex {
                 command.text.to_string()
             } else {
                 String::new()
@@ -854,7 +884,11 @@ fn shell(
             seen,
         });
         look.trim();
-        return None;
+        return if command.codex {
+            recovery::next(&git, look, &state.edited)
+        } else {
+            None
+        };
     };
     // Between each two looks since it began: what is not answered for yet.
     // One in which nothing changed adds nothing, and joins those around it.
@@ -1179,6 +1213,20 @@ impl<'a> Git<'a> {
         Ok(times.len() < 500 && times.iter().all(|at| at + 2 >= since))
     }
 
+    fn locate_objects(&self) -> Result<(), Stop> {
+        let path = self.text(
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "objects",
+            ],
+            None,
+        )?;
+        let _ = self.objects.set(path);
+        Ok(())
+    }
+
     /// What differs between two trees: one entry per file, with its patch lines.
     fn diff(&self, from: &str, to: &str) -> Result<Vec<Value>, Stop> {
         // Where the look before it found the objects.
@@ -1260,14 +1308,49 @@ fn patch_lines(patch: &str) -> Vec<Vec<String>> {
     files
 }
 
+#[derive(Default)]
+pub struct Captured {
+    pub changes: HashMap<String, Value>,
+    pub unpaired: Vec<Value>,
+    pub coverage: Option<crate::session::ShellCapture>,
+}
+
 /// What the captures at `paths` say shell commands changed, by the id of the
 /// command's call: `changes`, or `changes_skipped`. For an agent whose
 /// sessions are built from its own files, which know the commands and not
 /// what they changed. A capture that cannot be read says nothing.
-pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> HashMap<String, Value> {
+pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
     let mut seen = HashMap::new();
+    let mut coverage = crate::session::ShellCapture::default();
+    let mut unpaired = Vec::new();
     for path in paths {
+        let mut starts = BTreeMap::new();
+        let mut ends = HashSet::new();
+        let mut recovered = HashMap::new();
         let _ = crate::jsonl::for_each(path, |record| {
+            let p = &record["payload"];
+            if let Some(id) = p["tool_use_id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && p["tool_name"] == "Bash")
+            {
+                match record["hook"].as_str() {
+                    Some("PreToolUse") => {
+                        let start = json!({
+                            "received_at":record["received_at"],
+                            "hook":"PreToolUse",
+                            "payload":p
+                        });
+                        starts.insert(id.to_owned(), start);
+                    }
+                    Some("PostToolUse" | "PostToolUseFailure") => {
+                        ends.insert(id.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(by_id) = record["recovered"].as_object() {
+                recovered.extend(by_id.clone());
+            }
             let said: serde_json::Map<String, Value> = ["changes", "changes_skipped"]
                 .into_iter()
                 .filter(|key| !record[*key].is_null())
@@ -1278,17 +1361,110 @@ pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> HashMap<String, 
                 seen.insert(id.to_string(), Value::Object(said));
             }
         });
+        coverage.starts += starts.len() as u64;
+        coverage.missing_ends += starts.keys().filter(|id| !ends.contains(*id)).count() as u64;
+        // A late completion after snapshot cleanup may have no diff.
+        // Prefer a real diff or an explicit skip, never lose a checkpoint
+        // just because an empty end arrived.
+        starts.retain(|id, _| !ends.contains(id) || recovered.contains_key(id));
+        if !starts.is_empty() {
+            recovery::retained(path, &starts, &mut recovered);
+        }
+        for (id, mut evidence) in recovered {
+            if let Some(start) = starts
+                .remove(&id)
+                .filter(|_| !seen.contains_key(&id) && evidence["changes"].is_array())
+            {
+                unpaired.push(start);
+                evidence["recovered_edit"] = json!(true);
+                if !ends.contains(&id) {
+                    coverage.recovered += 1;
+                }
+                seen.insert(id, evidence);
+            }
+        }
     }
-    seen
+    unpaired.sort_by(|a, b| {
+        a["received_at"]
+            .as_str()
+            .cmp(&b["received_at"].as_str())
+            .then_with(|| {
+                a["payload"]["tool_use_id"]
+                    .as_str()
+                    .cmp(&b["payload"]["tool_use_id"].as_str())
+            })
+    });
+    Captured {
+        unpaired,
+        changes: seen,
+        coverage: (coverage.starts > 0).then_some(coverage),
+    }
 }
 
-/// Put what captures saw shell commands change (`seen`, from `seen_in`) with
-/// the same commands in `events` built from elsewhere. Only with a shell
-/// command that ended, and that says nothing of its own.
+/// An uncollected process may have no entry at all in the rollout.
+/// Restore only corroborated calls, as starts with no invented outcome.
+pub fn restore_starts(events: &mut Vec<Value>, starts: &[Value]) {
+    if starts.is_empty() {
+        return;
+    }
+    let ids: HashSet<_> = events
+        .iter()
+        .filter_map(|e| e["payload"]["tool_use_id"].as_str().map(str::to_owned))
+        .collect();
+    for start in starts {
+        if start["payload"]["tool_use_id"]
+            .as_str()
+            .is_none_or(|id| ids.contains(id))
+        {
+            continue;
+        }
+        let Some(session) = events
+            .iter()
+            .find_map(|e| e["payload"]["session_id"].as_str())
+        else {
+            continue;
+        };
+        // A reverted or forked rollout may deliberately omit old turns.
+        let turn = start["payload"]["turn_id"].as_str();
+        if !events
+            .iter()
+            .any(|e| turn.is_some() && e["payload"]["prompt_id"].as_str() == turn)
+        {
+            continue;
+        }
+        let mut start = start.clone();
+        let p = &mut start["payload"];
+        p["prompt_id"] = json!(turn);
+        if p["session_id"] != session {
+            p["agent_id"] = p["session_id"].take();
+            p["session_id"] = json!(session);
+        }
+        let at = start["received_at"].as_str();
+        let pos = events
+            .iter()
+            .position(|e| e["received_at"].as_str() > at)
+            .unwrap_or(events.len());
+        events.insert(pos, start);
+    }
+}
+
+/// Prefer the transcript's end. An edit backed by a checkpoint can
+/// alternatively be attached to a start, without assuming success.
 pub fn add_seen(events: &mut [Value], seen: &HashMap<String, Value>) {
     if seen.is_empty() {
         return;
     }
+    let ended_ids: HashSet<String> = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e["hook"].as_str(),
+                Some("PostToolUse" | "PostToolUseFailure")
+            )
+        })
+        .filter_map(|e| e["payload"]["tool_use_id"].as_str().map(str::to_owned))
+        .collect();
+    let mut used = HashSet::new();
     for event in events {
         let ended = matches!(
             event["hook"].as_str(),
@@ -1298,13 +1474,24 @@ pub fn add_seen(events: &mut [Value], seen: &HashMap<String, Value>) {
         let shell = p["tool_name"]
             .as_str()
             .is_some_and(|tool| SHELL_TOOLS.contains(&tool));
-        if !ended || !shell || !event["changes"].is_null() {
+        if !shell || !event["changes"].is_null() {
             continue;
         }
         let Some(Value::Object(said)) = p["tool_use_id"].as_str().and_then(|id| seen.get(id))
         else {
             continue;
         };
+        let id = p["tool_use_id"].as_str().unwrap_or_default();
+        if !ended
+            && (event["hook"] != "PreToolUse"
+                || ended_ids.contains(id)
+                || !said.contains_key("recovered_edit"))
+        {
+            continue;
+        }
+        if !used.insert(id.to_string()) {
+            continue;
+        }
         for (key, value) in said {
             event[key] = value.clone();
         }
@@ -1335,7 +1522,7 @@ mod tests {
 
     /// One event at `now`, looked at in no time.
     fn step(dir: &Path, event: Event, now: u64) -> Option<Value> {
-        super::step(dir, event, now, Instant::now())
+        super::step(dir, event, now, Instant::now(), false)
     }
 
     struct Repo {
@@ -1666,6 +1853,138 @@ mod tests {
         repo.write("old.txt", "one\n");
         let said = observe(data, &cursor("postToolUseFailure"));
         assert_eq!(repo.changes(said), [file("old.txt", "M", &["-two"])]);
+    }
+
+    #[test]
+    fn codex_collects_an_unpolled_edit_at_the_next_command() {
+        let repo = Repo::new();
+        let data = repo._home.path();
+        let event = |id: &str, cmd: &str| {
+            json!({"source":"codex","session_id":"s1",
+            "hook":"PreToolUse","payload":{"tool_name":"Bash","tool_use_id":id,"cwd":repo.root,"tool_input":{"command":cmd}}})
+        };
+        let at = Where::Machine { sure: true };
+        let edit = event(
+            "edit",
+            "cat > example.rs <<'EOF'\nfn answer()->usize{42}\nEOF\ncargo fmt && cargo test",
+        );
+        assert!(super::observe(data, &edit, at).is_none());
+        repo.write("example.rs", "fn answer() -> usize {\n    42\n}\n");
+        repo.write("human.txt", "an unrelated human change\n");
+        let next = event("check", "git status");
+        let said = super::observe(data, &next, at).unwrap();
+        let files = said["recovered"]["edit"]["changes"].as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0]["path"].as_str().unwrap().ends_with("example.rs"));
+        assert_eq!(
+            files[0]["lines"],
+            json!(["+fn answer() -> usize {", "+    42", "+}"])
+        );
+    }
+
+    #[test]
+    fn codex_last_edit_survives_stop_and_a_late_result_is_not_counted_twice() {
+        for hook in ["Stop", "SessionEnd"] {
+            let repo = Repo::new();
+            let home = repo._home.path();
+            let start = json!({"source":"codex","session_id":"s1","hook":"PreToolUse","received_at":"2026-11-10T00:00:01Z",
+              "payload":{"session_id":"s1","turn_id":"turn","tool_use_id":"a","tool_name":"Bash","cwd":repo.root,
+              "tool_input":{"command":"cat > new.txt <<'EOF'\nsomething unique to the command\nEOF\nmake test"}}});
+            let at = Where::Machine { sure: true };
+            super::observe(home, &start, at);
+            repo.write("new.txt", "something unique to the command\n");
+            let mut stop = json!({"source":"codex","session_id":"s1","hook":hook,"payload":{"session_id":"s1"}});
+            let said = super::observe(home, &stop, at).unwrap();
+            stop["recovered"] = said["recovered"].clone();
+            let path = home.join("raw/codex/s1.jsonl");
+            crate::capture::append(&path, format!("{start}\n{stop}\n").as_bytes()).unwrap();
+            let captured = seen_in([&path].into_iter());
+            let stats = captured.coverage.as_ref().unwrap();
+            assert_eq!(
+                (stats.starts, stats.missing_ends, stats.recovered),
+                (1, 1, 1)
+            );
+            let import = home.join("rollout.jsonl");
+            let prompt = json!({"hook":"UserPromptSubmit","origin":"transcript","received_at":"2026-11-10T00:00:00Z",
+                 "payload":{"session_id":"s1","prompt_id":"turn","prompt":"write"}});
+            fs::write(&import, format!("{prompt}\n")).unwrap();
+            let built = crate::normalize::build_with(&import, home, "codex", &captured)
+                .unwrap()
+                .unwrap();
+            assert_eq!(built.session.counts.lines_added, 1);
+            assert_eq!(built.added_lines[0].hashes().count(), 1);
+            assert_eq!(
+                built.session.tool_calls[0].status,
+                crate::session::ToolStatus::NoResult
+            );
+            // A reverted turn is absent from the rollout.
+            let mut other = prompt.clone();
+            other["payload"]["prompt_id"] = json!("other");
+            let mut events = vec![other];
+            restore_starts(&mut events, &captured.unpaired);
+            assert_eq!(events.len(), 1);
+            let mut end = start.clone();
+            end["hook"] = json!("PostToolUse");
+            end["changes"] = said["recovered"]["a"]["changes"].clone();
+            crate::capture::append(&path, format!("{end}\n").as_bytes()).unwrap();
+            let captured = seen_in([&path].into_iter());
+            assert!(captured.unpaired.is_empty());
+            assert_eq!(captured.coverage.unwrap().missing_ends, 0);
+            let mut events = vec![start, end];
+            add_seen(&mut events, &captured.changes);
+            let hashes = crate::rewrite::added_lines_by_model(&events, &HashMap::new());
+            assert_eq!(hashes[0].hashes().count(), 1);
+        }
+    }
+
+    #[test]
+    fn codex_old_snapshots_recover_only_corroborated_lines_and_survive_a_rebuild() {
+        let repo = Repo::new();
+        let data = repo._home.path();
+        let command = "cat > new.py <<'EOF'\ndef unique_formatting_example():\n    return 42\nEOF";
+        let start = json!({"source":"codex","session_id":"s1","hook":"PreToolUse","payload":{
+            "tool_name":"Bash","tool_use_id":"old","cwd":repo.root,"tool_input":{"command":command}}});
+        let path = data.join("raw/codex/s1.jsonl");
+        crate::capture::append(&path, format!("{start}\n").as_bytes()).unwrap();
+        super::observe(data, &start, Where::Machine { sure: true });
+        repo.write(
+            "new.py",
+            "def unique_formatting_example():\n    return 42\n",
+        );
+        let mut next = start.clone();
+        next["payload"]["tool_use_id"] = json!("later");
+        next["payload"]["tool_input"]["command"] = json!("git status");
+        // The old collector saved the trees but no recovery record.
+        super::observe(data, &next, Where::Machine { sure: true });
+        repo.write("new.py", "later unrelated contents\n");
+        fs::write(data.join("config.json"), r#"{"shell_edits":"off"}"#).unwrap();
+        assert!(seen_in([&path].into_iter()).changes.is_empty());
+        fs::write(data.join("config.json"), "{}").unwrap();
+        let old = seen_in([&path].into_iter()).changes;
+        assert_eq!(
+            old["old"]["changes"][0]["lines"],
+            json!(["+def unique_formatting_example():", "+    return 42"])
+        );
+        forget(data, &start);
+        assert_eq!(seen_in([&path].into_iter()).changes, old);
+    }
+
+    #[test]
+    fn long_commands_can_run_a_formatter_but_do_not_get_other_additions() {
+        let repo = Repo::new();
+        let cmd = "cat > example.rs <<'EOF'\nfn answer()->usize{42}\nEOF\ncargo fmt && cargo test";
+        let said = repo
+            .sure(cmd, 30_000, || {
+                repo.write(
+                    "example.rs",
+                    "fn answer() -> usize {\n    42\n}\n// other\n",
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            said["changes"][0]["lines"],
+            json!(["+fn answer() -> usize {", "+    42", "+}"])
+        );
     }
 
     #[test]
@@ -2966,6 +3285,7 @@ mod tests {
             let command = ShellCommand {
                 id: "",
                 text: "",
+                codex: false,
                 sure: false,
             };
             shell(&repo.dir, &mut state, root, ended, command, now, began)
@@ -3037,7 +3357,7 @@ mod tests {
         let text: Vec<String> = lines.iter().map(Value::to_string).collect();
         fs::write(&capture, text.join("\n") + "\nnot json\n").unwrap();
         let missing = dir.path().join("none.jsonl");
-        let seen = seen_in([&capture, &missing].into_iter());
+        let seen = seen_in([&capture, &missing].into_iter()).changes;
         assert_eq!(seen.len(), 3);
 
         let ended = |id: &str, tool: &str| json!({ "hook": "PostToolUse", "payload": { "tool_use_id": id, "tool_name": tool } });

@@ -2921,3 +2921,20 @@ test("a report stores who reviewed and whose feedback each round followed; an ol
   assert.equal((await call(tokens.admin, "POST", "/prs/match", { repo, number: 2 })).status, 200);
   assert.equal((await at(2)).review_split.unknown, "kept");
 });
+
+test("old sessions on other branches cannot fill capture gaps in a new pull request", async () => {
+  const put = async (id: string, branch: string, day: string, hashes: number[]) => {
+    const data = session(id, "codex", "model", day, [file("capture.rs", ...hashes)]);
+    const repo = { ...data.session.repo, remote: "github.com/acme/capture", branch };
+    const counts = { shell_capture: { starts: 9, missing_ends: 3, recovered: 2 } };
+    const upload = { ...data, session: { ...data.session, repo, ended_at: day, counts } };
+    assert.equal((await call(tokens.ann, "PUT", `/sessions/m1/codex/${id}`, upload)).status, 200);
+  };
+  await put("other-branch", "old", "2026-10-10T00:00:00Z", [1, 2]);
+  await put("early-on-branch", "new", "2026-10-10T00:00:00Z", [3]);
+  await put("started-before-switch", "main", "2026-11-10T00:00:00Z", [4, 5]);
+  const pr = report({ repo: "github.com/acme/capture", head_ref: "new", files: [file("capture.rs", 1, 2, 3, 4, 5)] });
+  const result = await call(tokens.ci, "PUT", "/prs", pr);
+  assert.equal(result.body.attribution.now.agent_lines, 3);
+  assert.deepEqual(result.body.attribution.shell_capture, { starts: 18, missing_ends: 6, recovered: 4 });
+});

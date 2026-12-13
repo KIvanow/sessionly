@@ -218,7 +218,18 @@ pub struct ModelUsage {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+pub struct ShellCapture {
+    pub starts: u64,
+    pub missing_ends: u64,
+    pub recovered: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
 pub struct Counts {
+    /// Codex shell hooks observed locally. A missing end need not mean a lost edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell_capture: Option<ShellCapture>,
     /// Raw hook events the record was built from.
     pub events: u64,
     pub prompts: u64,

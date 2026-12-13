@@ -89,7 +89,8 @@ pub fn added_lines_by_model(events: &[Value], models: &HashMap<&str, &str>) -> V
     let mut counts: HashMap<String, HashMap<u64, Vec<Option<&str>>>> = HashMap::new();
     for record in events {
         let hook = record["hook"].as_str().unwrap_or_default();
-        if !matches!(hook, "PostToolUse" | "PostToolUseFailure") {
+        if !matches!(hook, "PostToolUse" | "PostToolUseFailure") && record["recovered_edit"] != true
+        {
             continue;
         }
         let p = &record["payload"];

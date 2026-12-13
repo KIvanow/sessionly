@@ -70,9 +70,10 @@ is read from its output and a patch's files from the patch text.
 Codex has hooks of its own, in `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`), with payloads shaped like Claude Code's.
 When `~/.codex` exists, `sessionly install` adds the capture command there too, for 11 events
 (SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Stop,
-SubagentStart, SubagentStop, PreCompact and PostCompact), marked `async` (all but SessionEnd,
-which Codex runs in step regardless) so Codex neither waits for it nor shows it running. `sessionly uninstall` removes them and `sessionly status` counts
-them. A session the hooks have seen is brought in from its rollout at the next sync without
+SubagentStart, SubagentStop, PreCompact and PostCompact). Codex waits for PreToolUse
+so the collector can finish recording the starting state before a command writes files.
+This can add a delay in large repositories. Codex also waits for SessionEnd. The other
+hooks run asynchronously. `sessionly uninstall` removes them and `sessionly status` counts them. A session the hooks have seen is brought in from its rollout at the next sync without
 running `import`; as with Cursor and Grok, the agent's own file is the record and the hooks say
 that the session happened. Two things are taken from the hooks, which the rollout does not
 keep. A session the hooks did not see has neither.
@@ -81,10 +82,26 @@ keep. A session the hooks did not see has neither.
 - **What its shell commands changed**, where [shell edits](shell-edits.md) are counted. The
   rollout has each command and the lines of each patch (`apply_patch`), but nothing of what
   a `sed -i` or a heredoc did to a file. The hooks compare the files before and after the
-  command, and what they find is put with the same command in the rollout. Because the hooks
-  are `async`, Codex does not wait for the look before a command: a command that changes a
-  file before that look is done has that change missed, never counted twice. A file a patch
-  changes while a command runs is the patch's, not the command's.
+  command and attach the changes to the same call in the rollout. A file a patch changes
+  while a command runs is counted with the patch.
+
+### When a shell command has no completion hook
+
+Codex can start a command and continue without collecting its result, even after the
+process exits. Sessionly checks the next shell snapshot in that checkout and also checks
+when the turn or session ends. It looks for changes backed by both the command text and
+a difference between saved Git trees. It leaves the outcome unknown if Codex supplied no
+result. A later completion with recorded changes takes precedence.
+
+The session page shows how many shell commands started, how many had no completion
+hook, and how many of those had edits recovered. A missing hook can also mean a
+read-only command or one still running.
+
+After upgrading, run `sessionly install` again to update the hook timing. To rebuild older
+sessions, run `sessionly sync --force` while the snapshots are still available. Sessionly
+keeps recovered patch lines locally under `raw/codex/recovered` so they survive snapshot
+cleanup. It cannot reconstruct an edit from command text alone or from today's working
+tree. Uploads follow the same content and line-hash settings as other shell edits.
 
 **Codex does not run a new or changed hook until you have approved it.** After `sessionly
 install`, start `codex` and accept the hooks in the review it shows (or run `/hooks`). Moving

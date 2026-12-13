@@ -30,7 +30,15 @@ is sure to be the command's is counted:
   are in any script and prove nothing; they go with the rest of their file. A file all of
   whose added lines are spelled out counts as it is, with what was removed from it. A file
   where at least half are counts with those lines alone. A file where fewer than half are is
-  left out.
+  left out of this comparison.
+
+When line matching fails after formatting, Sessionly checks for passages in the command
+that match the additions after removing ASCII whitespace. The command must name the
+file and show evidence of writing. A matching passage must contain a letter or digit and
+span at least 16 bytes without whitespace. At least half the added text by non-whitespace
+bytes must match. Only those matching additions count, using their on-disk formatting.
+[Codex commands without a completion hook](codex.md#when-a-shell-command-has-no-completion-hook)
+also need this evidence, even with `--shell-edits all`.
 
 ## Changing what is counted
 

@@ -936,3 +936,10 @@ test("GitHub refusing for its rate limits is told from refusing what the token m
   assert.ok(!rateLimited(answer(403, { "x-ratelimit-remaining": "4000" }), '{"message":"Resource not accessible by integration"}'));
   assert.ok(!rateLimited(answer(404, { "x-ratelimit-remaining": "0" }), ""));
 });
+
+test("a report warns about missing shell hooks without calling them lost lines", () => {
+  const text = render(build(), { ...ATTRIBUTION, shell_capture: { starts: 20, missing_ends: 4, recovered: 2 } });
+  assert.match(text, /4 of 20 Codex shell commands/);
+  assert.match(text, /recovered edits for 2/);
+  assert.doesNotMatch(render(build(), ATTRIBUTION), /missing completion/);
+});

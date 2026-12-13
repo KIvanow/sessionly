@@ -267,6 +267,10 @@ export interface ModelUsage {
 }
 export interface Counts {
   /**
+   * Codex shell hooks observed locally. A missing end need not mean a lost edit.
+   */
+  shell_capture?: ShellCapture | null;
+  /**
    * Raw hook events the record was built from.
    */
   events?: number;
@@ -299,6 +303,11 @@ export interface Counts {
   files_changed?: number;
   lines_added?: number;
   lines_removed?: number;
+}
+export interface ShellCapture {
+  starts?: number;
+  missing_ends?: number;
+  recovered?: number;
 }
 export interface Prompt {
   prompt_id?: string | null;
