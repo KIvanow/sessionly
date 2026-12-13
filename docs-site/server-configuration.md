@@ -90,7 +90,12 @@ wrong), the import changes nothing and says so.
 With a valid `SESSIONLY_HASH_KEY` (at least 32 characters), the demo replaces each known
 MCP server and tool name with a stable keyed pseudonym. The same key lets people follow
 usage across imports. Changing it changes the labels on the next import. Without a valid key,
-or when the server is unknown, the label is `mcp` and the call is absent from the MCP page.
+recognized MCP calls get the label `mcp` and stay off the MCP page. Cursor's `MCP:tool`
+calls without a server also get this label.
+
+**Check ordinary tool names before sharing a demo.** When OpenCode's configuration is
+missing or no server matches, Sessionly treats a name such as `db_get` as an ordinary tool.
+The demo keeps that name verbatim, so it can reveal the service used.
 
 - **Kept:** who ran the session and under whose address it is filed, when, for how long, the
   agent and its models, token counts and cost, how each prompt and tool call ended and the
@@ -98,7 +103,7 @@ or when the server is unknown, the label is `mcp` and the call is absent from th
   changed that are known to be in the repository (see below), and the hashes of the lines it
   added to them.
 - **Left out:** every prompt (its text, its length and its hash), the title, what a tool was
-  given and what it said went wrong, the original MCP server and tool names, what a subagent
+  given and what it said went wrong, the original names of recognized MCP calls, what a subagent
   was asked to do and its type, the cloud platform's id of the
   session, the working directory and where the clone is, the branch of a session on the
   person's machine, the name of a worktree's folder, and every path that is outside the

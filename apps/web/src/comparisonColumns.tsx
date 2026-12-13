@@ -112,7 +112,7 @@ export const COLUMNS: ColumnDef[] = [
     group: "sessions",
     label: () => "Starting context (median tokens)",
     help: "First request including the first prompt. The middle half covers sessions with a known size.",
-    available: always,
+    available: (c) => c.groups.every((g) => g.sessions.starting_context != null),
     cell: (g) => {
       const stat = g.sessions.starting_context;
       const total = count(g.sessions.sessions);
