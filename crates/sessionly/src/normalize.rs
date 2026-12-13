@@ -263,8 +263,7 @@ pub(crate) fn assemble(
         reviews.event(source, hook, p, at);
         // A shell command says nothing of what it changed. In a sandbox the
         // capture looked at the working tree around it (see `changes`).
-        if matches!(hook, "PostToolUse" | "PostToolUseFailure") || record["recovered_edit"] == true
-        {
+        if crate::changes::told_by(record) {
             let changed: Vec<FileTouched> = crate::changes::of(record)
                 .map(|(path, created, lines)| {
                     let (added, removed) = count_patch(lines);
