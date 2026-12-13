@@ -106,3 +106,11 @@ version (as its `User-Agent`) and no account, machine id, or session; GitHub doe
 address the connection comes from. `sessionly settings --update-check off` stops that. The
 capture hooks do not ask, and neither does a machine that is not connected to a server or
 has automatic sync off.
+
+## MCP and starting context
+
+Every content mode sends [MCP](mcp.md) server and tool names in plain text. From 0.13.0
+this includes names resolved for Grok, Cursor and OpenCode. A server name can reveal which
+services your team uses. Sessionly omits the remote input summary. The starting context
+measurement includes token counts for the first request including your first prompt, cache
+reads and the measurement basis. It adds no prompt text.

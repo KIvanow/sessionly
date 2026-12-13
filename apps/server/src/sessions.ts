@@ -633,7 +633,7 @@ export interface Filters {
  * else their own sessions in it.
  */
 /** An admin sees everyone's sessions, and so does a viewer of the organisation a repository is shown in. */
-const seesAll = (p: Principal): boolean => p.role === "admin" || p.role === "viewer";
+export const seesAll = (p: Principal): boolean => p.role === "admin" || p.role === "viewer";
 
 export function where(viewer: Principal, filters: Filters): { sql: string; params: unknown[] } {
   const params: unknown[] = [];

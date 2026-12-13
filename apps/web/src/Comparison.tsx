@@ -297,6 +297,15 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
         />
         {data.notes.map(
           (note) =>
+            note.code === "context_pending" && (
+              <p className="muted" key={note.code}>
+                {count(note.sessions)} {note.sessions === 1 ? "session is" : "sessions are"} still being read after an upgrade, and {note.sessions === 1 ? "its" : "their"} starting
+                context is not known here yet.
+              </p>
+            ),
+        )}
+        {data.notes.map(
+          (note) =>
             note.code === "cost_floor" && (
               <p className="muted" key={`${note.code}/${note.tool}`}>
                 {count(note.sessions)} {toolName(note.tool)} {note.sessions === 1 ? "session is" : "sessions are"} left out of cost per kept line: the cost
@@ -390,6 +399,11 @@ function HowToRead() {
       {!open && <p className="muted">What these figures cannot see, and why each is worked out the way it is.</p>}
       {open && (
         <ul className="reading">
+          <li>
+            <strong>Starting context includes your first prompt.</strong> The median covers sessions with known first requests.
+            Forks include earlier history. Cursor reports no first request size. A local model may receive less if input
+            is truncated. Grok estimates can include the first output.
+          </li>
           <li>
             <strong>People choose the agent for the task.</strong> Which agent got the hard work, and which the easy, is not in the record. Only people
             who used two or more of these agents, or one task size, holds more of that the same.

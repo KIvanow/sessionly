@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Upload } from "@sessionly/schema";
 import { createApp } from "../src/app.ts";
-import { migrationAt, openDb, readAgentVersions, type Db } from "../src/db.ts";
+import { migrationAt, openDb, readAgentVersions, readSessionContext, type Db } from "../src/db.ts";
 import { testDb, testDbUrl, tokenFor } from "./helpers.ts";
 
 let db: Db;
@@ -129,7 +129,10 @@ test("sessions from before the version was kept beside the payload have it after
     await old.query(`INSERT INTO orgs (id, name) VALUES ('old-versions', 'Old')`);
     await old.query(...insert("s1", { session: { agent_version: "2.1.302" } }));
     await old.query(...insert("s2", { session: {} }));
-    await old.query(...insert("s3", { session: { agent_version: "0.169.0" } }));
+    await old.query(...insert("s3", { session: {
+      agent_version: "0.169.0", starting_context: { input_tokens: 123 },
+      tool_calls: [{ tool: "mcp__test__move", status: "failed" }],
+    } }));
   } finally {
     await old.close();
   }
@@ -144,6 +147,11 @@ test("sessions from before the version was kept beside the payload have it after
     await upgraded.query(...insert("s4", { session: { agent_version: "3.27.22" } }));
     await upgraded.query(`UPDATE sessions SET payload = '{"session":{"agent_version":"2.1.310"}}' ${mine} AND session_id = 's1'`);
     assert.deepEqual(await versions(upgraded, mine), { s1: "2.1.310", s2: null, s3: null, s4: "3.27.22" });
+    assert.deepEqual(await readSessionContext(upgraded, 1), { read: 2, failed: 0 });
+    assert.deepEqual(await readSessionContext(upgraded), { read: 0, failed: 0 });
+    assert.deepEqual(await upgraded.query(
+      `SELECT starting_context, mcp #>> '{test,tools,move,failed}' AS failed FROM sessions ${mine} AND session_id = 's3'`,
+    ), [{ starting_context: 123, failed: "1" }]);
     assert.deepEqual(await readAgentVersions(upgraded, 1), { read: 2, failed: 0 });
     assert.deepEqual(await versions(upgraded, mine), { s1: "2.1.310", s2: "", s3: "0.169.0", s4: "3.27.22" });
     assert.deepEqual(await readAgentVersions(upgraded), { read: 0, failed: 0 });

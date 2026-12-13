@@ -159,3 +159,14 @@ Known limits:
   [Shell edits](shell-edits.md)). In a [session in the cloud](cloud-sessions.md) all of what
   each shell command changed is counted.
 - User name and email come from git config at sync time. They are a label, not verified identity.
+
+## Starting context
+
+`starting_context.input_tokens` counts the main thread's first request with usage, including
+the system prompt, tool definitions, instructions, memory, attachments and your first prompt.
+It includes cache reads (`cache_read_tokens`) and writes. Resuming keeps the original
+figure. A fork or copy may include earlier history. Sessionly cannot detect that.
+
+The basis is `first_request` for direct measurements. Grok's `after_first_request` estimate
+also includes the first output and records zero for unknown cache reads. Missing measurements
+stay unknown. See [MCP usage](mcp.md) for the naming of remote tools.

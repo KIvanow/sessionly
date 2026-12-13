@@ -9,7 +9,7 @@
 // repository, nor one of it that no pull request reported there names. So
 // the organisation they are shown in never holds what must not be seen, and
 // nothing that reads from it has to leave anything out.
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import {
   parseRepo,
   type AddedLines,
@@ -263,12 +263,16 @@ const subagentOf = (a: Subagent): Subagent => ({
 
 const linesOf = (l: AddedLines, rules: Rules): AddedLines => ({ path: pathShown(l.path, rules), model: l.model, hashes: (l.hashes ?? []).map(String) });
 
-/**
- * A tool by its name, but one from an MCP server (`mcp__server__tool`, or
- * `MCP:tool` as Cursor writes it) only as `mcp`: which servers a person has
- * is theirs.
- */
-const toolOf = (tool: string | undefined): string | undefined => (tool !== undefined && /^mcp(?:__|:)/i.test(tool) ? "mcp" : tool);
+// Keep relationships across imports without exposing configured names.
+// A deployment without a hash key retains the older opaque label.
+function toolOf(tool: string | undefined, key?: string): string | undefined {
+  if (!tool || !/^mcp(?:__|:)/i.test(tool)) return tool;
+  const split = tool.indexOf("__", 5);
+  if (!key || !tool.startsWith("mcp__") || split <= 5 || split + 2 === tool.length) return "mcp";
+  const tag = (...parts: string[]) => createHmac("sha256", key).update(JSON.stringify(["demo-mcp", ...parts])).digest("hex").slice(0, 8);
+  const server = tool.slice(5, split);
+  return `mcp__server-${tag(server)}__tool-${tag(server, tool.slice(split + 2))}`;
+}
 
 // A branch is named by the person, and one never pushed is theirs alone. Only a cloud session's is shown: it is how
 // that session is matched to its pull request (`claimsFor`), and a cloud agent named it.
@@ -289,7 +293,7 @@ const rewriteOf = (r: RewriteMeasurement | null | undefined, rules: Rules, cloud
     : null;
 
 /** A session as it is shown: of its paths, only those that are `showable`. */
-export function shown(upload: Upload, rules: Rules): Upload {
+export function shown(upload: Upload, rules: Rules, key?: string): Upload {
   const s: Session = upload.session ?? {};
   const cloud = s.runtime?.kind === "cloud";
   return {
@@ -298,6 +302,11 @@ export function shown(upload: Upload, rules: Rules): Upload {
       schema_version: s.schema_version,
       source: s.source,
       collector_version: s.collector_version,
+      starting_context: s.starting_context && {
+        input_tokens: s.starting_context.input_tokens,
+        cache_read_tokens: s.starting_context.cache_read_tokens,
+        basis: s.starting_context.basis,
+      },
       machine_id: s.machine_id,
       captured_by: s.captured_by,
       content: "metadata",
@@ -330,7 +339,7 @@ export function shown(upload: Upload, rules: Rules): Upload {
         tool_use_id: t.tool_use_id,
         prompt_id: t.prompt_id,
         agent_id: t.agent_id,
-        tool: toolOf(t.tool),
+        tool: toolOf(t.tool, key),
         // A team's own skill is named by it; a review's is one of a known few, and a plugin's name for it is left out.
         skill: reviewSkill(t.skill),
         model: t.model,
@@ -652,7 +661,7 @@ export async function importDemo(from: Each, to: Each, demo: Pick<Demo, "repo" |
     let copied = 0;
     let skipped = 0;
     for (const row of theirs) {
-      const made = shown(jsonOf<Upload>(row.payload), rules);
+      const made = shown(jsonOf<Upload>(row.payload), rules, key);
       // One turned down undoes only itself.
       await db.query(`SAVEPOINT one`);
       try {

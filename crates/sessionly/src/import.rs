@@ -490,17 +490,20 @@ impl AgentHomes {
 
 /// Raised when an importer reads more, or differently, from the same files,
 /// so that sessions imported by an older binary are imported again.
-const IMPORT_VERSION: u64 = 14;
+const IMPORT_VERSION: u64 = 15;
 
-/// The source file, its size, the importer's version and the stamp of the
-/// session's name recorded in an import file's first record.
-fn imported_from(import_file: &Path) -> Option<(PathBuf, u64, u64, u64)> {
+fn import_start(import_file: &Path) -> Option<Value> {
     use std::io::BufRead;
     let mut line = String::new();
     std::io::BufReader::new(fs::File::open(import_file).ok()?)
         .read_line(&mut line)
         .ok()?;
-    let record: Value = serde_json::from_str(&line).ok()?;
+    serde_json::from_str(&line).ok()
+}
+
+/// The source file, its size, the importer's version and the stamp of the
+/// session's name recorded in an import file's first record.
+fn imported_from(record: &Value) -> Option<(PathBuf, u64, u64, u64)> {
     let payload = &record["payload"];
     Some((
         PathBuf::from(payload["transcript_path"].as_str()?),
@@ -515,7 +518,7 @@ fn imported_from(import_file: &Path) -> Option<(PathBuf, u64, u64, u64)> {
 
 /// The size or stamp of its source that an import file records.
 pub(crate) fn recorded_bytes(import_file: &Path) -> Option<u64> {
-    imported_from(import_file).map(|(_, bytes, _, _)| bytes)
+    imported_from(&import_start(import_file)?).map(|(_, bytes, _, _)| bytes)
 }
 
 /// Write `events` as an import file, replacing any earlier one in one step.
@@ -601,7 +604,19 @@ fn import_one(found: &Found, data_dir: &Path, report: &mut Report) {
         .join(format!("{stem}.jsonl"));
     let bytes = source_bytes(found, data_dir);
     let named = name_hash(found);
-    if imported_from(&target) == Some((found.path.clone(), bytes, IMPORT_VERSION, named)) {
+    let previous = import_start(&target);
+    // Cursor may have removed the transcript. A capture alone cannot recover
+    // its MCP namespaces, unhooked turns or subagents. Keep that import until
+    // a transcript is available again, even across importer upgrades.
+    let would_lose_transcript = found.source == CURSOR
+        && found.hooks_only
+        && previous
+            .as_ref()
+            .is_some_and(|start| start["origin"] == "transcript");
+    if would_lose_transcript
+        || previous.as_ref().and_then(imported_from)
+            == Some((found.path.clone(), bytes, IMPORT_VERSION, named))
+    {
         report.up_to_date += 1;
         return;
     }
@@ -1349,11 +1364,31 @@ mod tests {
             &[
                 json!({ "role": "user", "message": { "content": [{ "type": "text", "text": "first" }] } }),
                 json!({ "role": "user", "message": { "content": [{ "type": "text", "text": "second" }] } }),
+                json!({"role":"assistant","message":{"content":[{"type":"tool_use","id":"c2","name":"CallDynamicTool",
+                    "input":{"namespace":"user-x","toolName":"move"}}]}}),
             ],
         );
         assert_eq!(refresh(&homes, &data).imported, 1);
         assert_eq!(prompts(&imported), 4);
-        assert_eq!(imported_from(&imported).unwrap().0, transcript);
+        assert_eq!(
+            import_start(&imported)
+                .as_ref()
+                .and_then(imported_from)
+                .unwrap()
+                .0,
+            transcript
+        );
+        fs::remove_file(&transcript).unwrap();
+        assert_eq!(refresh(&homes, &data).up_to_date, 1);
+        let built = crate::normalize::build_from_raw(
+            &imported,
+            &data.join("transcript-facts/cursor"),
+            CURSOR,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(built.session.tool_calls[0].tool, "mcp__x__move");
+        assert_eq!(built.session.prompts.len(), 2);
     }
 
     #[test]
@@ -1380,7 +1415,14 @@ mod tests {
         assert!(data
             .join(format!("transcript-facts/codex/{MAIN}.json"))
             .exists());
-        assert_eq!(imported_from(&imported).unwrap().0, rollout);
+        assert_eq!(
+            import_start(&imported)
+                .as_ref()
+                .and_then(imported_from)
+                .unwrap()
+                .0,
+            rollout
+        );
         assert_eq!(refresh(&homes, &data).up_to_date, 1);
 
         // the subagent goes on: its session is imported again

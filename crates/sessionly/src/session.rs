@@ -64,6 +64,9 @@ pub struct Session {
     pub repo: Option<Repo>,
     /// Version of the agent CLI.
     pub agent_version: Option<String>,
+    /// First request including the first prompt and cached input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starting_context: Option<StartingContext>,
     /// How the agent was started, e.g. "cli" or "sdk-cli"; for a cloud
     /// session, what the platform says started it ("remote_mobile", "website").
     pub entrypoint: Option<String>,
@@ -722,4 +725,31 @@ mod tests {
              cargo run -q -- schema > schema/session.schema.json"
         );
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StartingContext {
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub basis: StartingBasis,
+}
+
+impl StartingContext {
+    pub fn first(input_tokens: u64, cache_read_tokens: u64) -> Self {
+        Self {
+            input_tokens,
+            cache_read_tokens,
+            basis: StartingBasis::FirstRequest,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StartingBasis {
+    FirstRequest,
+    /// Grok's context includes the first response too.
+    AfterFirstRequest,
+    #[serde(other)]
+    Unknown,
 }

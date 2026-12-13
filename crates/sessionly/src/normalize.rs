@@ -471,12 +471,32 @@ fn tool_call<'a>(
     at: Option<DateTime<Utc>>,
 ) -> Option<&'a mut ToolCall> {
     let id = p["tool_use_id"].as_str()?;
+    let renamed = crate::mcp::renamed(
+        &s.source,
+        p["tool_name"].as_str().unwrap_or_default(),
+        &p["tool_input"],
+        &p["tool_response"],
+    );
     let i = match index.get(id) {
-        Some(&i) => i,
+        Some(&i) => {
+            if let Some(tool) = renamed.filter(|t| t.starts_with("mcp__")) {
+                s.tool_calls[i].tool = tool;
+                s.tool_calls[i].input_summary = None;
+            }
+            i
+        }
         None => {
             let text = |k: &str| p[k].as_str().filter(|v| !v.is_empty()).map(String::from);
-            let tool = text("tool_name").unwrap_or_default();
             let input = &p["tool_input"];
+            let input = if renamed.is_some()
+                && input["namespace"] == "cursor"
+                && p["tool_name"] == "CallDynamicTool"
+            {
+                &input["arguments"]
+            } else {
+                input
+            };
+            let tool = renamed.or_else(|| text("tool_name")).unwrap_or_default();
             s.tool_calls.push(ToolCall {
                 tool_use_id: id.to_string(),
                 prompt_id: turn_of(p),
@@ -607,6 +627,7 @@ fn files_touched(
 }
 
 fn apply_facts(s: &mut Session, facts: &Facts, sub_ix: &mut HashMap<String, usize>) {
+    s.starting_context = facts.starting_context;
     s.agent_version = facts.version.clone();
     s.entrypoint = facts.entrypoint.clone();
     s.cost = facts.cost.clone();
@@ -686,6 +707,45 @@ mod tests {
             payload[k] = v.clone();
         }
         event(second, hook, payload)
+    }
+
+    #[test]
+    fn wrappers_resolve_when_the_record_is_built() {
+        let events = [
+            tool(
+                1,
+                "PreToolUse",
+                "a",
+                "use_tool",
+                json!({"file":"x"}),
+                json!({}),
+            ),
+            tool(
+                2,
+                "PostToolUse",
+                "a",
+                "use_tool",
+                json!({}),
+                json!({"tool_response":{"type":"MCP","server_name":"my_server","tool_name":"move"}}),
+            ),
+        ];
+        let s = from_events(&events, None, crate::paths::GROK).unwrap();
+        assert_eq!(s.tool_calls[0].tool, "mcp__my_server__move");
+        assert!(s.tool_calls[0].input_summary.is_none());
+        let events = [tool(
+            1,
+            "PreToolUse",
+            "a",
+            "CallDynamicTool",
+            json!({"namespace":"cursor","toolName":"WebFetch","arguments":{"url":"https://example.com"}}),
+            json!({}),
+        )];
+        let s = from_events(&events, None, crate::paths::CURSOR).unwrap();
+        assert_eq!(
+            s.tool_calls[0].input_summary.as_deref(),
+            Some("https://example.com")
+        );
+        assert!(s.starting_context.is_none());
     }
 
     fn sample() -> Vec<Value> {

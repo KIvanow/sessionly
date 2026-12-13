@@ -1115,6 +1115,42 @@ const MIGRATIONS: string[] = [
   // again, payload and all, with nothing else let at the table meanwhile.
   // This reads two times of each session and no payload.
   `CREATE INDEX sessions_seen ON sessions (org_id, (${SEEN_AT}) DESC)`,
+  `ALTER TABLE sessions ADD COLUMN starting_context double precision, ADD COLUMN mcp jsonb`,
+  `CREATE INDEX sessions_unread_mcp ON sessions (org_id, machine_id, source, session_id) WHERE mcp IS NULL`,
+  `CREATE FUNCTION session_starting_context(p jsonb) RETURNS double precision LANGUAGE sql IMMUTABLE AS $f$
+     SELECT CASE WHEN jsonb_typeof(n) = 'number' THEN n::double precision END
+     FROM (SELECT p #> '{session,starting_context,input_tokens}' AS n) x
+   $f$`,
+  `CREATE FUNCTION session_mcp(p jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
+     WITH calls AS (
+       SELECT substring(c->>'tool' FROM 6) AS qualified, c->>'status' AS status,
+              CASE WHEN jsonb_typeof(c->'duration_ms') = 'number' THEN (c->>'duration_ms')::numeric END AS duration
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p #> '{session,tool_calls}') = 'array'
+                                    THEN p #> '{session,tool_calls}' ELSE '[]'::jsonb END) c
+       WHERE starts_with(c->>'tool', 'mcp__')
+     ), named AS (
+       SELECT split_part(qualified, '__', 1) AS server, substring(qualified FROM strpos(qualified, '__') + 2) AS tool,
+              status, duration FROM calls WHERE strpos(qualified, '__') > 1
+     ), tools AS (
+       SELECT server, tool, count(*) AS calls, count(*) FILTER (WHERE status = 'failed') AS failed,
+              count(*) FILTER (WHERE status IN ('denied','rejected','interrupted')) AS not_run,
+              sum(duration) AS duration_ms
+       FROM named WHERE tool <> '' GROUP BY server, tool
+     ), servers AS (
+       SELECT server, sum(calls) AS calls, sum(failed) AS failed, sum(not_run) AS not_run, sum(duration_ms) AS duration_ms,
+              jsonb_object_agg(tool, to_jsonb(t) - 'server' - 'tool') AS tools
+       FROM tools t GROUP BY server
+     )
+     SELECT coalesce(jsonb_object_agg(server, to_jsonb(s) - 'server'), '{}'::jsonb) FROM servers s
+   $f$`,
+  `CREATE FUNCTION sessions_context() RETURNS trigger LANGUAGE plpgsql AS $f$
+   BEGIN
+     NEW.starting_context := session_starting_context(NEW.payload);
+     NEW.mcp := session_mcp(NEW.payload);
+     RETURN NEW;
+   END $f$`,
+  `CREATE TRIGGER sessions_context BEFORE INSERT OR UPDATE OF payload ON sessions
+   FOR EACH ROW EXECUTE FUNCTION sessions_context()`,
 ];
 
 /**
@@ -1231,7 +1267,7 @@ export function readAgentVersions(db: Db, atOnce = 50): Promise<{ read: number; 
 async function readFromPayloads(
   db: Db,
   atOnce: number,
-  of: { column: string; value: string; first: string[]; unread: (sessionId: string) => string },
+  of: { column: string; value: string; also?: string; first: string[]; unread: (sessionId: string) => string },
 ): Promise<{ read: number; failed: number }> {
   type Key = { org_id: string; machine_id: string; source: string; session_id: string };
   let read = 0;
@@ -1262,7 +1298,7 @@ async function readFromPayloads(
             [JSON.stringify(keys)],
           );
           const rows = await tx.query(
-            `UPDATE sessions s SET ${of.column} = ${of.value}
+            `UPDATE sessions s SET ${of.column} = ${of.value}${of.also ?? ""}
              FROM jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
              WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source
                AND s.session_id = k.session_id AND s.${of.column} IS NULL
@@ -1476,4 +1512,15 @@ function rolesRace(err: unknown): boolean {
     (e.code === "23505" && /^pg_(authid|auth_members)$/.test(e.table ?? "")) ||
     /tuple concurrently updated/.test(e.message ?? "")
   );
+}
+
+// An empty MCP object marks a processed session even when starting context is unknown.
+export function readSessionContext(db: Db, atOnce = 50) {
+  return readFromPayloads(db, atOnce, {
+    column: "mcp",
+    value: "session_mcp(s.payload)",
+    also: ", starting_context = session_starting_context(s.payload)",
+    first: [""],
+    unread: (id) => `Could not read MCP and first request for session ${id}`,
+  });
 }

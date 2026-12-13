@@ -111,3 +111,9 @@ install`, start `codex` and accept the hooks in the review it shows (or run `/ho
 the `sessionly` binary changes the command, so Codex will ask again. `sessionly install
 --project` and `--repo` do not write Codex hooks. Codex's cloud runs none: what is recorded of
 a task there is under [Codex cloud tasks](codex-cloud-tasks.md).
+
+## First request and MCP
+
+The first main-thread response with usage gives the input size including your first prompt.
+Sessionly reads both `token_usage_record` and `token_count` with per-response usage. Older rollouts with only totals have no measurement. Codex reports the
+server and tool separately for [MCP calls](mcp.md).

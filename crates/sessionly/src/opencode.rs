@@ -105,7 +105,7 @@ fn plugin_path(config: &Path) -> PathBuf {
 }
 
 /// `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`.
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)

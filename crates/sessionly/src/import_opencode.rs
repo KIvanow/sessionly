@@ -1331,6 +1331,7 @@ fn emit_calls(
     diffs: &[Diff],
     cwd: &str,
     scope: &Scope,
+    servers: &[String],
 ) {
     let owned = claim_diffs(calls, diffs, cwd);
     let mut claimed = vec![false; diffs.len()];
@@ -1387,6 +1388,12 @@ fn emit_calls(
             continue;
         }
         let (tool, input) = canonical(call, cwd);
+        // File tools also reach this path when they failed or have no diff.
+        let tool = if is_file_tool(&call.name) {
+            tool
+        } else {
+            crate::mcp::opencode(servers, &call.name).unwrap_or(tool)
+        };
         let changes = (Some(index) == bash_at && !leftovers.is_empty()).then(|| {
             leftovers
                 .iter()
@@ -1487,6 +1494,7 @@ fn child_descriptions(messages: &[Msg]) -> HashMap<String, String> {
 /// Where a session's paths are from, and what its child sessions changed.
 #[derive(Clone, Copy)]
 struct Place<'a> {
+    servers: &'a [String],
     /// The session's folder, which a tool's path is from.
     cwd: &'a str,
     /// The repository's root, which a recorded diff's path is from.
@@ -1569,7 +1577,7 @@ fn emit_session(
         } = turn_diffs(user, &calls, place, agent.map(|(id, _)| id));
         let mut diffs = without_children(recorded, &lines_of_started(&calls, place));
         diffs.extend(from_tools);
-        emit_calls(out, &calls, &models, &diffs, cwd, &scope);
+        emit_calls(out, &calls, &models, &diffs, cwd, &scope, place.servers);
         if typed[index] {
             // The turn is the prompt and what OpenCode went on with by
             // itself, up to the next prompt: the user message it writes
@@ -1634,7 +1642,7 @@ fn emit_session(
         };
         // No user message, so no diffs OpenCode recorded for it.
         let diffs = diffs_from_calls(&calls, cwd);
-        emit_calls(out, &calls, &models, &diffs, cwd, &scope);
+        emit_calls(out, &calls, &models, &diffs, cwd, &scope, place.servers);
     }
     TurnOut { last_ms, model }
 }
@@ -1982,7 +1990,9 @@ pub(crate) fn session(db: &Path, id: &str) -> Result<(Vec<Value>, Option<Facts>)
     let mut usage = Vec::new();
     let mut acc = Acc::default();
     let cwd = meta.directory.clone();
-    let repo_root = worktree(&conn, id)?.unwrap_or_else(|| cwd.clone());
+    let worktree = worktree(&conn, id)?;
+    let servers = crate::mcp::servers(&cwd, worktree.as_deref());
+    let repo_root = worktree.unwrap_or_else(|| cwd.clone());
     let mut children = Vec::new();
     for child_id in ids.iter().skip(1) {
         let child = load_meta(&conn, child_id)?;
@@ -1992,6 +2002,7 @@ pub(crate) fn session(db: &Path, id: &str) -> Result<(Vec<Value>, Option<Facts>)
     let kept = files_of_children((id, &messages), &children, &cwd, &repo_root);
     let no_lines = HashMap::new();
     let first = Place {
+        servers: &servers,
         cwd: &cwd,
         root: &repo_root,
         child_lines: &no_lines,
@@ -2088,6 +2099,17 @@ pub(crate) fn session(db: &Path, id: &str) -> Result<(Vec<Value>, Option<Facts>)
             .then(a.provider.cmp(&b.provider))
     });
     let facts = Facts {
+        starting_context: messages
+            .iter()
+            .filter(|m| m.data["role"] == "assistant")
+            .flat_map(requests_of)
+            .find(any_tokens)
+            .map(|t| {
+                crate::session::StartingContext::first(
+                    t.input + t.cache_read + t.cache_write,
+                    t.cache_read,
+                )
+            }),
         first_at: at(start_ms),
         last_at: at(last_ms),
         version: meta.version,
@@ -2895,6 +2917,7 @@ mod tests {
         }
         drop(conn);
         let s = normalized(&path, "ses_cut");
+        assert_eq!(s.starting_context.unwrap().input_tokens, 1);
         let files: Vec<_> = s.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(files, ["/work/repo/a.txt"]);
         assert_eq!(s.counts.lines_added, 1);
@@ -4022,6 +4045,7 @@ mod tests {
         );
         drop(conn);
         let s = normalized(&path, "ses_cut");
+        assert!(s.starting_context.is_none());
         assert!(s.cost.is_none_or(|cost| cost.total_usd == 0.0));
         assert_eq!(s.usage.iter().map(|u| u.requests).sum::<u64>(), 0);
     }
@@ -4052,6 +4076,76 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_file_tool_is_not_an_mcp_call() {
+        let (dir, path) = fresh();
+        let conn = write(&path);
+        std::fs::write(dir.path().join("opencode.json"), r#"{"mcp":{"apply":{}}}"#).unwrap();
+        add_session(&conn, "root", None, "build", "test", 10, json!({}));
+        conn.execute(
+            "UPDATE session SET directory=?1",
+            [dir.path().to_str().unwrap()],
+        )
+        .unwrap();
+        add_message(&conn, "u", "root", 10, json!({"role":"user"}));
+        add_message(&conn, "a", "root", 14, assistant("u", "model", 0.0, 1, 1));
+        for (i, name) in ["apply_patch", "apply_get"].iter().enumerate() {
+            let at = 15 + i as i64;
+            add_part(
+                &conn,
+                name,
+                "a",
+                "root",
+                at,
+                tool(name, name, json!({}), "error", at),
+            );
+        }
+        drop(conn);
+        let calls = normalized(&path, "root").tool_calls;
+        assert_eq!(calls[0].tool, "apply_patch");
+        assert_eq!(calls[1].tool, "mcp__apply__get");
+    }
+
+    #[test]
+    fn starting_context_uses_first_root_reply_with_usage() {
+        let (_dir, path) = fresh();
+        let conn = write(&path);
+        add_session(&conn, "root", None, "build", "test", 10, json!({}));
+        add_session(
+            &conn,
+            "child",
+            Some("root"),
+            "explore",
+            "child",
+            11,
+            json!({}),
+        );
+        add_message(&conn, "u", "root", 10, json!({"role":"user"}));
+        add_message(&conn, "cu", "child", 11, json!({"role":"user"}));
+        add_message(
+            &conn,
+            "ca",
+            "child",
+            12,
+            assistant("cu", "child-model", 0.0, 999, 1),
+        );
+        add_message(
+            &conn,
+            "failed",
+            "root",
+            13,
+            assistant("u", "other", 0.0, 0, 0),
+        );
+        let mut reply = assistant("u", "model", 0.0, 1, 1);
+        reply["tokens"]["cache"] = json!({"read":25,"write":4});
+        add_message(&conn, "a", "root", 14, reply);
+        drop(conn);
+        assert_eq!(
+            normalized(&path, "root").starting_context,
+            Some(crate::session::StartingContext::first(30, 25))
+        );
+    }
+
+    #[test]
     fn each_step_is_a_request_and_a_long_prompt_counts_its_cache() {
         let (_dir, path) = fresh();
         let conn = write(&path);
@@ -4075,6 +4169,7 @@ mod tests {
         add_part(&conn, "s2", "a", "ses_steps", 22, step(2_000, 300_000, 20));
         drop(conn);
         let s = normalized(&path, "ses_steps");
+        assert_eq!(s.starting_context.unwrap().input_tokens, 1000);
         let used = &s.usage[0];
         assert_eq!(
             (

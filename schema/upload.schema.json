@@ -237,6 +237,17 @@
           ],
           "default": null
         },
+        "starting_context": {
+          "description": "First request including the first prompt and cached input.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartingContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "entrypoint": {
           "description": "How the agent was started, e.g. \"cli\" or \"sdk-cli\"; for a cloud\nsession, what the platform says started it (\"remote_mobile\", \"website\").",
           "type": [
@@ -457,6 +468,45 @@
           "default": null
         }
       }
+    },
+    "StartingContext": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cache_read_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "basis": {
+          "$ref": "#/$defs/StartingBasis"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "cache_read_tokens",
+        "basis"
+      ]
+    },
+    "StartingBasis": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "first_request",
+            "unknown"
+          ]
+        },
+        {
+          "description": "Grok's context includes the first response too.",
+          "type": "string",
+          "const": "after_first_request"
+        }
+      ]
     },
     "Cost": {
       "type": "object",

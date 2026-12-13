@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp, type Accounts, type Extension, type Hosting, type Options } from "./app.ts";
 import { PROVIDER_LABELS, PROVIDER_NAMES, providerSettings } from "./auth.ts";
-import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, readAgentVersions, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
+import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, readAgentVersions, readSessionContext, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
 import { tidy } from "./limits.ts";
 import { type PullAt, type SessionAt, splitReviews, UNCHARGED, UNSPLIT, unsplitPulls, UNWEIGHED, weighKeptSome } from "./pulls.ts";
 import { telemetryFrom } from "./telemetry.ts";
@@ -274,7 +274,8 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
     void (async () => {
       const uncounted = await left("counting sessions' line hashes", () => countHashedLines(db));
       const unversioned = await left("reading sessions' agent versions", () => readAgentVersions(db));
-      if (uncounted || unversioned) setTimeout(reading, 10 * 60_000).unref();
+      const unread = await left("reading MCP and first requests", () => readSessionContext(db));
+      if (uncounted || unversioned || unread) setTimeout(reading, 10 * 60_000).unref();
     })();
   };
   reading();

@@ -1,5 +1,6 @@
 // Generated from schema/upload.schema.json by `pnpm gen`. Do not edit by hand.
 
+export type StartingBasis = ("first_request" | "unknown") | "after_first_request";
 /**
  * How a prompt turn ended.
  */
@@ -112,6 +113,10 @@ export interface Session {
    */
   agent_version?: string | null;
   /**
+   * First request including the first prompt and cached input.
+   */
+  starting_context?: StartingContext | null;
+  /**
    * How the agent was started, e.g. "cli" or "sdk-cli"; for a cloud
    * session, what the platform says started it ("remote_mobile", "website").
    */
@@ -183,6 +188,11 @@ export interface Repo {
    */
   remote?: string | null;
   branch?: string | null;
+}
+export interface StartingContext {
+  input_tokens: number;
+  cache_read_tokens: number;
+  basis: StartingBasis;
 }
 export interface Cost {
   /**

@@ -335,6 +335,8 @@ export interface CompareSessions {
   cost_per_session: CompareStat;
   /** Lines added, over every session: how large the work was, not how good. */
   task_size_lines: CompareStat;
+  /** First input including the first prompt. Quartiles only. */
+  starting_context: CompareStat;
   /** Share of tracked lines still there at the age asked for, over the sessions measured then with lines. */
   kept: CompareStat;
   /** The same as last measured, whenever that was: ages differ. */
@@ -390,8 +392,13 @@ export interface Compare {
  * Something about the figures that is not a figure. `cost_floor`: an
  * agent's sessions left out of cost per kept line for a partial cost.
  * `single_agent`: the groups are of one agent, and nothing is beside it.
+ * `context_pending`: sessions whose first request the server has not read
+ * yet, just after an upgrade, and that count as not known until then.
  */
-export type CompareNote = { code: "cost_floor"; tool: string; sessions: number } | { code: "single_agent" };
+export type CompareNote =
+  | { code: "cost_floor"; tool: string; sessions: number }
+  | { code: "single_agent" }
+  | { code: "context_pending"; sessions: number };
 
 /**
  * Which agents, and which versions of them, people and machines run
@@ -1885,4 +1892,34 @@ export interface ReportingPolicy {
   ci_ignore: string[] | null;
   ci_only: string[] | null;
   updated_at: string;
+}
+
+interface McpCounts {
+  sessions: number;
+  calls: number;
+  failed: number;
+  not_run: number;
+  duration_ms: number | null;
+  last_used: string;
+}
+
+export interface McpServerRow extends McpCounts {
+  server: string;
+  people: number | null;
+  tools: number;
+  by_agent: { source: string; sessions: number; calls: number }[];
+}
+
+export interface McpToolRow extends McpCounts {
+  tool: string;
+}
+
+/**
+ * MCP usage by server (`GET /mcp`). `pending_sessions` counts sessions the
+ * server has not read the calls of yet, just after an upgrade: they are in
+ * none of `servers`.
+ */
+export interface McpUsage {
+  servers: McpServerRow[];
+  pending_sessions: number;
 }

@@ -87,6 +87,16 @@ either case. A folder (`~/code/name`) is not a repository's name, and the server
 it starts. When the first organisation has none of the repository's sessions (a name written
 wrong), the import changes nothing and says so.
 
+With a valid `SESSIONLY_HASH_KEY` (at least 32 characters), the demo replaces each known
+MCP server and tool name with a stable keyed pseudonym. The same key lets people follow
+usage across imports. Changing it changes the labels on the next import. Without a valid key,
+recognized MCP calls get the label `mcp` and stay off the MCP page. Cursor's `MCP:tool`
+calls without a server also get this label.
+
+**Check ordinary tool names before sharing a demo.** When OpenCode's configuration is
+missing or no server matches, Sessionly treats a name such as `db_get` as an ordinary tool.
+The demo keeps that name verbatim, so it can reveal the service used.
+
 What is copied is written anew from what is safe to show, and the second organisation holds
 nothing else:
 
@@ -96,8 +106,8 @@ nothing else:
   changed that are known to be in the repository (see below), and the hashes of the lines it
   added to them.
 - **Left out:** every prompt (its text, its length and its hash), the title, what a tool was
-  given and what it said went wrong, which MCP server a tool is from (any such tool is shown
-  as `mcp`), what a subagent was asked to do and its type, the cloud platform's id of the
+  given and what it said went wrong, the original names of recognized MCP calls, what a subagent
+  was asked to do and its type, the cloud platform's id of the
   session, the working directory and where the clone is, the branch of a session on the
   person's machine, the name of a worktree's folder, and every path that is outside the
   repository, under `SESSIONLY_DEMO_HIDE` (in a worktree's copy of the repository too), or

@@ -65,6 +65,7 @@ const COLUMNS = `
   count(*) FILTER (WHERE cost IS NOT NULL AND cost_source = 'recorded') AS recorded,
   ${spread("cps", "cost", "cost IS NOT NULL")},
   avg(lines) AS task_mean,
+  ${spread("starting", "starting_context", "source <> 'cursor' AND starting_context IS NOT NULL")},
   ${spread("task", "lines", "true")},
   sum(k_surv) FILTER (WHERE k_added > 0) AS kept_surviving,
   sum(k_added) FILTER (WHERE k_added > 0) AS kept_added,
@@ -112,7 +113,7 @@ export async function compareSessions(
     SELECT source, ${model} AS model, ${version} AS version, owner_email, repo, runtime, ${ENDED_AT} AS ended,
            CASE WHEN cost_usd < 0 THEN 0 ELSE cost_usd END AS cost, cost_source, unpriced_requests,
            (payload->'session'->'cost'->>'prompts_covered') IS NOT NULL AS cost_partial,
-           lines_added AS lines,
+           lines_added AS lines, starting_context, mcp IS NULL AND source <> 'cursor' AS unread,
            rw_files_measured::double precision AS rw_measured, rw_files_rewritten::double precision AS rw_rewritten,
            rw_lines_added AS rw_added, rw_lines_surviving AS rw_surviving,
            (checkpoints #>> '{${age},added}')::double precision AS k_added,
@@ -139,7 +140,10 @@ export async function compareSessions(
      GROUP BY 1, 2, 3`,
     params,
   );
-  const [before] = await db.query<{ n: unknown }>(`WITH ${base} SELECT count(*) AS n FROM base`, params);
+  const [before] = await db.query<{ n: unknown; unread: unknown }>(
+    `WITH ${base} SELECT count(*) AS n, count(*) FILTER (WHERE unread) AS unread FROM base`,
+    params,
+  );
   // Before the size filter, so that small, medium and large stay what they are as one is chosen; and before the
   // agents are, so that every agent there is can be chosen. Of sessions that added lines: one that added none
   // (a question, a look around) is no task of a size, and a third of them would make "small" none at all.
@@ -176,6 +180,7 @@ export async function compareSessions(
       cost_basis: { recorded, estimated: sessions - withoutCost - recorded, none: withoutCost },
       cost_per_session: stat(num(row.cps_n), ratio(spend, row.cps_n), quartiles(row, "cps")),
       task_size_lines: stat(num(row.task_n), row.task_mean, quartiles(row, "task")),
+      starting_context: stat(num(row.starting_n), null, quartiles(row, "starting")),
       kept: stat(num(row.kept_n), ratio(row.kept_surviving, row.kept_added), quartiles(row, "kept")),
       kept_now: stat(num(row.now_n), ratio(row.now_surviving, row.now_added), quartiles(row, "now")),
       cost_per_kept_line: {
@@ -198,6 +203,8 @@ export async function compareSessions(
     if (sessions > 0) notes.push({ code: "cost_floor", tool, sessions });
   }
   if (new Set(groups.map((g) => g.tool)).size < 2) notes.push({ code: "single_agent" });
+  // Just after an upgrade: their first request is read from the payload in the background.
+  if (num(before?.unread) > 0) notes.push({ code: "context_pending", sessions: num(before?.unread) });
 
   const tools = (typeof present?.tools === "string" ? JSON.parse(present.tools) : present?.tools) as string[] | null;
   return {

@@ -182,11 +182,19 @@ fn canonical(name: &str, input: &Value) -> (String, Value, Value) {
 /// Whether a tool call the hooks saw (`seen`) is the one the transcript calls
 /// `name`. The hooks name some tools differently: finding files by name is
 /// reported as a search, and a tool of an MCP server under its own name.
-fn same_tool(seen: &str, name: &str) -> bool {
+fn same_tool(seen: &str, name: &str, input: &Value) -> bool {
+    if seen == name {
+        return true;
+    }
     match name {
-        "Glob" => seen == "Grep" || seen == "Glob",
-        "CallDynamicTool" => seen.starts_with("MCP:"),
-        _ => seen == name,
+        "Glob" => seen == "Grep",
+        "CallDynamicTool" if input["namespace"] == "cursor" => {
+            input["toolName"] == seen.strip_prefix("MCP:").unwrap_or(seen)
+        }
+        "CallDynamicTool" | "CallMcpTool" => seen
+            .strip_prefix("MCP:")
+            .is_some_and(|tool| input["toolName"] == tool),
+        _ => false,
     }
 }
 
@@ -300,12 +308,15 @@ fn read_file(
                     }
                     // The hooks saw the turn's calls in the same order. A call
                     // that does not line up ends the pairing for the turn.
-                    let seen = current
-                        .filter(|_| !unseen_by_hooks(name))
-                        .and_then(|i| hooked[i].tools.get(next_tool))
-                        .filter(|seen| same_tool(&seen.name, name));
-                    let Some(seen) = seen else {
-                        if !unseen_by_hooks(name) {
+                    let next = current.and_then(|i| hooked[i].tools.get(next_tool));
+                    let Some(seen) = next.filter(|t| {
+                        !unseen_by_hooks(name) && same_tool(&t.name, name, &block["input"])
+                    }) else {
+                        // Cursor may omit a built-in. Leave the next hook
+                        // available for the following transcript call.
+                        let builtin =
+                            name == "CallDynamicTool" && block["input"]["namespace"] == "cursor";
+                        if !builtin && !unseen_by_hooks(name) {
                             next_tool = usize::MAX;
                         }
                         out.push("", "PreToolUse", payload.clone());
@@ -1541,7 +1552,10 @@ mod tests {
                     // the hooks are not told about this one
                     ("GetDynamicTools", json!({ "toolName": "move" })),
                     ("Read", json!({ "path": "hello.py" })),
-                    ("CallDynamicTool", json!({ "toolName": "move" })),
+                    (
+                        "CallDynamicTool",
+                        json!({ "namespace":"user-x","toolName": "move" }),
+                    ),
                 ]),
             ],
         );
@@ -1586,9 +1600,104 @@ mod tests {
                 ("Glob", Some(100)),
                 ("GetDynamicTools", None),
                 ("Read", Some(100)),
-                ("CallDynamicTool", Some(100)),
+                ("mcp__x__move", Some(100)),
             ]
         );
+    }
+
+    #[test]
+    fn dynamic_builtins_do_not_take_the_following_mcp_outcome() {
+        use crate::cursor_hooks::tests::{event, write};
+        use crate::session::ToolStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects/p/agent-transcripts/k4/k4.jsonl");
+        let capture = dir.path().join("raw/cursor/k4.jsonl");
+        for (remote, input) in [
+            (
+                "CallDynamicTool",
+                json!({"namespace":"user-x","toolName":"move"}),
+            ),
+            ("CallMcpTool", json!({"server":"x","toolName":"move"})),
+        ] {
+            for (builtin, intervening) in [
+                (Some("WebFetch"), false),
+                (Some("MCP:WebFetch"), false),
+                (None, false),
+                (None, true),
+            ] {
+                let mut calls = vec![(
+                    "CallDynamicTool",
+                    json!({"namespace":"cursor","toolName":"WebFetch"}),
+                )];
+                if intervening {
+                    calls.push(("Read", json!({"path":"example"})));
+                }
+                calls.push((remote, input.clone()));
+                write_rows(
+                    &path,
+                    &[user("<user_query>find it</user_query>"), uses(&calls)],
+                );
+                let mut hooks = vec![event(
+                    1,
+                    "beforeSubmitPrompt",
+                    "g1",
+                    json!({"prompt":"find it"}),
+                )];
+                if let Some(name) = builtin {
+                    hooks.push(event(
+                        2,
+                        "preToolUse",
+                        "g1",
+                        json!({"tool_use_id":"a","tool_name":name}),
+                    ));
+                    hooks.push(event(
+                        3,
+                        "postToolUse",
+                        "g1",
+                        json!({"tool_use_id":"a","duration":25.0}),
+                    ));
+                }
+                if intervening {
+                    hooks.push(event(
+                        2,
+                        "preToolUse",
+                        "g1",
+                        json!({"tool_use_id":"r","tool_name":"Read"}),
+                    ));
+                    hooks.push(event(
+                        3,
+                        "postToolUse",
+                        "g1",
+                        json!({"tool_use_id":"r","duration":12.0}),
+                    ));
+                }
+                hooks.push(event(
+                    4,
+                    "preToolUse",
+                    "g1",
+                    json!({"tool_use_id":"b","tool_name":"MCP:move"}),
+                ));
+                hooks.push(event(
+                    5,
+                    "postToolUseFailure",
+                    "g1",
+                    json!({"tool_use_id":"b","duration":80.0,"error_message":"failed"}),
+                ));
+                write(&capture, &hooks);
+                let (events, facts) = session(&path, Some(&capture)).unwrap();
+                let s = crate::normalize::from_events(&events, facts.as_ref(), CURSOR).unwrap();
+                assert_eq!(s.tool_calls[0].tool, "WebFetch");
+                assert_eq!(s.tool_calls[0].duration_ms, builtin.map(|_| 25));
+                assert_eq!(s.tool_calls[0].status, ToolStatus::Ok);
+                if intervening {
+                    assert_eq!(s.tool_calls[1].duration_ms, Some(12));
+                }
+                let mcp = s.tool_calls.last().unwrap();
+                assert_eq!(mcp.tool, "mcp__x__move");
+                assert_eq!(mcp.status, ToolStatus::Failed);
+                assert_eq!(mcp.duration_ms, Some(80));
+            }
+        }
     }
 
     #[test]
