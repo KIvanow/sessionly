@@ -751,11 +751,20 @@ stored, and at **Match again** where its lines can be matched again. None of the
 
 - **A line is an agent's** when a session added that line to that file, the session is by
   someone who committed to the pull request, and it started at most 90 days before the pull
-  request was opened. A session that ran in the cloud counts when it ran on the pull request's
+  request was opened. If both branch names are known and differ, a session that ended more
+  than seven days before opening is excluded. This allows time to start work on the base
+  branch and switch branches, while reducing credit for old sessions that added identical
+  lines. Earlier work on the pull request branch keeps the 90-day window.
+  A session that ran in the cloud counts when it ran on the pull request's
   branch instead: there the commits are the agent's own. Everything else counts as not an
   agent's: people without Sessionly, sessions uploaded without line hashes, what a shell
   command changed on a person's machine where that is not
   [sure to be the agent's](shell-edits.md), generated files. So the agent share is a floor.
+- **Incomplete shell capture** means some Codex commands in sessions credited with lines
+  have no completion hook. The report shows the number of such commands and how many
+  yielded [recoverable edits](codex.md#when-a-shell-command-has-no-completion-hook).
+  These are counts across the matched sessions. They cannot tell you how many lines are
+  missing, and sessions without any matched lines are outside those counts.
 - **Who committed** is every author and committer address on the pull request's commits
   (GitHub's own `noreply@github.com` aside). A session is that person's when the email git was
   set up with on their machine is one of them; a session with no git email goes by the

@@ -514,6 +514,7 @@ struct Thread {
     last_at: Option<String>,
     /// When, in which turn, and what was asked.
     prompts: Vec<(String, Option<String>, String)>,
+    retained_turns: std::collections::BTreeSet<String>,
     /// When a turn ended, and which.
     stops: Vec<(String, Option<String>)>,
     calls: Vec<Call>,
@@ -769,6 +770,18 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
         }
         t.last_at = Some(at.to_string());
         let other_thread = |id: &Value| id.as_str().is_some_and(|id| id != thread);
+        if (kind == "turn_context"
+            || (kind == "event_msg"
+                && matches!(
+                    p["type"].as_str(),
+                    Some("task_started" | "turn_started" | "turn_complete" | "task_complete")
+                )))
+            && !other_thread(&p["thread_id"])
+        {
+            if let Some(id) = p["turn_id"].as_str() {
+                t.retained_turns.insert(id.to_owned());
+            }
+        }
         match kind {
             "turn_context" => {
                 if let Some(now) = p["model"].as_str() {
@@ -1078,11 +1091,14 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
 /// the model's for the same command in the same turn is that command seen
 /// twice. Each item stands for one call.
 fn drop_shell_calls_kept_as_items(t: &mut Thread) {
-    let mut ran: HashMap<(Option<String>, String), usize> = HashMap::new();
-    for part in t.parts.iter().filter(|p| p.tool == "Bash") {
+    // Pair repeated commands in order. Keep the item's result and the
+    // function ID used by Codex hooks so replay can find the same call.
+    let mut ran: HashMap<_, Vec<_>> = HashMap::new();
+    for part in t.parts.iter_mut().rev().filter(|p| p.tool == "Bash") {
         let command = part.input["command"].as_str().unwrap_or_default();
-        *ran.entry((part.turn.clone(), command.to_string()))
-            .or_default() += 1;
+        ran.entry((part.turn.clone(), command.to_string()))
+            .or_default()
+            .push(part);
     }
     t.calls.retain(|call| {
         if !matches!(
@@ -1093,9 +1109,14 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
         }
         let (_, input) = canonical(call);
         let command = input["command"].as_str().unwrap_or_default().to_string();
-        match ran.get_mut(&(call.turn.clone(), command)) {
-            Some(left) if *left > 0 => {
-                *left -= 1;
+        match ran
+            .get_mut(&(call.turn.clone(), command))
+            .and_then(Vec::pop)
+        {
+            Some(part) => {
+                if !call.id.is_empty() {
+                    part.id.clone_from(&call.id);
+                }
                 false
             }
             _ => true,
@@ -1621,7 +1642,11 @@ pub fn session(
             role => role,
         };
         let identity = json!({ "agent_id": agent_id, "agent_type": role });
-        out.push(first, "SubagentStart", identity.clone());
+        // Child prompts are not session prompts. Retain only their turn
+        // membership so a missing shell call can be restored safely.
+        let mut start = identity.clone();
+        start["retained_turns"] = json!(thread.retained_turns);
+        out.push(first, "SubagentStart", start);
         out.push(last, "SubagentStop", identity);
         push_calls(&thread, Some((&agent_id, role)), &mut out, &mut tool_models);
         let mut facts = SubagentFacts {
@@ -2192,6 +2217,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn restores_only_retained_child_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, child) = (sample(dir.path()), subagent(dir.path()));
+        write(
+            &child,
+            &[
+                meta(CHILD, json!({"parent_thread_id":MAIN})),
+                event(8, "task_started", json!({"turn_id":"only"})),
+                event(10, "task_complete", json!({"turn_id":"only"})),
+            ],
+        );
+        let (mut events, _) = session(&main, &[child], None).unwrap();
+        let starts=["only","removed"].map(|turn|json!({"hook":"PreToolUse","received_at":ts(9),"payload":{"session_id":CHILD,"turn_id":turn,"tool_use_id":turn,"tool_name":"Bash"}}));
+        let before = events.len();
+        crate::changes::restore_starts(&mut events, &starts);
+        assert_eq!(events.len(), before + 1);
+        let restored = events
+            .iter()
+            .find(|e| e["payload"]["tool_use_id"] == "only")
+            .unwrap();
+        assert_eq!(restored["payload"]["agent_id"], CHILD);
+        assert_eq!(restored["payload"]["session_id"], MAIN);
+    }
+
+    #[test]
     fn rebuilds_a_codex_session() {
         let dir = tempfile::tempdir().unwrap();
         let (main, child) = (sample(dir.path()), subagent(dir.path()));
@@ -2687,6 +2737,11 @@ pub(crate) mod tests {
         ids.dedup();
         assert_eq!(ids.len(), 6, "{ids:?}");
         assert!(ids.iter().all(|id| !id.is_empty()));
+        assert!(ids.contains(&"c1") && ids.contains(&"c2"));
+        let mut events = events;
+        let start = json!({"hook":"PreToolUse","received_at":ts(2),"payload":{"session_id":MAIN,"turn_id":"t1","tool_use_id":"c1","tool_name":"Bash"}});
+        crate::changes::restore_starts(&mut events, &[start]);
+        assert_eq!(tool_names(&events, "PreToolUse"), ["Bash"; 6]);
     }
 
     #[test]

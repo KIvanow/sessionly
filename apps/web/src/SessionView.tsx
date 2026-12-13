@@ -144,6 +144,12 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
             label="Activity"
             value={`${count(counts.prompts ?? 0)} prompts, ${count(counts.tool_calls ?? 0)} tool calls (${count(counts.tool_failures ?? 0)} failed), ${count(counts.subagents ?? 0)} subagents`}
           />
+          {counts.shell_capture && (
+            <Fact
+              label="Shell capture"
+              value={`${count(counts.shell_capture.starts ?? 0)} commands started, ${count(counts.shell_capture.missing_ends ?? 0)} without a completion hook, edits recovered for ${count(counts.shell_capture.recovered ?? 0)}`}
+            />
+          )}
           <Fact
             label="Files"
             value={`${count(counts.files_changed ?? 0)} changed (+${count(counts.lines_added ?? 0)} −${count(counts.lines_removed ?? 0)}), ${count(counts.files_read ?? 0)} read`}
