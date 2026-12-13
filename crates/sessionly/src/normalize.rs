@@ -35,7 +35,12 @@ pub struct Built {
 /// `facts_dir` after each successful read and loaded from there when the
 /// transcript itself is gone. For other agents the importer saved them.
 pub fn build_from_raw(raw_path: &Path, facts_dir: &Path, source: &str) -> Result<Option<Built>> {
-    build_with(raw_path, facts_dir, source, &HashMap::new())
+    build_with(
+        raw_path,
+        facts_dir,
+        source,
+        &crate::changes::Captured::default(),
+    )
 }
 
 /// As `build_from_raw`, with what hook captures saw shell commands change
@@ -44,11 +49,12 @@ pub fn build_with(
     raw_path: &Path,
     facts_dir: &Path,
     source: &str,
-    seen: &HashMap<String, Value>,
+    seen: &crate::changes::Captured,
 ) -> Result<Option<Built>> {
     let mut events: Vec<Value> = Vec::new();
     crate::jsonl::for_each(raw_path, |record| events.push(record))?;
-    crate::changes::add_seen(&mut events, seen);
+    crate::changes::restore_starts(&mut events, &seen.fallback_starts);
+    let applied = crate::changes::add_seen(&mut events, &seen.changes);
     let transcript_path = events
         .iter()
         .find_map(|e| e["payload"]["transcript_path"].as_str())
@@ -71,6 +77,10 @@ pub fn build_with(
     let Some((mut session, reviews)) = assemble(&events, facts.as_ref(), source) else {
         return Ok(None);
     };
+    session.counts.shell_capture = seen.coverage.clone().map(|mut stats| {
+        stats.recovered = applied.intersection(&seen.missing).count() as u64;
+        stats
+    });
     // Nothing was asked and no tool ran: an agent that was opened and closed
     // again, or the blank chat Cursor announces before anyone types.
     // One in which only a review ran is a session: a command Claude Code
@@ -96,6 +106,7 @@ pub fn build_with(
         .iter()
         .filter_map(|c| Some((c.tool_use_id.as_str(), c.model.as_ref().or(main)?.as_str())))
         .collect();
+    seen.order_for_rewrite(&mut events);
     let added_lines = crate::rewrite::added_lines_by_model(&events, &models);
     Ok(Some(Built {
         session,
@@ -257,7 +268,7 @@ pub(crate) fn assemble(
         reviews.event(source, hook, p, at);
         // A shell command says nothing of what it changed. In a sandbox the
         // capture looked at the working tree around it (see `changes`).
-        if matches!(hook, "PostToolUse" | "PostToolUseFailure") {
+        if crate::changes::told_by(record) {
             let changed: Vec<FileTouched> = crate::changes::of(record)
                 .map(|(path, created, lines)| {
                     let (added, removed) = count_patch(lines);

@@ -42,10 +42,11 @@ export class BadReport extends Error {}
  * string as `version` in `action/package.json`: a test fails when the two
  * differ. Bump both with every change to what a report contains.
  */
-export const CURRENT_ACTION = "0.5.0";
+export const CURRENT_ACTION = "0.5.1";
 
 /** Sessions that started longer than this before a pull request was opened are not looked at. */
 const LOOK_BACK_DAYS = 90;
+const OTHER_BRANCH_DAYS = 7;
 export const MAX_FILES = 5000;
 const MAX_FEEDBACK = 2000;
 export const HASH = /^[0-9a-f]{16}$/;
@@ -1033,8 +1034,9 @@ async function cloudOf(db: OrgDb, report: Matched): Promise<PullCloud | null> {
   return agents.size ? { agents: [...agents].sort(), sessions } : null;
 }
 
-/** What agents added in the repository around the time of a pull request. */
-async function claimsFor(db: OrgDb, report: Matched): Promise<Claim[]> {
+type ShellCapture = NonNullable<PullAttribution["shell_capture"]>;
+
+async function claimsFor(db: OrgDb, report: Matched, coverage?: Map<string, ShellCapture>): Promise<Claim[]> {
   const since = new Date(Date.parse(report.created_at) - LOOK_BACK_DAYS * 86_400_000).toISOString();
   const names = repoNames(report);
   // Only this organisation's sessions: another's, in the same repository and
@@ -1054,13 +1056,32 @@ async function claimsFor(db: OrgDb, report: Matched): Promise<Claim[]> {
     const onBranch = report.head_ref ? ` OR (runtime = 'cloud' AND branch = $${params.push(report.head_ref)})` : "";
     by = `AND (${people}${onBranch})`;
   }
+  // An agent may start on main and create the branch later. Keep that
+  // work, but don't fill in gaps from weeks-old sessions on other branches.
+  if (report.head_ref) {
+    const branch = params.push(report.head_ref);
+    const recent = params.push(new Date(Date.parse(report.created_at) - OTHER_BRANCH_DAYS * 86_400_000).toISOString());
+    by += ` AND (branch IS NULL OR branch = '' OR branch = $${branch}
+      OR ended_at IS NULL OR ended_at >= $${recent}::timestamptz)`;
+  }
   const rows = await db.query(
-    `SELECT machine_id, source, session_id, primary_model, started_at, payload->'lines' AS lines
+    `SELECT machine_id, source, session_id, primary_model, started_at, payload->'lines' AS lines,
+            payload #> '{session,counts,shell_capture}' AS capture
      FROM sessions
      WHERE org_id = $2 AND repo IN (${list(names)}) AND payload->'lines' IS NOT NULL
        AND (started_at IS NULL OR started_at >= $1::timestamptz) ${by}`,
     params,
   );
+  if (coverage) {
+    for (const row of rows) {
+      if (row.source !== "codex" || !row.capture) continue;
+      const stats = { starts: 0, missing_ends: 0, recovered: 0, ...json<Partial<ShellCapture>>(row.capture) };
+      if ([stats.starts, stats.missing_ends, stats.recovered].every(Number.isSafeInteger) &&
+          stats.starts > 0 && stats.recovered >= 0 && stats.recovered <= stats.missing_ends && stats.missing_ends <= stats.starts) {
+        coverage.set(sessionKey({ machine_id: row.machine_id, source: row.source, session_id: row.session_id }), stats);
+      }
+    }
+  }
   return rows.flatMap((row) =>
     (json<{ path?: string; model?: string | null; hashes?: string[] }[]>(row.lines) ?? []).map((lines) => ({
       tool: String(row.source),
@@ -1085,11 +1106,20 @@ async function match(
   now: FileHashes[],
   firstEvent: string,
 ): Promise<{ attribution: PullAttribution; files: PullFile[]; sessions: Kept[]; copies: Copies; common: Lines }> {
-  const claims = await claimsFor(db, about);
+  const coverage = new Map<string, ShellCapture>();
+  const claims = await claimsFor(db, about, coverage);
   // Worked out once, for the figures and for the page: the two then agree.
   const { lines, common } = writersOf(now, claims);
   const firstLines = writers(first, claims);
   const { files, sessions: wrote } = breakdown(now, lines);
+  const capture = { starts: 0, missing_ends: 0, recovered: 0 };
+  for (const writer of wrote) {
+    const stats = coverage.get(sessionKey(writer));
+    if (!stats) continue;
+    capture.starts += stats.starts;
+    capture.missing_ends += stats.missing_ends;
+    capture.recovered += stats.recovered;
+  }
   // The sessions it was opened with, beside the ones it has now: one whose lines all went in review is kept by them.
   const opened = new Map(breakdown(first, firstLines).sessions.map((s) => [sessionKey(s), s]));
   const sessions: Kept[] = wrote.map((s) => {
@@ -1103,6 +1133,7 @@ async function match(
   return {
     attribution: {
       ...attribute(first, now, claims, lines, firstLines),
+      ...(capture.starts ? { shell_capture: capture } : {}),
       from_open: firstEvent === "opened",
       cloud: await cloudOf(db, about),
     },
@@ -2154,16 +2185,16 @@ export async function keepCommonLines(db: OrgDb, repo: string, number: number, k
 export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string): Promise<{ repo: string; number: number }[]> {
   // The session is committed already: what it is can be read before waiting.
   const [s] = await db.query(
-    `SELECT repo, started_at, runtime, branch, ${SESSION_EMAIL} AS email, payload->'lines' AS lines FROM sessions
+    `SELECT repo, started_at, ended_at, runtime, branch, ${SESSION_EMAIL} AS email, payload->'lines' AS lines FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
     [db.orgId, key.machine_id, key.source, key.session_id],
   );
   if (!s?.repo) return [];
   const added = json<{ path?: string; hashes?: string[] }[] | null>(s.lines) ?? [];
   const hashes = [...new Set(added.flatMap((lines) => lines.hashes ?? []))];
-  // None at all says nothing of the lines it had (sent without them, as an
-  // older sessionly does): what pull requests have of it stays.
-  if (hashes.length === 0) return [];
+  // Only an explicit empty list withdraws previous credit. Legacy uploads
+  // can omit lines or send file metadata without sharing any hashes.
+  if (s.lines == null || (added.length > 0 && hashes.length === 0)) return [];
   // Shared: uploads do not wait for each other, only for a report under way.
   await db.query(`SELECT pg_advisory_xact_lock_shared(hashtext($1))`, [`sessionly-pull-sessions:${db.orgId}`]);
   const recent = (p = "") => `(${p}state = 'open' OR coalesce(${p}merged_at, ${p}closed_at, ${p}updated_at) >= now() - interval '14 days')`;
@@ -2181,7 +2212,7 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
   // Which have one of its lines is asked of the database, file by file below.
   const has = (column: string) =>
     `EXISTS (SELECT 1 FROM jsonb_array_elements(${column}) AS f, jsonb_array_elements_text(f->'hashes') AS h WHERE h = ANY($7::text[]))`;
-  const rows = await db.query(
+  const rows = hashes.length === 0 ? [] : await db.query(
     `SELECT repo, number, updated_at, first_files, last_files FROM pull_requests
      WHERE org_id = $1 AND committers IS NOT NULL
        AND (repo = $2 OR head_repo = $2 OR coalesce(aliases, '[]'::jsonb) ? $2)
@@ -2189,8 +2220,10 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
        AND ($3::timestamptz IS NULL OR created_at IS NULL OR created_at <= $3::timestamptz + make_interval(days => $4::int))
        AND ($3::timestamptz IS NULL OR coalesce(merged_at, closed_at) IS NULL OR $3::timestamptz <= coalesce(merged_at, closed_at))
        AND (committers = '[]'::jsonb OR ($5::text IS NOT NULL AND committers ? $5::text) OR ($6::text IS NOT NULL AND head_ref = $6::text))
+       AND (head_ref IS NULL OR head_ref = '' OR $8::text IS NULL OR head_ref = $8::text OR $9::timestamptz IS NULL
+            OR created_at IS NULL OR created_at <= $9::timestamptz + make_interval(hours => 24 * $10::int))
        AND (${has("last_files")} OR ${has("first_files")})`,
-    [db.orgId, s.repo, started, LOOK_BACK_DAYS, kept, branch, hashes],
+    [db.orgId, s.repo, started, LOOK_BACK_DAYS, kept, branch, hashes, s.branch || null, iso(s.ended_at), OTHER_BRANCH_DAYS],
   );
   // Its lines by path, together whatever model groups they are in, each as
   // many times as it added it; and per file of a pull request, those of the
@@ -2253,7 +2286,10 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
  */
 export async function matchedBy(db: OrgDb, key: SessionKey, { hold = false }: { hold?: boolean } = {}): Promise<string | null> {
   const [row] = await db.query<{ by: string | null }>(
-    `SELECT md5(jsonb_build_array(payload->'lines', ${SESSION_EMAIL}, repo, branch, runtime, started_at, primary_model)::text) AS by FROM sessions
+    // The cross-branch cutoff is an instant. The displayed capture ratio
+    // also depends on starts, even if the missing count is unchanged.
+    `SELECT md5(jsonb_build_array(payload->'lines', ${SESSION_EMAIL}, repo, branch, runtime, started_at,
+             ended_at, primary_model, payload #> '{session,counts,shell_capture}')::text) AS by FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4${hold ? " FOR UPDATE" : ""}`,
     [db.orgId, key.machine_id, key.source, key.session_id],
   );

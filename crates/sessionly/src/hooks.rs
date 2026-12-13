@@ -213,9 +213,9 @@ pub fn add_ours(settings: &mut Value, command: &str, agent: Agent) -> Result<()>
         .context("\"hooks\" in settings is not an object")?;
     for event in agent.events() {
         let mut handler = json!({ "type": "command", "command": command });
-        // Codex then neither waits for the capture nor shows it running. It
-        // runs SessionEnd in step whatever is asked, and warns if asked otherwise.
-        if agent == Agent::Codex && event != "SessionEnd" {
+        // A start snapshot must finish before the shell can write. Codex
+        // always waits for SessionEnd. Keep other hooks asynchronous.
+        if agent == Agent::Codex && !matches!(event, "PreToolUse" | "SessionEnd") {
             handler["async"] = json!(true);
         }
         let mut group = Map::new();
@@ -504,6 +504,10 @@ mod tests {
         assert_eq!(
             file["hooks"]["PostToolUse"][0],
             json!({ "matcher": "*", "hooks": [{ "type": "command", "command": CMD, "async": true }] })
+        );
+        assert_eq!(
+            file["hooks"]["PreToolUse"][0]["hooks"][0].get("async"),
+            None
         );
         assert_eq!(file["hooks"]["Stop"][1].get("matcher"), None);
         assert_eq!(

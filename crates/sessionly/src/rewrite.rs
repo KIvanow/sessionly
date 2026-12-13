@@ -88,8 +88,7 @@ pub fn added_lines_by_model(events: &[Value], models: &HashMap<&str, &str>) -> V
     // Per file and line: the model behind each time the line was added.
     let mut counts: HashMap<String, HashMap<u64, Vec<Option<&str>>>> = HashMap::new();
     for record in events {
-        let hook = record["hook"].as_str().unwrap_or_default();
-        if !matches!(hook, "PostToolUse" | "PostToolUseFailure") {
+        if !crate::changes::told_by(record) {
             continue;
         }
         let p = &record["payload"];
@@ -128,7 +127,7 @@ pub fn added_lines_by_model(events: &[Value], models: &HashMap<&str, &str>) -> V
             let (added, removed) = hashes(&mut lines);
             change(path, added, removed);
         }
-        if hook != "PostToolUse" {
+        if record["hook"] != "PostToolUse" {
             continue;
         }
         let input = &p["tool_input"];

@@ -781,6 +781,8 @@ export interface LinesBy {
  * the agent figures are a floor.
  */
 export interface PullAttribution {
+  /** Shell hooks in matched Codex sessions, counted once per session. */
+  shell_capture?: { starts: number; missing_ends: number; recovered: number };
   /** As first reported (when it was opened, if the Action ran then). */
   first: { lines: number; agent_lines: number };
   /** Whether the first report was made when it was opened. */

@@ -538,6 +538,17 @@
     "Counts": {
       "type": "object",
       "properties": {
+        "shell_capture": {
+          "description": "Codex shell hooks observed locally. A missing end need not mean a lost edit.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShellCapture"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "events": {
           "description": "Raw hook events the record was built from.",
           "type": "integer",
@@ -624,6 +635,29 @@
           "default": 0
         },
         "lines_removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "ShellCapture": {
+      "type": "object",
+      "properties": {
+        "starts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "missing_ends": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "recovered": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0,

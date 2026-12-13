@@ -265,27 +265,27 @@ fn build(
         None => Ok(None),
     };
     if dirs.source != crate::paths::CLAUDE_CODE {
-        let codex = dirs.source == crate::paths::CODEX;
-        let from_import = match imported {
-            // The import knows each shell command, and the captures what it changed.
-            Some(path) if codex => {
-                let seen = crate::changes::seen_in(raw.into_iter().chain(subagent_raw));
-                normalize::build_with(path, &dirs.facts, &dirs.source, &seen)?
+        if dirs.source == crate::paths::CODEX {
+            let captured = crate::changes::seen_in(raw.into_iter().chain(subagent_raw));
+            let read =
+                |path: &PathBuf| normalize::build_with(path, &dirs.facts, &dirs.source, &captured);
+            let mut built = imported.map(read).transpose()?.flatten();
+            if built.is_none() {
+                built = raw.map(read).transpose()?.flatten();
             }
-            _ => from(imported)?,
-        };
-        let mut built = match from_import {
+            if let Some(built) = &mut built {
+                if raw.is_some() || !subagent_raw.is_empty() {
+                    built.session.counts.permission_requests =
+                        permission_requests(raw.into_iter().chain(subagent_raw));
+                }
+            }
+            return Ok(built);
+        }
+        let mut built = match from(imported)? {
             Some(built) => Some(built),
             None => from(raw)?,
         };
-        if let (Some(built), true) = (&mut built, dirs.source == crate::paths::CODEX) {
-            if raw.is_some() || !subagent_raw.is_empty() {
-                built.session.counts.permission_requests =
-                    permission_requests(raw.into_iter().chain(subagent_raw));
-            }
-        }
-        // Grok's files do not say its version: the hooks kept it as the
-        // session started, where they saw that.
+        // Grok says its version only in the hooks.
         if let (Some(built), true) = (&mut built, dirs.source == crate::paths::GROK) {
             if built.session.agent_version.is_none() {
                 let kept = crate::installed::file(&dirs.versions, stem);

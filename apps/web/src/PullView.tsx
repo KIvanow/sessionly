@@ -124,6 +124,14 @@ export function PullView({
         {later && <Tile label="Later commits" value={later.value} note={later.note} />}
       </section>
 
+      {a.shell_capture && a.shell_capture.missing_ends > 0 && (
+        <p className="muted hint">
+          In matched sessions, {count(a.shell_capture.missing_ends)} of {count(a.shell_capture.starts)} Codex shell commands had
+          no completion hook. Sessionly recovered edits for {count(a.shell_capture.recovered)} of those commands. Some edits
+          may be missing. Commands without a completion hook may also be read-only or still running.
+        </p>
+      )}
+
       <section className="card" aria-label="Reviews">
         <h2>Reviews</h2>
         <dl className="facts">

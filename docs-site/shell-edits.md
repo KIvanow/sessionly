@@ -30,7 +30,15 @@ is sure to be the command's is counted:
   are in any script and prove nothing; they go with the rest of their file. A file all of
   whose added lines are spelled out counts as it is, with what was removed from it. A file
   where at least half are counts with those lines alone. A file where fewer than half are is
-  left out.
+  left out of this comparison.
+
+When line matching fails after formatting, Sessionly checks for passages in the command
+that match the additions after removing ASCII whitespace. The command must name the
+file and show evidence of writing. A matching passage must contain a letter or digit and
+span at least 16 bytes without whitespace. At least half the added text by non-whitespace
+bytes must match. Only those matching additions count, using their on-disk formatting.
+[Codex commands without a completion hook](codex.md#when-a-shell-command-has-no-completion-hook)
+also need this evidence, even with `--shell-edits all`.
 
 ## Changing what is counted
 
@@ -60,8 +68,10 @@ works in (a git worktree of its own, say).
 - Agents of one session running commands side by side, in one worktree or in several, are
   each counted. Where two run at once in the same worktree, what changes while both run is
   told once, with whichever ends first. On your own machine, where only what a command's text
-  spells out counts, each one is counted by its own text. A command whose end is never heard
-  of (one you turned down, say) is not counted, and does not hold up the others.
+  spells out counts, each one is counted by its own text. If Codex misses a command’s end,
+  Sessionly can still count matching lines in a file the command names as a destination
+  when a later snapshot confirms the edit. A real result with a diff replaces the
+  provisional evidence. Unconfirmed commands contribute no lines.
 - A home directory that is itself a git repository is not looked at on your own machine:
   that would be every file you have.
 - It applies to sessions captured by hooks. Sessions already recorded are not changed, and

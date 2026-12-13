@@ -228,6 +228,15 @@ export function render(report, attribution, server) {
       ...now.by.map((b) => `| ${TOOLS[b.tool] ?? b.tool} | ${b.model ?? "not known"} | ${count(b.lines)} |`),
     );
   }
+  const capture = attribution.shell_capture;
+  if (capture?.missing_ends > 0) {
+    out.push(
+      "",
+      `**Incomplete shell capture.** In matched sessions, ${count(capture.missing_ends)} of ${count(capture.starts)} Codex shell commands ` +
+        `had no completion hook. Sessionly recovered edits for ${count(capture.recovered)} of those commands. ` +
+        "Some edits may be missing. Commands without a completion hook may also be read-only or still running.",
+    );
+  }
   // A cloud agent commits under its own name: without its session, what it
   // wrote cannot be told from what a person wrote.
   const cloud = attribution.cloud;
@@ -294,11 +303,12 @@ export function renderMany(reported, server, failed = []) {
     "",
     "| Pull request | Lines added | By an agent | Share |",
     "|---|---:|---:|---:|",
-    ...reported.map(({ report, attribution: { now } }) => {
+    ...reported.map(({ report, attribution: { now, shell_capture } }) => {
       // A title is someone's text: nothing in it may end the cell or start a link.
       const title = (report.title ?? "").replace(/[|\[\]<>`\r\n]/g, " ").trim();
       const name = `#${report.number}${title ? ` ${title}` : ""}`;
-      return `| ${name} | ${count(now.lines)} | ${count(now.agent_lines)} | ${percent(now.agent_lines, now.lines)} |`;
+      const warning = shell_capture?.missing_ends > 0 ? " (incomplete shell capture)" : "";
+      return `| ${name}${warning} | ${count(now.lines)} | ${count(now.agent_lines)} | ${percent(now.agent_lines, now.lines)} |`;
     }),
     ...not,
   );
