@@ -595,6 +595,13 @@ the lines per tool and model; for a pull request reported since it was opened, h
 agent's lines from then are still there; and a note when a cloud agent worked on it and no
 session was captured.
 
+Two things about it to know before you switch it on in a public repository:
+
+- **Its heading is a link to your server's Pull requests page**, so the address given as `url`
+  is shown on the pull request.
+- **It shows Sessionly's mark**, an image from `www.sessionly.dev`, which GitHub fetches
+  through its own image proxy.
+
 ### When the comment is written
 
 A session's lines reach Sessionly when it ends or finishes a turn. An agent that opens a pull
@@ -608,7 +615,8 @@ that way:
   minutes, on that one event only: a push, a review or a merge is reported and written at
   once. There is no wait where it can change nothing: the first report matched every line, or
   found none to match. `settle-seconds: 0` writes the comment at once, as versions before
-  0.6.0 did. With `comment: false` there is no wait.
+  0.6.0 did. With `comment: false` there is no wait. A job with `timeout-minutes` needs more
+  than the wait: one stopped during it has reported the pull request and written no comment.
 - **The scheduled run.** A turn can go on for longer than any wait, and a pull request may get
   no push or review after. The Action tells the server each time it writes a comment, so the
   server knows which comments are behind: a session's lines changed the figures after, or a
@@ -623,13 +631,6 @@ that way:
   them alone.
 
 The dashboard needs neither: it has the lines as soon as they arrive.
-
-Two things about it to know before you switch it on in a public repository:
-
-- **Its heading is a link to your server's Pull requests page**, so the address given as `url`
-  is shown on the pull request.
-- **It shows Sessionly's mark**, an image from `www.sessionly.dev`, which GitHub fetches
-  through its own image proxy.
 
 ## The Pull requests page
 

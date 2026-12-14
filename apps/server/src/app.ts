@@ -140,6 +140,12 @@ export interface Accounts {
 
 class BadRequest extends Error {}
 
+/** Whether a time is one there is: 30 February is read as a day in March, which is another. */
+const validTime = (at: string): boolean => {
+  const read = new Date(at);
+  return !Number.isNaN(read.getTime()) && read.toISOString().slice(0, 19) === at.slice(0, 19) && read.getUTCFullYear() >= 1970;
+};
+
 
 /** Thrown to undo what a request wrote, once its answer is already decided. */
 class Undo extends Error {}
@@ -933,7 +939,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (!Number.isInteger(body.number) || (body.number as number) < 1 || (body.number as number) > MOST_COUNT) throw new BadRequest("number must be a pull request number");
     if (typeof body.written !== "boolean") throw new BadRequest("written must be true or false");
     const asOf = body.as_of ?? null;
-    if (asOf !== null && (typeof asOf !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/.test(asOf) || Number.isNaN(Date.parse(asOf)))) throw new BadRequest("as_of must be a time the server gave");
+    if (asOf !== null && (typeof asOf !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/.test(asOf) || !validTime(asOf))) throw new BadRequest("as_of must be a time the server gave");
     const stored = await pullCommented(c.get("db"), body.repo.replace(/\/+$/, ""), body.number as number, body.written, asOf);
     return stored ? c.json({ stored }) : c.json({ error: "no such pull request" }, 404);
   });

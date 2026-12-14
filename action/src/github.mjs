@@ -224,12 +224,18 @@ export async function upsertComment(api, repo, number, marker, body, comments) {
 
 /**
  * Bring the Action's comment up to date where there is one among `comments`,
- * and write none where there is not: whether there was one.
+ * and write none where there is not. What became of it: `none` there, `same`
+ * for one that said this already, `later` for one written after `asOf` (by
+ * another run, from figures later than these: it is left as it is), else
+ * `written`.
  */
-export async function rewriteComment(api, repo, marker, body, comments) {
+export async function rewriteComment(api, repo, marker, body, comments, asOf) {
   const mine = comments?.find((c) => c.body?.includes(marker));
-  if (mine && mine.body !== body) await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
-  return mine !== undefined;
+  if (!mine) return "none";
+  if (Date.parse(mine.updated_at ?? "") > Date.parse(asOf ?? "")) return "later";
+  if (mine.body === body) return "same";
+  await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
+  return "written";
 }
 
 /** Whether the Action's comment is on a pull request now, read afresh. */

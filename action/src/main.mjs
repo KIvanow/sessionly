@@ -252,7 +252,7 @@ async function runRefresh(env, { api, server, repo, host, log, url }) {
     try {
       const comments = await all(api, `/repos/${repo}/issues/${number}/comments`);
       const text = render({ event: pull.event, files_without_diff: pull.files_without_diff ?? 0 }, pull.attribution, url);
-      written = await rewriteComment(api, repo, MARKER, text, comments);
+      written = await rewriteComment(api, repo, MARKER, text, comments, pull.as_of);
     } catch (err) {
       if (outOfRequests(err)) throw new Error(`GitHub allows this run no more requests for now (${oneLine(err)}): the comment of #${number} and of the ones after it were not brought up to date`);
       if (err.status === 403) {
@@ -267,8 +267,10 @@ async function runRefresh(env, { api, server, repo, host, log, url }) {
       log(`::warning title=Sessionly::The comment of #${number} could not be brought up to date (${oneLine(err)}).`);
       continue;
     }
-    await commented(server, log, name, number, written, pull.as_of);
-    if (written) refreshed.push(number);
+    // One another run wrote since these figures is not this run's to speak for: that run says when it was.
+    if (written === "later") continue;
+    await commented(server, log, name, number, written !== "none", pull.as_of);
+    if (written === "written") refreshed.push(number);
   }
   if (refreshed.length > 0) {
     log(`Brought the ${refreshed.length === 1 ? "comment" : "comments"} of ${refreshed.length} pull ${refreshed.length === 1 ? "request" : "requests"} of ${repo} up to date, whose figures changed since: ${refreshed.map((n) => `#${n}`).join(", ")}.`);
@@ -297,49 +299,6 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     throw new Error("the after-merge and pr-number inputs are both set: a run reports pull requests or counts merged ones again, not both. Use two steps.");
   }
   const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
-  const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
-  const otherNames = (env.SESSIONLY_OTHER_NAMES ?? "").split(/[\n,]/).map((name) => name.trim()).filter(Boolean);
-  const named = (report) => {
-    if (otherNames.length > 0) report.aliases = otherNames.map((name) => `${host}/${name}`);
-    return report;
-  };
-  /** Send a report. A failure is marked as the server's, which a run of several goes by. */
-  const sendTo = async (report) => {
-    try {
-      return await deliver(url, token, report);
-    } catch (err) {
-      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { sending: true });
-    }
-  };
-  /** Read one pull request and report it; what was read comes back with what the server answered. */
-  const reportOne = async (number, event, { again = false } = {}) => {
-    const data = await readPull(api, repo, number);
-    // An event that depends on what was read is given as a function of it.
-    if (typeof event === "function") event = event(data);
-    // Not for one this run has reported already (`again`): what it was when it was opened is with
-    // the server, and sent once more it would stand as what it is now if the report after it failed.
-    if (on(env.SESSIONLY_BACKFILL) && !again) {
-      const then = await whenOpened(api, repo, data);
-      if (then) {
-        // As it was before any review: the server keeps the lines of the first
-        // report it gets, and takes the rest from the latest, which is the one
-        // that follows. It says nothing of reviews and comments, so that those
-        // the server has stay; nor whose feedback its rounds followed, so that
-        // none are taken to be known if the report that follows fails. Its
-        // head is the one it had then (the last commit before it was opened),
-        // not the one it has now: the server keeps the lines new at each.
-        const { feedback, feedback_total, review_round_authors, head_sha, ...opened } = buildReport({ ...data, ...then, reviews: [], comments: [], conversation: [], event: "opened", host, ignored });
-        const thenHead = then.commits.at(-1)?.sha;
-        await sendTo(named({ ...opened, ...(isSha(thenHead) ? { head_sha: thenHead } : {}), state: "open", merged_at: null, closed_at: null }));
-      }
-    }
-    const report = named(buildReport({ ...data, event, host, ignored }));
-    const answer = await sendTo(report);
-    const attribution = answer.attribution;
-    log(`Reported ${report.repo}#${number}: ${attribution.now.agent_lines} of ${attribution.now.lines} added lines matched to a coding agent.`);
-    return { data, report, attribution, answer };
-  };
-
   if (on(env.SESSIONLY_AFTER_MERGE) || (env.GITHUB_EVENT_NAME === "schedule" && !numbered)) {
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
@@ -417,6 +376,48 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     server ??= (method, path, body) => ask(url, token, method, path, body);
     return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log, wait) }) };
   }
+  const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
+  const otherNames = (env.SESSIONLY_OTHER_NAMES ?? "").split(/[\n,]/).map((name) => name.trim()).filter(Boolean);
+  const named = (report) => {
+    if (otherNames.length > 0) report.aliases = otherNames.map((name) => `${host}/${name}`);
+    return report;
+  };
+  /** Send a report. A failure is marked as the server's, which a run of several goes by. */
+  const sendTo = async (report) => {
+    try {
+      return await deliver(url, token, report);
+    } catch (err) {
+      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { sending: true });
+    }
+  };
+  /** Read one pull request and report it; what was read comes back with what the server answered. */
+  const reportOne = async (number, event, { again = false } = {}) => {
+    const data = await readPull(api, repo, number);
+    // An event that depends on what was read is given as a function of it.
+    if (typeof event === "function") event = event(data);
+    // Not for one this run has reported already (`again`): what it was when it was opened is with
+    // the server, and sent once more it would stand as what it is now if the report after it failed.
+    if (on(env.SESSIONLY_BACKFILL) && !again) {
+      const then = await whenOpened(api, repo, data);
+      if (then) {
+        // As it was before any review: the server keeps the lines of the first
+        // report it gets, and takes the rest from the latest, which is the one
+        // that follows. It says nothing of reviews and comments, so that those
+        // the server has stay; nor whose feedback its rounds followed, so that
+        // none are taken to be known if the report that follows fails. Its
+        // head is the one it had then (the last commit before it was opened),
+        // not the one it has now: the server keeps the lines new at each.
+        const { feedback, feedback_total, review_round_authors, head_sha, ...opened } = buildReport({ ...data, ...then, reviews: [], comments: [], conversation: [], event: "opened", host, ignored });
+        const thenHead = then.commits.at(-1)?.sha;
+        await sendTo(named({ ...opened, ...(isSha(thenHead) ? { head_sha: thenHead } : {}), state: "open", merged_at: null, closed_at: null }));
+      }
+    }
+    const report = named(buildReport({ ...data, event, host, ignored }));
+    const answer = await sendTo(report);
+    const attribution = answer.attribution;
+    log(`Reported ${report.repo}#${number}: ${attribution.now.agent_lines} of ${attribution.now.lines} added lines matched to a coding agent.`);
+    return { data, report, attribution, answer };
+  };
   const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const which = wanted(env.SESSIONLY_PR_NUMBER || payload.pull_request?.number || payload.number);
   if (!which) {

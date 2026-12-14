@@ -1141,10 +1141,18 @@ test("a scheduled run brings up to date the comments that are behind, from the f
   const bare = world([behind(7)], { comments: [{ id: 41, body: "unrelated" }] });
   assert.deepEqual((await run(scheduled(), { ...bare, log() {} })).refreshed, []);
   assert.deepEqual([writes(bare.api), bare.told.map(([number, written]) => [number, written])], [[], [[7, false]]]);
-  // One that says it already is not written again, and is told of all the same.
+  // One that says it already is not written again nor said to have been, and the server is told of it all the same.
   const same = world([behind(7)], { comments: [{ id: 42, body: first }] });
-  await run(scheduled(), { ...same, log() {} });
-  assert.deepEqual([writes(same.api), same.told.length], [[], 1]);
+  const unsaid = [];
+  assert.deepEqual((await run(scheduled(), { ...same, log: (line) => unsaid.push(line) })).refreshed, []);
+  assert.deepEqual([writes(same.api), same.told.length, unsaid.some((line) => /^Brought/.test(line))], [[], 1, false]);
+  // One another run wrote after these figures were the server's (a push, meanwhile) is later than them: left as it is,
+  // and that run's to tell the server of. One written before them is rewritten.
+  for (const [at, kept] of [["2026-11-10T10:00:08Z", true], ["2026-11-10T10:00:06Z", false]]) {
+    const since = world([behind(7)], { comments: [{ id: 42, body: `${MARKER}\nfigures`, updated_at: at }] });
+    await run(scheduled(), { ...since, log() {} });
+    assert.deepEqual([writes(since.api).length, since.told.length], kept ? [0, 0] : [1, 1], at);
+  }
 
   // None behind: nothing is read or written. Nor is the server asked when no comment is kept.
   const none = world([]);

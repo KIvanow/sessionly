@@ -2312,9 +2312,9 @@ export interface StalePull {
  * with no comment that is known of is never named.
  */
 export async function pullsStale(db: OrgDb, repo: string): Promise<StalePull[]> {
-  // As of when this began: anything that changes while it is read is later, and names the pull request again.
+  // As of the later of the row's own two clocks, as read: a change not seen here has a later one, and names it again.
   const rows = await db.query(
-    `SELECT p.number, ${exactly("now()")} AS as_of, p.last_event, p.files_without_diff, p.attribution FROM pull_requests p
+    `SELECT p.number, ${exactly("greatest(p.updated_at, p.attribution_at)")} AS as_of, p.last_event, p.files_without_diff, p.attribution FROM pull_requests p
      WHERE p.org_id = $1 AND p.repo = $2 AND p.comment_at IS NOT NULL AND p.attribution IS NOT NULL
        AND (p.state = 'open' OR coalesce(p.merged_at, p.closed_at) >= now() - make_interval(days => ${STALE_DAYS_CLOSED}))
        AND (p.updated_at > p.comment_at OR p.attribution_at > p.comment_at)
