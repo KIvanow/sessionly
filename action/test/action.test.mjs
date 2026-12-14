@@ -947,3 +947,129 @@ test("a report warns about missing shell hooks without calling them lost lines",
   const rows = renderMany([{ report, attribution: gap }, { report, attribution: ATTRIBUTION }]);
   assert.equal(rows.match(/incomplete shell capture/gi)?.length, 1);
 });
+
+test("a pull request just opened is reported at once and again after a wait, and the comment says what the second report did", async () => {
+  const late = { ...ANSWER, attribution: { ...ATTRIBUTION, now: { ...ATTRIBUTION.now, agent_lines: 900 } } };
+  const world = () => {
+    const api = fakeGithub();
+    const sent = [];
+    const waited = [];
+    const deliver = async (url, token, report) => (sent.push(report.event), sent.length === 1 ? ANSWER : late);
+    return { api, sent, waited, deliver, wait: async (ms) => waited.push([ms, sent.length]) };
+  };
+  const writes = (api) => api.calls.filter(([method]) => method !== "GET").map(([method, path, body]) => [`${method} ${path}`, body.body]);
+
+  // Reported as it was opened, then, three minutes on, read and reported again: one comment, with those figures.
+  const opened = world();
+  const logged = [];
+  const env = environment({ SESSIONLY_SETTLE_SECONDS: "180" });
+  const out = await run(env, { ...opened, log: (line) => logged.push(line) });
+  assert.deepEqual(opened.sent, ["opened", "settled"]);
+  assert.deepEqual(opened.waited, [[180_000, 1]]);
+  assert.equal(out.attribution.now.agent_lines, 900);
+  assert.deepEqual(writes(opened.api), [["POST /repos/acme/web/issues/7/comments", out.text]]);
+  assert.match(out.text, /900 of 1,200/);
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, "utf8"), "lines=1200\nagent-lines=900\n");
+  assert.ok(logged.some((line) => /^Waiting 180 seconds/.test(line)));
+
+  // Only when it is opened: a push, a review or a merge is reported once, at once.
+  for (const [name, action] of [["pull_request", "synchronize"], ["pull_request", "closed"], ["pull_request_review", "submitted"], ["workflow_dispatch", undefined]]) {
+    const other = world();
+    const pushed = environment({ SESSIONLY_SETTLE_SECONDS: "180", GITHUB_EVENT_NAME: name });
+    writeFileSync(pushed.GITHUB_EVENT_PATH, JSON.stringify({ action, pull_request: { number: 7 } }));
+    await run(pushed, { ...other, log() {} });
+    assert.deepEqual([other.sent.length, other.waited], [1, []], `${name} ${action}`);
+  }
+  // Nor with no comment to write, with no wait asked for, or by an Action set up without the input.
+  for (const extra of [{ SESSIONLY_SETTLE_SECONDS: "180", SESSIONLY_COMMENT: "false" }, { SESSIONLY_SETTLE_SECONDS: "0" }, {}]) {
+    const none = world();
+    await run(environment(extra), { ...none, log() {} });
+    assert.deepEqual([none.sent, none.waited], [["opened"], []]);
+  }
+  // No longer than a quarter of an hour, and not for something that is no number.
+  const long = world();
+  await run(environment({ SESSIONLY_SETTLE_SECONDS: "86400" }), { ...long, log() {} });
+  assert.deepEqual(long.waited, [[900_000, 1]]);
+  await assert.rejects(run(environment({ SESSIONLY_SETTLE_SECONDS: "soon" }), { ...world(), log() {} }), /the settle-seconds input is not a number of seconds: soon/);
+
+  // The second report failing takes nothing back: the comment says what the first did, and the run says so.
+  const failing = world();
+  failing.deliver = async (url, token, report) => {
+    failing.sent.push(report.event);
+    if (failing.sent.length > 1) throw Object.assign(new Error("the Sessionly server answered 503: busy"), { status: 503 });
+    return ANSWER;
+  };
+  const said = [];
+  const first = await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...failing, log: (line) => said.push(line) });
+  assert.equal(first.attribution, ATTRIBUTION);
+  assert.equal(writes(failing.api).length, 1);
+  assert.ok(said.some((line) => /^::warning.*could not be reported again after waiting \(the Sessionly server answered 503: busy\)/.test(line)));
+});
+
+test("a scheduled run reports again the open pull requests whose figures changed, and brings their comments up to date", async () => {
+  const scheduled = (extra = {}) => {
+    const env = environment({ GITHUB_EVENT_NAME: "schedule", SESSIONLY_GITHUB_TOKEN: "gh", SESSIONLY_OUTCOMES: "false", ...extra });
+    writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ schedule: "17 5 * * *" }));
+    return env;
+  };
+  const world = (stale, { comments = [], refuse } = {}) => {
+    const api = fakeGithub(comments);
+    const asked = [];
+    const sent = [];
+    const server = async (method, path) => {
+      asked.push(`${method} ${path}`);
+      if (path.startsWith("/prs/stale")) {
+        if (refuse) throw Object.assign(new Error(`the Sessionly server answered ${refuse}: no`), { status: refuse });
+        return { stale };
+      }
+      return { due: [] };
+    };
+    // Which one each report is of is seen in what was read from GitHub: the stand-in answers with one pull request for all.
+    const deliver = async (url, token, report) => (sent.push(report.event), ANSWER);
+    const read = () => api.calls.filter(([method, path]) => method === "GET" && /\/pulls\/\d+$/.test(path)).map(([, path]) => Number(path.split("/").at(-1)));
+    return { api, server, deliver, asked, sent, read };
+  };
+  const writes = (api) => api.calls.filter(([method]) => method !== "GET").map(([method, path]) => `${method} ${path}`);
+
+  // The server names them; each is read, reported again, and its comment rewritten.
+  const two = world([7, 12], { comments: [{ id: 42, body: `${MARKER}\nNo lines of this pull request were matched` }] });
+  const logged = [];
+  const out = await run(scheduled(), { ...two, log: (line) => logged.push(line) });
+  assert.ok(two.asked.includes("GET /prs/stale?repo=github.com%2Facme%2Fweb"));
+  assert.deepEqual([two.sent, two.read()], [["refresh", "refresh"], [7, 12]]);
+  assert.deepEqual(out.refreshed, [7, 12]);
+  assert.deepEqual(writes(two.api), ["PATCH /repos/acme/web/issues/comments/42", "PATCH /repos/acme/web/issues/comments/42"]);
+  assert.ok(logged.includes("Reported 2 open pull requests of acme/web again, whose figures changed since: #7, #12."));
+
+  // None stale: nothing is read or written. Nor is the server asked when no comment is kept.
+  const none = world([]);
+  assert.deepEqual((await run(scheduled(), { ...none, log() {} })).refreshed, []);
+  assert.deepEqual([none.sent, none.api.calls], [[], []]);
+  const off = world([7]);
+  await run(scheduled({ SESSIONLY_COMMENT: "false" }), { ...off, log() {} });
+  assert.deepEqual([off.sent, off.asked.filter((path) => path.includes("/prs/stale"))], [[], []]);
+  // Nor on a run started by hand to count after merging: that writes on no pull request.
+  const byHand = world([7]);
+  await run(environment({ SESSIONLY_AFTER_MERGE: "true", SESSIONLY_GITHUB_TOKEN: "gh", SESSIONLY_OUTCOMES: "false" }), { ...byHand, log() {} });
+  assert.deepEqual(byHand.sent, []);
+
+  // A server from before this has no such address: the run goes on without a word.
+  const old = world([7], { refuse: 404 });
+  const quiet = [];
+  assert.deepEqual((await run(scheduled(), { ...old, log: (line) => quiet.push(line) })).refreshed, []);
+  assert.ok(!quiet.some((line) => line.startsWith("::")));
+
+  // A job that may not write still reports them again, and says once what to change.
+  const readOnly = world([7, 12]);
+  const request = readOnly.api.request;
+  readOnly.api.request = async (method, path, body) => {
+    if (method !== "GET") throw new Error(`GitHub answered 403 to ${method} ${path}: {"message":"Resource not accessible by integration"}`);
+    return request(method, path, body);
+  };
+  const notices = [];
+  await run(scheduled(), { ...readOnly, log: (line) => notices.push(line) });
+  assert.deepEqual([readOnly.sent, readOnly.read()], [["refresh", "refresh"], [7, 12]]);
+  const told = notices.filter((line) => line.startsWith("::"));
+  assert.equal(told.length, 1);
+  assert.match(told[0], /^::notice title=Sessionly::The figures of #7 changed since its comment was written.*Give the scheduled job `pull-requests: write`, or set `comment: false` there\.$/);
+});

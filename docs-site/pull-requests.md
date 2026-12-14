@@ -156,7 +156,7 @@ The run needs the repository's history, so the job checks it out whole:
     runs-on: ubuntu-latest
     permissions:
       contents: read        # the files, and the history
-      pull-requests: read   # which pull request a later commit came with
+      pull-requests: write  # which pull request a later commit came with; and to bring comments up to date ("read" with comment: false)
       issues: read          # the labels of the issues that one closes
       checks: read          # what CI said of heads still pending, and of merge commits (see CI below)
       statuses: read
@@ -549,6 +549,7 @@ within 30 days. A hosted service sends none.
 | `token` | (required) | A Sessionly token with the `ci` role. |
 | `github-token` | the workflow's token | Used to read the pull request, and to comment if that is on. |
 | `comment` | `true` | Post the figures as one comment on the pull request and keep it up to date. Needs `pull-requests: write`; without it the run warns and the figures are on its summary page only. `false` for no comment. |
+| `settle-seconds` | `180` | When a pull request is opened and `comment` is on: wait this long, report it again, and write the comment from that. 900 at most; `0` for no wait. See [When the comment is written](#when-the-comment-is-written). |
 | `summary` | `true` | Write the figures to the run's summary page. |
 | `ignore` | see below | Files to leave out, separated by commas or new lines. |
 | `other-names` | | Names clones of the repository may still have as their origin, as `owner/name` separated by commas or new lines (20 at most): for example from before it was renamed or moved to another owner. |
@@ -594,6 +595,29 @@ the lines per tool and model; for a pull request reported since it was opened, h
 agent's lines from then are still there; and a note when a cloud agent worked on it and no
 session was captured.
 
+### When the comment is written
+
+A session's lines reach Sessionly when it ends or finishes a turn. An agent that opens a pull
+request is still in the turn that wrote it, so a comment written the moment the pull request
+is opened would say none of its lines is an agent's. Two things keep the comment from staying
+that way:
+
+- **A wait when it is opened.** The pull request is reported at once, as it was opened. The run
+  then waits `settle-seconds` (180 unless you say otherwise), reads and reports it again, and
+  writes the comment from that second report. The job's runner is kept for those three
+  minutes, on that one event only: a push, a review or a merge is reported and written at
+  once. `settle-seconds: 0` writes the comment at once, as versions before 0.6.0 did. With
+  `comment: false` there is no wait.
+- **The scheduled run.** A turn can go on for longer than any wait, and a pull request may get
+  no push or review after. The server knows which open pull requests have figures that changed
+  since the Action last reported them, and a run started by a schedule (the
+  [nightly one](#after-merge)) asks for those, 20 at most, reports each again and rewrites its
+  comment. That needs `pull-requests: write` on the scheduled job; without it each is still
+  reported again and the run says once what to change. `comment: false` on that job leaves
+  them alone.
+
+The dashboard needs neither: it has the lines as soon as they arrive.
+
 Two things about it to know before you switch it on in a public repository:
 
 - **Its heading is a link to your server's Pull requests page**, so the address given as `url`
@@ -634,7 +658,7 @@ requests of its repository that are open or were closed in the last two weeks (a
 the session started), that its person committed to, five at most: those with most of its lines, now or from an
 earlier upload. An upload that changes none of its lines, nor whose it is or where and when it
 ran, matches nothing again. The page and the history say
-so: one row for matching again until the next report, however many uploads it took. The comment on GitHub catches up at the next report. A session
+so: one row for matching again until the next report, however many uploads it took. The comment on GitHub catches up at the next report: a push, a review or the merge, or the next scheduled run, which [reports such pull requests again](#when-the-comment-is-written). A session
 uploaded to a server of version 0.6.3 or older, or for a pull request closed longer ago, is not
 in the figures until it is matched again: **Match again** on
 a pull request's page, or **Match these to sessions again** above the list, matches the lines as

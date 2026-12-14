@@ -175,6 +175,78 @@ async function runAfterMerge(env, { api, server, repo, host, log, url }) {
   return { counted, later };
 }
 
+/** The longest a run waits before it reports a pull request again, whatever `settle-seconds` says. */
+export const SETTLE_AT_MOST = 900;
+
+/**
+ * How long to wait after a pull request is opened before its figures are
+ * written on it, in milliseconds. An agent that opens a pull request is still
+ * in the turn that wrote it, and its lines reach the server when the turn
+ * ends: read at once, they are not there yet. Nothing when the input is not
+ * set.
+ */
+export function settleOf(env) {
+  const text = (env.SESSIONLY_SETTLE_SECONDS ?? "").trim();
+  if (text === "") return 0;
+  const seconds = Number(text);
+  if (!Number.isFinite(seconds) || seconds < 0) throw new Error(`the settle-seconds input is not a number of seconds: ${text}`);
+  return Math.min(seconds, SETTLE_AT_MOST) * 1000;
+}
+
+/** No more open pull requests than this are reported again in one scheduled run: each takes six requests to GitHub and one or two more for its comment. */
+export const MOST_REFRESHED = 20;
+
+/**
+ * Bring the comments of open pull requests up to date: the server says which
+ * have figures that changed since they were last reported (a session's lines
+ * arrived, and no push, review or CI run came after to report them again),
+ * and each is reported again and its comment rewritten. A scheduled run does
+ * this, unless `comment` is off. A server from before this is not asked twice.
+ */
+async function runRefresh(env, { api, server, repo, host, log, url, reportOne }) {
+  if (!on(env.SESSIONLY_COMMENT ?? "true")) return { refreshed: [] };
+  let stale;
+  try {
+    stale = (await server("GET", `/prs/stale?repo=${encodeURIComponent(`${host}/${repo}`)}`)).stale;
+  } catch (err) {
+    // A server from before this has no such address: there is nothing to bring up to date by it.
+    if (fromBefore(err)) return { refreshed: [] };
+    throw err;
+  }
+  if (!Array.isArray(stale)) return { refreshed: [] };
+  const refreshed = [];
+  let mayComment = true;
+  for (const number of stale.slice(0, MOST_REFRESHED)) {
+    let read;
+    try {
+      read = await reportOne(number, "refresh");
+    } catch (err) {
+      const why = oneLine(err);
+      // Anything but a refusal of this one report, the next would meet too.
+      if (err.sending && ![400, 413, 422].includes(err.status)) throw new Error(`${why}: #${number} and the ones after it were not reported again`);
+      if (err.rateLimited) throw new Error(`GitHub allows this run no more requests for now (${why}): #${number} and the ones after it were not reported again`);
+      log(`::warning title=Sessionly::#${number} could not be reported again (${why}).`);
+      continue;
+    }
+    refreshed.push(number);
+    if (!mayComment) continue;
+    try {
+      await upsertComment(api, repo, number, MARKER, render(read.report, read.attribution, url), read.data.conversation);
+    } catch (err) {
+      // Said once: the job may not write, and the rest would be answered the same.
+      mayComment = false;
+      log(
+        `::notice title=Sessionly::The figures of #${number} changed since its comment was written, and the comment could not be brought up to date (${oneLine(err)}). ` +
+          "Give the scheduled job `pull-requests: write`, or set `comment: false` there.",
+      );
+    }
+  }
+  if (refreshed.length > 0) {
+    log(`Reported ${refreshed.length} open pull ${refreshed.length === 1 ? "request" : "requests"} of ${repo} again, whose figures changed since: ${refreshed.map((n) => `#${n}`).join(", ")}.`);
+  }
+  return { refreshed };
+}
+
 /**
  * One run. `env` is the process environment; `api`, `deliver` and `server`
  * can be replaced, which is how the tests run it without a network.
@@ -193,10 +265,49 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   if (on(env.SESSIONLY_AFTER_MERGE) && numbered) {
     throw new Error("the after-merge and pr-number inputs are both set: a run reports pull requests or counts merged ones again, not both. Use two steps.");
   }
+  const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
+  const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
+  const otherNames = (env.SESSIONLY_OTHER_NAMES ?? "").split(/[\n,]/).map((name) => name.trim()).filter(Boolean);
+  const named = (report) => {
+    if (otherNames.length > 0) report.aliases = otherNames.map((name) => `${host}/${name}`);
+    return report;
+  };
+  /** Send a report. A failure is marked as the server's, which a run of several goes by. */
+  const sendTo = async (report) => {
+    try {
+      return await deliver(url, token, report);
+    } catch (err) {
+      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { sending: true });
+    }
+  };
+  /** Read one pull request and report it; what was read comes back with what the server answered. */
+  const reportOne = async (number, event) => {
+    const data = await readPull(api, repo, number);
+    if (on(env.SESSIONLY_BACKFILL)) {
+      const then = await whenOpened(api, repo, data);
+      if (then) {
+        // As it was before any review: the server keeps the lines of the first
+        // report it gets, and takes the rest from the latest, which is the one
+        // that follows. It says nothing of reviews and comments, so that those
+        // the server has stay; nor whose feedback its rounds followed, so that
+        // none are taken to be known if the report that follows fails. Its
+        // head is the one it had then (the last commit before it was opened),
+        // not the one it has now: the server keeps the lines new at each.
+        const { feedback, feedback_total, review_round_authors, head_sha, ...opened } = buildReport({ ...data, ...then, reviews: [], comments: [], conversation: [], event: "opened", host, ignored });
+        const thenHead = then.commits.at(-1)?.sha;
+        await sendTo(named({ ...opened, ...(isSha(thenHead) ? { head_sha: thenHead } : {}), state: "open", merged_at: null, closed_at: null }));
+      }
+    }
+    const report = named(buildReport({ ...data, event, host, ignored }));
+    const answer = await sendTo(report);
+    const attribution = answer.attribution;
+    log(`Reported ${report.repo}#${number}: ${attribution.now.agent_lines} of ${attribution.now.lines} added lines matched to a coding agent.`);
+    return { data, report, attribution, answer };
+  };
+
   if (on(env.SESSIONLY_AFTER_MERGE) || (env.GITHUB_EVENT_NAME === "schedule" && !numbered)) {
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
-    const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
     // What the organisation sets for every repository, asked when later commits or CI are read.
     const policy = policyOnce(server, env, log, wait);
     // All three, each whatever the others do: a count that fails does not
@@ -244,8 +355,20 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         failure ??= Object.assign(new Error(why), { status: err.status, policyUnread: err.policyUnread });
       }
     }
+    // And the open pull requests whose figures changed since they were last reported: a session's
+    // lines arrived after, and nothing has reported them again. Only a run started by a schedule.
+    let refreshed = [];
+    if (env.GITHUB_EVENT_NAME === "schedule") {
+      try {
+        ({ refreshed } = await runRefresh(env, { api, server, repo, host, log, url, reportOne }));
+      } catch (err) {
+        const why = `open pull requests were not reported again: ${err.message ?? err}`;
+        if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
+        failure ??= Object.assign(new Error(why), { status: err.status });
+      }
+    }
     if (failure) throw failure;
-    return { ...counts, outcomes, ci };
+    return { ...counts, outcomes, ci, refreshed };
   }
   // A workflow of the repository's own CI finished: what it made of the
   // commit is sent for the pull requests the commit is in. Nothing is reported.
@@ -257,7 +380,6 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     }
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
-    const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
     return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log, wait) }) };
   }
   const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
@@ -272,50 +394,25 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   // What the organisation sets for every repository: here only what CI counts, asked when CI is read.
   const policy = policyOnce(server, env, log, wait);
 
-  const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
-  const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
-  const otherNames = (env.SESSIONLY_OTHER_NAMES ?? "").split(/[\n,]/).map((name) => name.trim()).filter(Boolean);
-  const named = (report) => {
-    if (otherNames.length > 0) report.aliases = otherNames.map((name) => `${host}/${name}`);
-    return report;
-  };
-  /** Send a report. A failure is marked as the server's, which a run of several goes by. */
-  const sendTo = async (report) => {
-    try {
-      return await deliver(url, token, report);
-    } catch (err) {
-      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { sending: true });
-    }
-  };
-  /** Read one pull request and report it; what was read comes back with what the server answered. */
-  const reportOne = async (number, event) => {
-    const data = await readPull(api, repo, number);
-    if (on(env.SESSIONLY_BACKFILL)) {
-      const then = await whenOpened(api, repo, data);
-      if (then) {
-        // As it was before any review: the server keeps the lines of the first
-        // report it gets, and takes the rest from the latest, which is the one
-        // that follows. It says nothing of reviews and comments, so that those
-        // the server has stay; nor whose feedback its rounds followed, so that
-        // none are taken to be known if the report that follows fails. Its
-        // head is the one it had then (the last commit before it was opened),
-        // not the one it has now: the server keeps the lines new at each.
-        const { feedback, feedback_total, review_round_authors, head_sha, ...opened } = buildReport({ ...data, ...then, reviews: [], comments: [], conversation: [], event: "opened", host, ignored });
-        const thenHead = then.commits.at(-1)?.sha;
-        await sendTo(named({ ...opened, ...(isSha(thenHead) ? { head_sha: thenHead } : {}), state: "open", merged_at: null, closed_at: null }));
-      }
-    }
-    const report = named(buildReport({ ...data, event, host, ignored }));
-    const answer = await sendTo(report);
-    const attribution = answer.attribution;
-    log(`Reported ${report.repo}#${number}: ${attribution.now.agent_lines} of ${attribution.now.lines} added lines matched to a coding agent.`);
-    return { data, report, attribution, answer };
-  };
-
   if (which.number === undefined) return runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy });
 
   const number = which.number;
-  const { data, report, attribution, answer } = await reportOne(number, eventName(env.GITHUB_EVENT_NAME, payload.action));
+  const event = eventName(env.GITHUB_EVENT_NAME, payload.action);
+  let { data, report, attribution, answer } = await reportOne(number, event);
+  // Just opened, and its figures are to be written on it: the agent that opened it is likely still
+  // in the turn that wrote it, and its lines reach the server when that ends. The report above
+  // keeps the pull request as it was opened; after a while it is read and reported again, and that
+  // is what the comment says. If that fails, the comment says what the first report did.
+  const settle = on(env.SESSIONLY_COMMENT ?? "true") && event === "opened" ? settleOf(env) : 0;
+  if (settle > 0) {
+    log(`Waiting ${settle / 1000} seconds before the figures are written: lines an agent wrote reach Sessionly when its turn ends (settle-seconds).`);
+    await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(settle);
+    try {
+      ({ data, report, attribution, answer } = await reportOne(number, "settled"));
+    } catch (err) {
+      log(`::warning title=Sessionly::The pull request could not be reported again after waiting (${oneLine(err)}): the figures are as they were when it was opened.`);
+    }
+  }
   // What CI says of its head, of heads still pending, and of its merge commit: read once the
   // report is in, and never in the way of it. A problem is said, and fails the run only when asked to.
   let ci = null;

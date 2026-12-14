@@ -409,6 +409,8 @@ function environment(extra = {}) {
     SESSIONLY_GITHUB_TOKEN: "gh",
     GITHUB_EVENT_PATH: join(dir, "event.json"),
     GITHUB_STEP_SUMMARY: join(dir, "summary"),
+    // Open pull requests are reported again in a test of its own (action.test.mjs): not asked for from these.
+    SESSIONLY_COMMENT: "false",
     ...OPTIONS,
     ...extra,
   };

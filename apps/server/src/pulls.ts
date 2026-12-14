@@ -42,7 +42,7 @@ export class BadReport extends Error {}
  * string as `version` in `action/package.json`: a test fails when the two
  * differ. Bump both with every change to what a report contains.
  */
-export const CURRENT_ACTION = "0.5.1";
+export const CURRENT_ACTION = "0.6.0";
 
 /** Sessions that started longer than this before a pull request was opened are not looked at. */
 const LOOK_BACK_DAYS = 90;
@@ -2277,6 +2277,32 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
     .sort((x, y) => y.lines - x.lines || y.at - x.at || x.repo.localeCompare(y.repo) || x.number - y.number)
     .map(({ repo, number }) => ({ repo, number }));
   return found.slice(0, MATCH_ON_UPLOAD);
+}
+
+/** No more open pull requests than this are named as stale at once: the Action reports each again, with six requests to GitHub. */
+const STALE_AT_ONCE = 20;
+
+/**
+ * The open pull requests of a repository whose figures changed since the
+ * Action last reported them, the ones matched last first: a session's lines
+ * arrived after (`rematchPull`), and no push, review or merge has reported
+ * the pull request since. The comment on such a one still says what the last
+ * report did, and only the Action can write it: a scheduled run asks for
+ * these and reports each again. Matching writes a row to the history only
+ * when it moved a figure, and `updated_at` is the report clock, so the latest
+ * row being a match from after it says exactly this.
+ */
+export async function pullsStale(db: OrgDb, repo: string): Promise<number[]> {
+  const rows = await db.query(
+    `SELECT p.number FROM pull_requests p
+     WHERE p.org_id = $1 AND p.repo = $2 AND p.state = 'open'
+       AND (SELECT r.event = 'match' AND r.at > p.updated_at FROM pull_request_reports r
+            WHERE r.org_id = p.org_id AND r.repo = p.repo AND r.number = p.number
+            ORDER BY r.at DESC, r.id DESC LIMIT 1)
+     ORDER BY p.matched_at DESC NULLS LAST, p.number DESC LIMIT ${STALE_AT_ONCE}`,
+    [db.orgId, repo],
+  );
+  return rows.map((row) => num(row.number));
 }
 
 /**

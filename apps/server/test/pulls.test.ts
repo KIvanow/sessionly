@@ -2949,3 +2949,38 @@ test("old sessions on other branches cannot fill capture gaps in a new pull requ
   await put("other-branch", "old", "2026-10-10T00:00:00Z", [], "2026-11-03T13:00:00Z", 0);
   assert.equal((await current()).now.agent_lines, 3);
 });
+
+test("open pull requests whose figures changed since their last report are named as stale, until they are reported again", async () => {
+  const repo = "github.com/acme/stale";
+  const q = encodeURIComponent(repo);
+  const stale = async (token = tokens.ci) => (await call(token, "GET", `/prs/stale?repo=${q}`)).body.stale;
+  const upload = (id: string, hashes: number[]) => {
+    const s = session(id, "claude-code", "claude-opus-5-5", "2026-11-10T00:00:00Z", [file("late.ts", ...hashes)]);
+    s.session.repo.remote = repo;
+    return call(tokens.ann, "PUT", `/sessions/m1/claude-code/${id}`, s);
+  };
+  const reported = (number: number, event: string, more: Record<string, unknown> = {}) =>
+    call(tokens.ci, "PUT", "/prs", report({ repo, number, event, files: [file("late.ts", 1, 2, 3)], ...more }));
+
+  // Opened by an agent still in the turn that wrote it: nothing of its session is there yet.
+  assert.equal((await reported(1, "opened")).body.attribution.now.agent_lines, 0);
+  assert.equal((await reported(2, "closed", { state: "merged", merged_at: "2026-11-12T00:00:00Z" })).status, 200);
+  assert.deepEqual(await stale(), []);
+  // The turn ends and its lines arrive: the figures move, and no report has said so.
+  assert.equal((await upload("late-1", [1, 2])).status, 200);
+  assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=1`)).body.attribution.now.agent_lines, 2);
+  // Only the open one: a merged one is reported when it is merged, and counted again after.
+  assert.deepEqual(await stale(), [1]);
+  assert.deepEqual(await stale(tokens.admin), [1]);
+  assert.equal((await call(tokens.ann, "GET", `/prs/stale?repo=${q}`)).status, 403);
+  assert.equal((await call(tokens.ci, "GET", "/prs/stale")).status, 400);
+  // The same upload again moves nothing.
+  assert.equal((await upload("late-1", [1, 2])).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  // Reported again, with the figures matching had already come to: no longer stale.
+  assert.equal((await reported(1, "refresh")).body.attribution.now.agent_lines, 2);
+  assert.deepEqual(await stale(), []);
+  // And stale again when more arrives.
+  assert.equal((await upload("late-1", [1, 2, 3])).status, 200);
+  assert.deepEqual(await stale(), [1]);
+});

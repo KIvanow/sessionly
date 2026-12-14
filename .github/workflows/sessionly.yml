@@ -78,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read        # the files, and the history
-      pull-requests: read   # which pull request a later commit came with
+      pull-requests: write  # which pull request a later commit came with; and to bring comments up to date
       issues: read          # the labels of the issues that one closes
       checks: read
       statuses: read
@@ -105,6 +105,8 @@ jobs:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
           after-merge: true
+          # The comment is the other server's: this one writes on no pull request.
+          comment: false
           summary: false
 
   # CI finished: what it said of the commit it ran on, for the pull requests

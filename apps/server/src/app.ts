@@ -52,6 +52,7 @@ import {
   rematchPull,
   rematchPulls,
   pullsAddedTo,
+  pullsStale,
   storePull,
   summarizePulls,
   type PullFilters,
@@ -371,7 +372,7 @@ const readsAsOne = (method: string, path: string): boolean =>
   method === "GET" && (/\/prs(?:\/[a-z]+){0,2}$/.test(path) || path === "/api/v1/inventory" || path === "/api/v1/compare");
 
 /** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
-const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy)$/ };
+const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy|\/stale)$/ };
 const PING = "/api/v1/ping";
 
 export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
@@ -909,6 +910,14 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const repo = c.req.query("repo");
     if (!repo) throw new BadRequest("repo is required");
     return c.json({ due: await pullsDue(c.get("db"), repo.replace(/\/+$/, "")) });
+  });
+  // Open pull requests whose figures changed since the Action last reported them: a scheduled run
+  // reports those again, which brings their comments up to date.
+  api.get("/prs/stale", async (c) => {
+    reportersOnly(c.get("principal"));
+    const repo = c.req.query("repo");
+    if (!repo) throw new BadRequest("repo is required");
+    return c.json({ stale: await pullsStale(c.get("db"), repo.replace(/\/+$/, "")) });
   });
   api.put("/prs/after-merge", async (c) => {
     const report = c.get("afterMerge");

@@ -82,6 +82,7 @@ not the policy.
 | `token` | (required) | A Sessionly token with the `ci` role. |
 | `github-token` | the workflow's token | Used to read the pull request, and to comment if that is on. |
 | `summary` | `true` | Write the figures to the run's summary page. |
+| `settle-seconds` | `180` | When a pull request is opened and `comment` is on: report it at once, wait this many seconds, report it again, and write the comment from that. An agent that opens a pull request is still in the turn that wrote it, and its lines reach Sessionly when the turn ends. 900 at most; `0` for no wait. The runner is kept for that long. |
 | `comment` | `true` | Post the figures as one comment on the pull request and keep it up to date, as other bots do. Needs `pull-requests: write`; without it the run warns and nothing else changes. `false` for no comment. |
 | `ignore` | lock files, `*.min.js`, `*.min.css`, `*.snap`, `*.map` | Files to leave out, separated by commas or new lines: a file name, a path, or a pattern with `*`. A list of your own replaces the default one, so to add generated files, repeat the defaults you want to keep (they are in `action.yml`). |
 | `other-names` | | Names clones of the repository may still have as their origin, as `owner/name`: for example from before it was renamed or moved to another owner. |
@@ -179,7 +180,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read   # which pull request a later commit came with
+      pull-requests: write  # which pull request a later commit came with; and to bring comments up to date ("read" with comment: false)
       issues: read          # the labels of the issues it closes
       checks: read          # what CI said of heads still pending, and of merge commits
       statuses: read
@@ -194,6 +195,12 @@ jobs:
           token: ${{ secrets.SESSIONLY_TOKEN }}
           sessionly-workflows: sessionly.yml, sessionly-ci.yml
 ```
+
+The same run brings comments up to date. It asks the server which open pull requests have
+figures that changed since they were last reported (a session's lines arrived after, and no
+push, review or merge has reported the pull request since), 20 at most, reports each again and
+rewrites its comment. That needs `pull-requests: write`; without it each is still reported
+again, and the run says once what to change. With `comment: false` none is asked for.
 
 Counting after merge needs `contents: read`; reading later commits also needs the checkout
 and `pull-requests: read` (and `issues: read` for the labels of linked issues; without it,

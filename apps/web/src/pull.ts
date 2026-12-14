@@ -373,6 +373,8 @@ const HISTORY_EVENTS: Record<string, string> = {
   review: "Reviewed",
   review_comment: "Commented",
   manual: "Reported by hand",
+  settled: "Reported again after opening",
+  refresh: "Reported again on a schedule",
   match: "Matched again",
 };
 

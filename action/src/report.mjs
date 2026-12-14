@@ -268,7 +268,7 @@ export function render(report, attribution, server) {
       "",
       "_These figures can still change. A session's lines reach Sessionly when it ends or finishes a turn, so " +
         "lines an agent wrote after this pull request was opened may not be counted yet: Sessionly counts them " +
-        "as they arrive, and this comment catches up the next time the pull request is reported, as on a push or its merge. A line many sessions have added to " +
+        "as they arrive, and this comment catches up the next time the pull request is reported: on a push, a review or its merge, or at the next scheduled run. A line many sessions have added to " +
         "the same file, such as an import, counts as an agent's only for a session that wrote other lines of " +
         "this pull request, or every line of a file of it._",
     );
