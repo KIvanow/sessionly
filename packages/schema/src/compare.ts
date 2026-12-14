@@ -12,3 +12,13 @@ export const LOW_N = 30;
 export type NStatus = "ok" | "low" | "insufficient";
 
 export const statusOf = (n: number): NStatus => (n < MIN_N ? "insufficient" : n < LOW_N ? "low" : "ok");
+
+/**
+ * Where the task sizes part, in whole lines from the tertiles of lines added:
+ * fewer than 16.7 is below 17. Never below 2, so that small, from one line,
+ * is never none. The dashboard filters by these and the server counts the
+ * sessions in each size by them: one rule for both.
+ */
+export function sizeCuts(tertiles: [number, number]): [number, number] {
+  return [Math.max(2, Math.ceil(tertiles[0])), Math.max(2, Math.ceil(tertiles[1]))];
+}

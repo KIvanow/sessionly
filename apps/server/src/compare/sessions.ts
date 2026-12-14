@@ -1,6 +1,6 @@
 // The sessions side of the comparison: each group's sessions, what they
 // cost, how large they were, and how much of what they wrote was kept.
-import type { Compare, CompareBy, CompareGroup, CompareNote, CompareSessions } from "@sessionly/schema";
+import { sizeCuts, type Compare, type CompareBy, type CompareGroup, type CompareNote, type CompareSessions } from "@sessionly/schema";
 import type { Principal } from "../auth.ts";
 import type { OrgDb } from "../db.ts";
 import { ENDED_AT } from "../seen-at.ts";
@@ -158,22 +158,19 @@ export async function compareSessions(
     unsized.params,
   );
 
-  // How many of them are in each third, cut in whole lines as the dashboard cuts them (`cuts` in its
-  // comparison.ts: up to the whole line, and never below 2). Sessions that added exactly as many
-  // lines are all on one side of a cut, so a third can hold none: the dashboard offers only the ones that hold some.
+  // How many of them are in each third, cut in whole lines as the dashboard cuts them. Sessions that added
+  // exactly as many lines are all on one side of a cut, so a third can hold none: the dashboard offers only
+  // the ones that hold some. Before the two controls, as the thirds are.
   const tertiles: [number, number] | null = num(present?.n) > 0 ? [num(present?.t1), num(present?.t2)] : null;
   let sizes: [number, number, number] | null = null;
   if (tertiles) {
-    const sized = where(viewer, { ...asked.filters, lines_min: undefined, lines_max: undefined });
-    const ofTools = `lines_added > 0 AND ${asked.tools.length ? `source = ANY($${sized.params.push(asked.tools)}::text[])` : `true`}`;
-    const low = `$${sized.params.push(Math.max(2, Math.ceil(tertiles[0])))}::double precision`;
-    const high = `$${sized.params.push(Math.max(2, Math.ceil(tertiles[1])))}::double precision`;
+    const [low, high] = sizeCuts(tertiles).map((cut) => `$${unsized.params.push(cut)}::double precision`);
     const [counted] = await db.query<{ small: unknown; medium: unknown; large: unknown }>(
-      `SELECT count(*) FILTER (WHERE ${ofTools} AND lines_added < ${low}) AS small,
-              count(*) FILTER (WHERE ${ofTools} AND lines_added >= ${low} AND lines_added < ${high}) AS medium,
-              count(*) FILTER (WHERE ${ofTools} AND lines_added >= ${high}) AS large
-       FROM sessions ${sized.sql}`,
-      sized.params,
+      `SELECT count(*) FILTER (WHERE ${ofToolsUnsized} AND lines_added < ${low}) AS small,
+              count(*) FILTER (WHERE ${ofToolsUnsized} AND lines_added >= ${low} AND lines_added < ${high}) AS medium,
+              count(*) FILTER (WHERE ${ofToolsUnsized} AND lines_added >= ${high}) AS large
+       FROM sessions ${unsized.sql}`,
+      unsized.params,
     );
     sizes = [num(counted?.small), num(counted?.medium), num(counted?.large)];
   }

@@ -1,6 +1,6 @@
 // What the Compare page shows of a comparison, and what it asks for, worked
 // out apart from the page so that it can be tested: no React here.
-import { MIN_N, type Compare, type CompareBy, type CompareGroup, type CompareStat } from "@sessionly/schema";
+import { MIN_N, sizeCuts, type Compare, type CompareBy, type CompareGroup, type CompareStat } from "@sessionly/schema";
 import { query } from "./api.ts";
 import { modelName, toolName } from "./format.ts";
 import { periodSince } from "./versions.ts";
@@ -110,13 +110,8 @@ export function requestOf(s: Settings, now = Date.now()): string {
 export type Size = "any" | "small" | "medium" | "large";
 const SIZES: Size[] = ["any", "small", "medium", "large"];
 
-/**
- * Where the sizes part, in whole lines from the tertiles: fewer than 16.7 is
- * below 17. Never below 2, so that small, from one line, is never none.
- */
-export function cuts(tertiles: [number, number]): [number, number] {
-  return [Math.max(2, Math.ceil(tertiles[0])), Math.max(2, Math.ceil(tertiles[1]))];
-}
+/** Where the sizes part, in whole lines: the rule the server counts each size by. */
+export const cuts = sizeCuts;
 
 /**
  * The lines a size is, from the tertiles: from (`lines_min`) and to below

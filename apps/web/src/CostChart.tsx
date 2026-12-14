@@ -174,7 +174,7 @@ export function CostChart({
               <strong>{usd(shown.cost_usd)}</strong>
               <span>{label(shown)}</span>
               <span>
-                {count(shown.sessions)} {shown.sessions === 1 ? "session" : "sessions"}
+                {counted(shown.sessions, "session")}
               </span>
             </div>
           )}
@@ -182,7 +182,7 @@ export function CostChart({
       )}
       {undated.length > 0 && (
         <p className="muted">
-          Not shown: {count(undated.reduce((n, d) => n + d.sessions, 0))} sessions without a start time (
+          Not shown: {counted(undated.reduce((n, d) => n + d.sessions, 0), "session")} without a start time (
           {usd(undated.reduce((n, d) => n + d.cost_usd, 0))}).
         </p>
       )}

@@ -157,7 +157,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           {rewrite && (
             <Fact
               label="Rewritten since"
-              value={`${count(rewrite.files_rewritten ?? 0)} of ${count(rewrite.files_measured ?? 0)} changed files; ${percent(share(rewrite.lines_surviving ?? 0, rewrite.lines_added ?? 0))} of the agent's lines still there (measured ${dateTime(rewrite.measured_at)}${rewrite.branch ? ` on ${rewrite.branch}` : ""})`}
+              value={`${count(rewrite.files_rewritten ?? 0)} of ${counted(rewrite.files_measured ?? 0, "changed file")}; ${percent(share(rewrite.lines_surviving ?? 0, rewrite.lines_added ?? 0))} of the agent's lines still there (measured ${dateTime(rewrite.measured_at)}${rewrite.branch ? ` on ${rewrite.branch}` : ""})`}
             />
           )}
           {measuredAt.length > 0 && (
@@ -177,7 +177,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           <Fact label="Captured" value={`from ${s.captured_by === "transcript" ? "the transcript" : "hooks"}, uploaded as ${s.content}`} />
         </dl>
         {s.cost && (s.cost.unpriced_requests ?? 0) > 0 && (
-          <p className="muted">The cost leaves out {count(s.cost.unpriced_requests ?? 0)} requests to models without a known price.</p>
+          <p className="muted">The cost leaves out {counted(s.cost.unpriced_requests ?? 0, "request")} to models without a known price.</p>
         )}
         {s.cost && s.source === "cursor" && (
           <p className="muted">The cost is the turns' tokens at API list prices, not what Cursor bills.</p>

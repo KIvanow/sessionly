@@ -152,9 +152,7 @@ function Headline({ total }: { total: Totals }) {
           {unpriced > 0 &&
             (rates.priced === 0
               ? "No session here has a cost figure."
-              : unpriced === 1
-                ? "1 session has no cost figure, and is left out of the cost of a session and of an active hour."
-                : `${count(unpriced)} sessions have no cost figure, and are left out of the cost of a session and of an active hour.`)}
+              : `${counted(unpriced, "session has", "sessions have")} no cost figure, and ${unpriced === 1 ? "is" : "are"} left out of the cost of a session${rates.hour === null ? "" : " and of an active hour"}.`)}
         </span>
       </div>
       <div className="tiles">

@@ -213,6 +213,9 @@ test("summary totals per group and overall", async () => {
   const bob = byUser.body.groups.find((g: any) => g.key === "bob@example.com");
   assert.equal(bob.cost_usd, 0);
   assert.equal(bob.sessions_without_cost, 1);
+  // The active time of the sessions with a cost figure, which is what the cost is of: all of ann's, none of bob's.
+  assert.deepEqual([ann.active_ms_with_cost, bob.active_ms_with_cost, bob.active_ms > 0], [1_200_000, 0, true]);
+  assert.equal(byUser.body.total.active_ms_with_cost, 1_200_000);
   assert.equal(byUser.body.total.sessions, 3);
   assert.equal(byUser.body.total.cost_usd, 7);
   // groups are ordered by cost
