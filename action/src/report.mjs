@@ -250,7 +250,8 @@ export function render(report, attribution, server) {
   }
   const surviving = by.reduce((sum, b) => sum + b.surviving, 0);
   // What review changed is only known for a pull request reported since it was opened.
-  const changed = attribution.from_open && report.event !== "opened" && first.agent_lines > 0;
+  // Nor has review changed anything at the report that follows its opening by a few minutes (`settled`).
+  const changed = attribution.from_open && !["opened", "settled"].includes(report.event) && first.agent_lines > 0;
   if (changed) {
     out.push(
       "",

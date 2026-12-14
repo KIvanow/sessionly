@@ -221,3 +221,18 @@ export async function upsertComment(api, repo, number, marker, body, comments) {
     await api.request("POST", `/repos/${repo}/issues/${number}/comments`, { body });
   }
 }
+
+/**
+ * Bring the Action's comment up to date where there is one among `comments`,
+ * and write none where there is not: whether there was one.
+ */
+export async function rewriteComment(api, repo, marker, body, comments) {
+  const mine = comments?.find((c) => c.body?.includes(marker));
+  if (mine && mine.body !== body) await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
+  return mine !== undefined;
+}
+
+/** Whether the Action's comment is on a pull request now, read afresh. */
+export async function hasComment(api, repo, number, marker) {
+  return (await all(api, `/repos/${repo}/issues/${number}/comments`)).some((c) => c.body?.includes(marker));
+}

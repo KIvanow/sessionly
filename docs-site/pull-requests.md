@@ -606,15 +606,19 @@ that way:
   then waits `settle-seconds` (180 unless you say otherwise), reads and reports it again, and
   writes the comment from that second report. The job's runner is kept for those three
   minutes, on that one event only: a push, a review or a merge is reported and written at
-  once. `settle-seconds: 0` writes the comment at once, as versions before 0.6.0 did. With
-  `comment: false` there is no wait.
+  once. There is no wait where it can change nothing: the first report matched every line, or
+  found none to match. `settle-seconds: 0` writes the comment at once, as versions before
+  0.6.0 did. With `comment: false` there is no wait.
 - **The scheduled run.** A turn can go on for longer than any wait, and a pull request may get
-  no push or review after. The server knows which open pull requests have figures that changed
-  since the Action last reported them, and a run started by a schedule (the
-  [nightly one](#after-merge)) asks for those, 20 at most, reports each again and rewrites its
-  comment. That needs `pull-requests: write` on the scheduled job; without it each is still
-  reported again and the run says once what to change. `comment: false` on that job leaves
-  them alone.
+  no push or review after. The Action tells the server each time it writes a comment, so the
+  server knows which comments are behind: a session's lines moved the figures after, or a
+  report since wrote no comment. A run started by a schedule (the [nightly one](#after-merge))
+  asks for those, 20 at most: open pull requests, and ones merged or closed in the last week,
+  for an agent that merges in the turn that wrote the lines. It reports each again and
+  rewrites its comment. It writes no comment where there is none (comments are off where the
+  pull request is reported, or someone deleted it). That needs `pull-requests: write` on the
+  scheduled job; without it the run says once what to change, and the comments are brought up
+  to date by the first run that may write. `comment: false` on that job leaves them alone.
 
 The dashboard needs neither: it has the lines as soon as they arrive.
 

@@ -21,10 +21,10 @@ inputs:
       Post the figures as one comment on the pull request, kept up to date as
       the pull request changes. Needs pull-requests write permission; without
       it the run warns and the figures are on its summary page only. A run
-      started by a schedule also brings up to date the comments of open pull
-      requests whose figures changed since they were last reported (a
-      session's lines arrived later), which needs the same permission there.
-      Set to "false" for no comment.
+      started by a schedule also brings up to date the comments that are
+      behind what the server has (a session's lines arrived after they were
+      written), which needs the same permission there; it writes none where
+      there is none. Set to "false" for no comment.
     default: "true"
   settle-seconds:
     description: >-
@@ -34,7 +34,8 @@ inputs:
       and its lines reach Sessionly when the turn ends; read at once, the
       comment would say none of them is an agent's. The pull request is still
       reported at once, as it was opened. 900 at most; "0" for no wait. The
-      job's runner is kept for that long.
+      job's runner is kept for that long, unless the first report matched
+      every line or found none to match.
     default: "180"
   summary:
     description: Write the figures to the workflow run's summary page.

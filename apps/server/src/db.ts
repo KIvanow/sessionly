@@ -1151,6 +1151,13 @@ const MIGRATIONS: string[] = [
    END $f$`,
   `CREATE TRIGGER sessions_context BEFORE INSERT OR UPDATE OF payload ON sessions
    FOR EACH ROW EXECUTE FUNCTION sessions_context()`,
+  // The report a pull request's comment was last written from, as the Action
+  // says once it has written it: the report clock (`updated_at`) as it was
+  // then. Null when it has no comment that is known of. Those open now are
+  // taken to have one from their last report: the Action says otherwise when
+  // it finds none.
+  `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz`,
+  `UPDATE pull_requests SET comment_at = updated_at WHERE state = 'open'`,
 ];
 
 /**

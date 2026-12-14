@@ -52,6 +52,7 @@ import {
   rematchPull,
   rematchPulls,
   pullsAddedTo,
+  pullCommented,
   pullsStale,
   storePull,
   summarizePulls,
@@ -372,7 +373,7 @@ const readsAsOne = (method: string, path: string): boolean =>
   method === "GET" && (/\/prs(?:\/[a-z]+){0,2}$/.test(path) || path === "/api/v1/inventory" || path === "/api/v1/compare");
 
 /** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
-const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy|\/stale)$/ };
+const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci|\/comment)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy|\/stale)$/ };
 const PING = "/api/v1/ping";
 
 export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
@@ -911,13 +912,24 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (!repo) throw new BadRequest("repo is required");
     return c.json({ due: await pullsDue(c.get("db"), repo.replace(/\/+$/, "")) });
   });
-  // Open pull requests whose figures changed since the Action last reported them: a scheduled run
-  // reports those again, which brings their comments up to date.
+  // Pull requests whose comment no longer says what the server has: a scheduled run of the Action
+  // reports those again and rewrites their comments.
   api.get("/prs/stale", async (c) => {
     reportersOnly(c.get("principal"));
     const repo = c.req.query("repo");
     if (!repo) throw new BadRequest("repo is required");
     return c.json({ stale: await pullsStale(c.get("db"), repo.replace(/\/+$/, "")) });
+  });
+  // The Action wrote a pull request's comment from its latest report, or found none to rewrite.
+  api.put("/prs/comment", async (c) => {
+    reportersOnly(c.get("principal"));
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") throw new BadRequest("the body is not a JSON object");
+    if (typeof body.repo !== "string" || body.repo === "") throw new BadRequest("repo is required");
+    if (!Number.isInteger(body.number) || (body.number as number) < 1) throw new BadRequest("number must be a pull request number");
+    if (typeof body.written !== "boolean") throw new BadRequest("written must be true or false");
+    const stored = await pullCommented(c.get("db"), body.repo.replace(/\/+$/, ""), body.number as number, body.written);
+    return stored ? c.json({ stored }) : c.json({ error: "no such pull request" }, 404);
   });
   api.put("/prs/after-merge", async (c) => {
     const report = c.get("afterMerge");

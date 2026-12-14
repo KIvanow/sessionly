@@ -2279,30 +2279,52 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
   return found.slice(0, MATCH_ON_UPLOAD);
 }
 
-/** No more open pull requests than this are named as stale at once: the Action reports each again, with six requests to GitHub. */
+/** No more pull requests than this are named as stale at once: the Action reports each again, with six requests to GitHub. */
 const STALE_AT_ONCE = 20;
+/** A pull request merged or closed longer ago than this is not named: its comment is left as it is. */
+const STALE_DAYS_CLOSED = 7;
 
 /**
- * The open pull requests of a repository whose figures changed since the
- * Action last reported them, the ones matched last first: a session's lines
- * arrived after (`rematchPull`), and no push, review or merge has reported
- * the pull request since. The comment on such a one still says what the last
- * report did, and only the Action can write it: a scheduled run asks for
- * these and reports each again. Matching writes a row to the history only
- * when it moved a figure, and `updated_at` is the report clock, so the latest
- * row being a match from after it says exactly this.
+ * The pull requests of a repository whose comment no longer says what the
+ * server has, the ones matched last first: open ones, and those merged or
+ * closed in the last week (an agent that merges in the turn that wrote the
+ * lines is reported for the last time before they arrive). `comment_at` is
+ * the report the comment was written from (`pullCommented`), and two things
+ * come after it: a session's lines arriving (`rematchPull`, which writes a
+ * `match` row to the history only when it moved a figure), and a report that
+ * wrote no comment (several reported at once, or a comment GitHub refused).
+ * Only the Action can write the comment: a scheduled run asks for these,
+ * reports each again and says when its comment is written. One with no
+ * comment that is known of is never named.
  */
 export async function pullsStale(db: OrgDb, repo: string): Promise<number[]> {
   const rows = await db.query(
     `SELECT p.number FROM pull_requests p
-     WHERE p.org_id = $1 AND p.repo = $2 AND p.state = 'open'
-       AND (SELECT r.event = 'match' AND r.at > p.updated_at FROM pull_request_reports r
-            WHERE r.org_id = p.org_id AND r.repo = p.repo AND r.number = p.number
-            ORDER BY r.at DESC, r.id DESC LIMIT 1)
+     WHERE p.org_id = $1 AND p.repo = $2 AND p.comment_at IS NOT NULL
+       AND (p.state = 'open' OR coalesce(p.merged_at, p.closed_at) >= now() - make_interval(days => ${STALE_DAYS_CLOSED}))
+       AND (p.updated_at > p.comment_at
+            OR EXISTS (SELECT 1 FROM pull_request_reports r
+                       WHERE r.org_id = p.org_id AND r.repo = p.repo AND r.number = p.number
+                         AND r.event = 'match' AND r.at > p.comment_at))
      ORDER BY p.matched_at DESC NULLS LAST, p.number DESC LIMIT ${STALE_AT_ONCE}`,
     [db.orgId, repo],
   );
   return rows.map((row) => num(row.number));
+}
+
+/**
+ * The Action says what became of a pull request's comment: written from its
+ * latest report (`written`), or not there to be brought up to date, which a
+ * scheduled run finds where comments are switched off or one was deleted.
+ * False for a pull request that was never reported.
+ */
+export async function pullCommented(db: OrgDb, repo: string, number: number, written: boolean): Promise<boolean> {
+  const rows = await db.query(
+    `UPDATE pull_requests SET comment_at = CASE WHEN $4::boolean THEN updated_at END
+     WHERE org_id = $1 AND repo = $2 AND number = $3 RETURNING number`,
+    [db.orgId, repo, number, written],
+  );
+  return rows.length > 0;
 }
 
 /**
