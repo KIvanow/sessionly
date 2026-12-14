@@ -128,18 +128,22 @@ export function sizeBounds(size: Size, tertiles: [number, number] | null): { lin
 
 /**
  * The sizes there are to choose: the ones that hold a session, by the
- * server's count of each (`counts`: small, medium, large). Sessions that
- * added exactly as many lines are all on one side of a cut, so a third can
- * hold none, and choosing it would compare nothing. Without the counts, all
- * of them but medium where the two cuts are the same whole line.
+ * server's count of each (`counts`: small, medium, large), and the one
+ * `chosen`, whatever it holds. Sessions that added exactly as many lines are
+ * all on one side of a cut, so a third can hold none, and choosing it would
+ * compare nothing. Never medium where the two cuts are the same whole line:
+ * from a number to below it is no range at all.
  */
-export function sizesOf(tertiles: [number, number] | null, counts?: [number, number, number] | null): Size[] {
+export function sizesOf(tertiles: [number, number] | null, counts?: [number, number, number] | null, chosen?: Size | null): Size[] {
   if (!tertiles) return ["any"];
   const [low, high] = cuts(tertiles);
-  const holds: Record<Size, boolean> = counts
-    ? { any: true, small: counts[0] > 0, medium: counts[1] > 0, large: counts[2] > 0 }
-    : { any: true, small: true, medium: low < high, large: true };
-  return SIZES.filter((size) => holds[size]);
+  const holds: Record<Size, boolean> = {
+    any: true,
+    small: !counts || counts[0] > 0,
+    medium: low < high && (!counts || counts[1] > 0),
+    large: !counts || counts[2] > 0,
+  };
+  return SIZES.filter((size) => holds[size] || (size === chosen && (size !== "medium" || low < high)));
 }
 
 /** Which size the settings' lines are, or null for lines of no size (set by hand, or of other tertiles). */

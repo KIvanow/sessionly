@@ -160,19 +160,25 @@ export async function compareSessions(
 
   // How many of them are in each third, cut in whole lines as the dashboard cuts them. Sessions that added
   // exactly as many lines are all on one side of a cut, so a third can hold none: the dashboard offers only
-  // the ones that hold some. Before the two controls, as the thirds are.
+  // the ones that hold some. After the two controls, as choosing the size would apply them: to the sessions
+  // of that size alone, so a person counts who used two of the agents on tasks of that size.
   const tertiles: [number, number] | null = num(present?.n) > 0 ? [num(present?.t1), num(present?.t2)] : null;
   let sizes: [number, number, number] | null = null;
   if (tertiles) {
     const [low, high] = sizeCuts(tertiles).map((cut) => `$${unsized.params.push(cut)}::double precision`);
-    const [counted] = await db.query<{ small: unknown; medium: unknown; large: unknown }>(
-      `SELECT count(*) FILTER (WHERE ${ofToolsUnsized} AND lines_added < ${low}) AS small,
-              count(*) FILTER (WHERE ${ofToolsUnsized} AND lines_added >= ${low} AND lines_added < ${high}) AS medium,
-              count(*) FILTER (WHERE ${ofToolsUnsized} AND lines_added >= ${high}) AS large
-       FROM sessions ${unsized.sql}`,
+    const among = (column: string) =>
+      `(SELECT count(DISTINCT o.source) FROM sized o WHERE o.size = s.size AND o.${column} = s.${column}) >= 2`;
+    const controlled = [asked.common_users && among("owner_email"), asked.common_repos && among("repo")].filter(Boolean);
+    const counted = await db.query<{ size: unknown; n: unknown }>(
+      `WITH sized AS (
+         SELECT source, owner_email, repo, CASE WHEN lines_added < ${low} THEN 0 WHEN lines_added < ${high} THEN 1 ELSE 2 END AS size
+         FROM sessions ${unsized.sql} AND ${ofToolsUnsized}
+       )
+       SELECT s.size, count(*) AS n FROM sized s${controlled.length ? ` WHERE ${controlled.join(" AND ")}` : ""} GROUP BY 1`,
       unsized.params,
     );
-    sizes = [num(counted?.small), num(counted?.medium), num(counted?.large)];
+    sizes = [0, 0, 0];
+    for (const row of counted) sizes[num(row.size)] = num(row.n);
   }
 
   const topOf = new Map(tops.map((t) => [keyOf(by, t.source, t.model, t.version), num(t.top)]));

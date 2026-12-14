@@ -20,7 +20,7 @@ import {
   type Size,
 } from "./comparison.ts";
 import { COLUMNS, type ColumnDef } from "./comparisonColumns.tsx";
-import { count, toolName } from "./format.ts";
+import { count, counted, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -43,7 +43,7 @@ const fromAddress = () => settingsFrom(window.location.hash.split("?")[1] ?? "")
 
 const SIZE_NAMES: Record<Size, (t: [number, number]) => string> = {
   any: () => "Any size",
-  small: (t) => `Small: under ${count(cuts(t)[0])} lines`,
+  small: (t) => (cuts(t)[0] === 2 ? "Small: 1 line" : `Small: under ${count(cuts(t)[0])} lines`),
   // To below the second cut, as the filter is: 17 to 39 where large begins at 40.
   medium: (t) => (cuts(t)[1] - cuts(t)[0] === 1 ? `Medium: ${count(cuts(t)[0])} lines` : `Medium: ${count(cuts(t)[0])} to ${count(cuts(t)[1] - 1)} lines`),
   large: (t) => `Large: ${count(cuts(t)[1])} lines or more`,
@@ -72,8 +72,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
   const tertiles = data?.cohort.lines_added_tertiles ?? null;
   const size = sizeOf(settings, tertiles);
   // The sizes that hold a session, and the one chosen, which stays to be seen and left even if it now holds none.
-  const offered = sizesOf(tertiles, data?.cohort.lines_added_sizes);
-  const sizes = sizesOf(tertiles).filter((s) => offered.includes(s) || s === size);
+  const sizes = sizesOf(tertiles, data?.cohort.lines_added_sizes, size);
   // Agents chosen that are not here, and controls with one agent, are put right once the answer says which there are.
   useEffect(() => {
     if (!data || updating) return;
@@ -198,7 +197,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
       </label>
       {(settings.common_users || settings.common_repos) && (
         <p className="muted">
-          {count(data.cohort.sessions)} of {count(data.cohort.sessions_before_controls)} sessions kept by{" "}
+          {count(data.cohort.sessions)} of {counted(data.cohort.sessions_before_controls, "session")} kept by{" "}
           {settings.common_users && settings.common_repos ? "these controls" : "this control"}. The same person or repository on each side
           compares more fairly, on fewer sessions.
         </p>

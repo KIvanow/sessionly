@@ -66,11 +66,12 @@ export function activeTime(ms: number): string {
 /**
  * What a session and an active hour cost, over the sessions that have a cost
  * figure: one without is not one that cost nothing, so it is in neither, and
- * its active time is not in the hour. `priced` is how many have one; with
- * none there is no cost to show, and both are null. No hour where those
- * sessions have no active time.
+ * its active time is not in the hour. Nor is the cost of a session with no
+ * active time recorded (Cursor's): the hour is the cost and the time of the
+ * same sessions. `priced` is how many have a cost; with none there is no cost
+ * to show, and both are null. No hour where those sessions have no active time.
  */
-export function costRates(total: { cost_usd: number; sessions: number; sessions_without_cost: number; active_ms_with_cost: number }): {
+export function costRates(total: { cost_usd: number; sessions: number; sessions_without_cost: number; active_ms_with_cost: number; cost_usd_active: number }): {
   priced: number;
   session: number | null;
   hour: number | null;
@@ -79,7 +80,7 @@ export function costRates(total: { cost_usd: number; sessions: number; sessions_
   return {
     priced,
     session: priced > 0 ? total.cost_usd / priced : null,
-    hour: priced > 0 && total.active_ms_with_cost > 0 ? total.cost_usd / (total.active_ms_with_cost / 3_600_000) : null,
+    hour: priced > 0 && total.active_ms_with_cost > 0 ? total.cost_usd_active / (total.active_ms_with_cost / 3_600_000) : null,
   };
 }
 
@@ -306,6 +307,8 @@ export interface Bucket {
   span: "day" | "week";
   cost_usd: number;
   sessions: number;
+  /** Of those, the ones with no cost figure: all of them is no cost to show (`groupCost`). */
+  sessions_without_cost: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -316,7 +319,7 @@ const DAY_MS = 86_400_000;
  * weeks (starting Monday) so the bars stay readable.
  */
 export function costSeries(
-  days: { key: string; cost_usd: number; sessions: number }[],
+  days: { key: string; cost_usd: number; sessions: number; sessions_without_cost?: number }[],
   maxBars = 92,
 ): Bucket[] {
   const dated = days
@@ -337,12 +340,14 @@ export function costSeries(
       span: weekly ? "week" : "day",
       cost_usd: 0,
       sessions: 0,
+      sessions_without_cost: 0,
     });
   }
   for (const d of dated) {
     const bucket = buckets[Math.floor((d.t - origin) / step)]!;
     bucket.cost_usd += d.cost_usd;
     bucket.sessions += d.sessions;
+    bucket.sessions_without_cost += d.sessions_without_cost ?? 0;
   }
   return buckets;
 }

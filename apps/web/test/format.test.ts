@@ -212,13 +212,22 @@ test("a count is said with its word, one of it without the s", () => {
 });
 
 test("a session and an active hour cost what the sessions with a cost figure did, over those alone", () => {
-  const total = { cost_usd: 50, sessions: 20, sessions_without_cost: 10, active_ms_with_cost: 10 * 3_600_000 };
+  const total = { cost_usd: 50, sessions: 20, sessions_without_cost: 10, active_ms_with_cost: 10 * 3_600_000, cost_usd_active: 50 };
   // ten at $5 an hour each, and ten with no figure: not $2.50 a session, nor an hour
   assert.deepEqual(f.costRates(total), { priced: 10, session: 5, hour: 5 });
   assert.deepEqual(f.costRates({ ...total, sessions_without_cost: 0 }), { priced: 20, session: 2.5, hour: 5 });
+  // ten more with a cost and no active time recorded: in a session's cost, and not in an hour's
+  assert.deepEqual(f.costRates({ ...total, cost_usd: 100, sessions: 30 }), { priced: 20, session: 5, hour: 5 });
   // none with a figure: no cost to show, not one of nothing
-  assert.deepEqual(f.costRates({ cost_usd: 0, sessions: 3, sessions_without_cost: 3, active_ms_with_cost: 0 }), { priced: 0, session: null, hour: null });
-  assert.deepEqual(f.costRates({ cost_usd: 0, sessions: 0, sessions_without_cost: 0, active_ms_with_cost: 0 }), { priced: 0, session: null, hour: null });
+  const none = { cost_usd: 0, sessions: 3, sessions_without_cost: 3, active_ms_with_cost: 0, cost_usd_active: 0 };
+  assert.deepEqual(f.costRates(none), { priced: 0, session: null, hour: null });
+  assert.deepEqual(f.costRates({ ...none, sessions: 0, sessions_without_cost: 0 }), { priced: 0, session: null, hour: null });
   // and no hour where they have no active time
-  assert.deepEqual(f.costRates({ ...total, active_ms_with_cost: 0 }), { priced: 10, session: 5, hour: null });
+  assert.deepEqual(f.costRates({ ...total, active_ms_with_cost: 0, cost_usd_active: 0 }), { priced: 10, session: 5, hour: null });
+});
+
+test("a column of the cost chart whose sessions all lack a cost figure has no cost, not one of nothing", () => {
+  const day = (key: string, cost_usd: number, sessions: number, sessions_without_cost: number) => ({ key, cost_usd, sessions, sessions_without_cost });
+  const [first, gap, last] = f.costSeries([day("2026-11-01", 0, 3, 3), day("2026-11-03", 4, 2, 1)]);
+  assert.deepEqual([first!, gap!, last!].map((b) => [b.sessions_without_cost, f.groupCost(b)]), [[3, "–"], [0, "$0.00"], [1, "$4.00"]]);
 });

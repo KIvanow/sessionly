@@ -374,6 +374,24 @@ test("the size tertiles are of the sessions that added lines, before the size fi
   for (const [i, lines] of [1, 1, 1, 5, 5, 5].entries()) await put(same.ann, { id: `s${i}`, lines });
   const cohort = (await compared(same.admin, "?tools=claude-code")).cohort;
   assert.deepEqual([cohort.lines_added_tertiles, cohort.lines_added_sizes], [[1, 5], [3, 0, 3]]);
+
+  // And after the controls, as choosing the size would apply them: to the sessions of that size alone.
+  const both = await org("tertiles-controls");
+  // ann used both agents on small tasks and one on large; bob one agent only
+  await put(both.ann, { id: "a1", lines: 1 });
+  await put(both.ann, { id: "a2", tool: "codex", lines: 1 });
+  await put(both.ann, { id: "a3", lines: 50 });
+  await put(both.bob, { id: "b1", lines: 50 });
+  await put(both.bob, { id: "b2", lines: 20 });
+  await put(both.bob, { id: "b3", lines: 20 });
+  const free = (await compared(both.admin, "")).cohort;
+  // cut at 14 and 30 lines
+  assert.deepEqual(free.lines_added_sizes, [2, 2, 2]);
+  const held = (await compared(both.admin, "?common_users=true")).cohort;
+  assert.deepEqual([held.lines_added_tertiles, held.lines_added_sizes], [free.lines_added_tertiles, [2, 0, 0]]);
+  // what the count says is what choosing the size gives
+  assert.equal((await compared(both.admin, "?common_users=true&lines_min=1&lines_max=14")).cohort.sessions, 2);
+  assert.equal((await compared(both.admin, "?common_users=true&lines_min=30")).cohort.sessions, 0);
 });
 
 test("a member compares their own sessions, an admin and a viewer the organisation's, and nobody another's", async () => {

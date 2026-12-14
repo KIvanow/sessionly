@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Pick } from "./App.tsx";
-import { costSeries, count, counted, dayLabel, ticks, usd, usdCompact, type Bucket } from "./format.ts";
+import { costSeries, count, counted, dayLabel, groupCost, ticks, usd, usdCompact, type Bucket } from "./format.ts";
 
 const HEIGHT = 220;
 const MARGIN = { top: 12, right: 8, bottom: 26, left: 52 };
@@ -100,7 +100,7 @@ export function CostChart({
                       b.start
                     )}
                   </th>
-                  <td className="num">{usd(b.cost_usd)}</td>
+                  <td className="num">{groupCost(b)}</td>
                   <td className="num">{count(b.sessions)}</td>
                 </tr>
               ))}
@@ -141,7 +141,7 @@ export function CostChart({
                     tabIndex={0}
                     role={b.sessions > 0 ? "button" : "img"}
                     aria-pressed={b.sessions > 0 ? isPicked(b) : undefined}
-                    aria-label={`${label(b)}: ${usd(b.cost_usd)}, ${counted(b.sessions, "session")}`}
+                    aria-label={`${label(b)}: ${groupCost(b)}, ${counted(b.sessions, "session")}`}
                     style={b.sessions > 0 ? { cursor: "pointer" } : undefined}
                     onClick={() => pick(b)}
                     onKeyDown={(e) => {
@@ -171,7 +171,7 @@ export function CostChart({
                 top: Math.max(0, y(shown.cost_usd) - 8),
               }}
             >
-              <strong>{usd(shown.cost_usd)}</strong>
+              <strong>{groupCost(shown)}</strong>
               <span>{label(shown)}</span>
               <span>
                 {counted(shown.sessions, "session")}

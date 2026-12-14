@@ -100,7 +100,7 @@ The two numbers are defaults chosen to be tuned against real data, not worked ou
   anyone picked. A session that added no line (a question, a look around) is of no size: it is
   in Any size only. The thirds are cut at whole lines, and sessions that added exactly as many
   lines are all on one side of a cut, so a size can hold no session: one that holds none is not
-  offered. **Lines added, by hand** takes a number of lines from and below.
+  offered, nor one the two controls below leave nothing of. **Lines added, by hand** takes a number of lines from and below.
 - **Only people who used two or more of these agents** keeps the sessions of people with
   sessions of two or more of the agents chosen. It holds the person roughly the same on each
   side: their skill, their habits, their repositories. It is the strongest control there is, and

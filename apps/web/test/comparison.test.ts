@@ -113,6 +113,9 @@ test("task sizes are the sessions' own thirds, as whole lines", () => {
   assert.deepEqual(c.sizesOf(thirds, [4, 5, 0]), ["any", "small", "medium"]);
   assert.deepEqual(c.sizesOf(thirds, null), ["any", "small", "medium", "large"]);
   assert.deepEqual(c.sizesOf(null, [1, 1, 1]), ["any"]);
+  // the one chosen stays to be seen and left, though it holds none now; but never a medium of no range
+  assert.deepEqual(c.sizesOf(thirds, [4, 5, 0], "large"), ["any", "small", "medium", "large"]);
+  assert.deepEqual(c.sizesOf([100, 100], [4, 0, 5], "medium"), ["any", "small", "large"]);
   assert.equal(c.sizeOf({ lines_min: 100, lines_max: 100 }, [100, 100]), null);
   assert.equal(c.sizeOf({ lines_min: 100, lines_max: null }, [100, 100]), "large");
 });

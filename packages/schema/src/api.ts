@@ -250,8 +250,13 @@ export interface Totals {
   closed_unmerged_usd: number;
   not_in_pr_usd: number;
   active_ms: number;
-  /** The active time of the sessions that have a cost figure: what `cost_usd` is the cost of. */
+  /**
+   * The active time of the sessions that have a cost figure, and the cost of
+   * the sessions that have active time: the cost of an active hour is the
+   * second over the first, both then of the sessions with a cost and a time.
+   */
   active_ms_with_cost: number;
+  cost_usd_active: number;
   prompts: number;
   tool_calls: number;
   tool_failures: number;
