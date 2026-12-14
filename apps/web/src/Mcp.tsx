@@ -30,12 +30,12 @@ const columns: Column[] = [
   { label: "Failures", value: (r) => r.failed, render: failures },
   { label: "Not run", value: (r) => r.not_run },
   { label: "Time", value: (r) => r.duration_ms, render: (r) => elapsed(r.duration_ms) },
-  { label: "Last used", value: (r) => r.last_used, render: (r) => dateTime(r.last_used), text: true },
+  { label: "Last used", value: (r) => r.last_used, render: (r) => <span className="nowrap">{dateTime(r.last_used)}</span>, text: true },
   {
     label: "Agents", text: true,
     value: (r) => "by_agent" in r ? r.by_agent.map((a) => toolName(a.source)).join(", ") : null,
     render: (r) => "by_agent" in r && r.by_agent.map((a) => (
-      <div key={a.source}>{toolName(a.source)} · {count(a.calls)} calls in {count(a.sessions)} sessions</div>
+      <div key={a.source}>{toolName(a.source)} · {count(a.calls)} {a.calls === 1 ? "call" : "calls"} in {count(a.sessions)} {a.sessions === 1 ? "session" : "sessions"}</div>
     )),
   },
 ];

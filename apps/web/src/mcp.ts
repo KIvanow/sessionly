@@ -11,7 +11,7 @@ export function failures({ failed, calls }: McpServerRow | McpToolRow): string {
 
 export function elapsed(ms: number | null): string {
   if (ms === null) return "–";
-  return ms > 0 && ms < 1000 ? `${ms} ms` : duration(ms);
+  return ms > 0 && ms < 1000 ? `${ms}ms` : duration(ms);
 }
 
 export function usagePath(search: string, server?: string): string {
