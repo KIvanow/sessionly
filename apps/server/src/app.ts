@@ -52,7 +52,9 @@ import {
   rematchPull,
   rematchPulls,
   pullsAddedTo,
+  MOST_COUNT,
   pullCommented,
+  pullReportedAt,
   pullsStale,
   storePull,
   summarizePulls,
@@ -898,7 +900,9 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const report = c.get("report");
     if (!report) throw new Error("the report was not checked");
     const attribution = await storePull(c.get("db"), report, options.hashKey);
-    return c.json({ stored: true, attribution, ci_pending: await ciPending(c.get("db"), report.repo, report.number) });
+    // `reported_at` is what a comment written from this answer is as of: the Action says it back (`PUT /prs/comment`).
+    const reported_at = await pullReportedAt(c.get("db"), report.repo, report.number);
+    return c.json({ stored: true, attribution, reported_at, ci_pending: await ciPending(c.get("db"), report.repo, report.number) });
   });
   // A merged pull request's agent lines counted again on the branch it was
   // merged into: the Action asks which are due, reads their files there, and
@@ -912,23 +916,25 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (!repo) throw new BadRequest("repo is required");
     return c.json({ due: await pullsDue(c.get("db"), repo.replace(/\/+$/, "")) });
   });
-  // Pull requests whose comment no longer says what the server has: a scheduled run of the Action
-  // reports those again and rewrites their comments.
+  // Pull requests whose comment no longer says what the server has, with what it is to say: a
+  // scheduled run of the Action rewrites those.
   api.get("/prs/stale", async (c) => {
     reportersOnly(c.get("principal"));
     const repo = c.req.query("repo");
     if (!repo) throw new BadRequest("repo is required");
     return c.json({ stale: await pullsStale(c.get("db"), repo.replace(/\/+$/, "")) });
   });
-  // The Action wrote a pull request's comment from its latest report, or found none to rewrite.
+  // The Action wrote a pull request's comment from figures as of a time the server gave it, or found none to rewrite.
   api.put("/prs/comment", async (c) => {
     reportersOnly(c.get("principal"));
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") throw new BadRequest("the body is not a JSON object");
     if (typeof body.repo !== "string" || body.repo === "") throw new BadRequest("repo is required");
-    if (!Number.isInteger(body.number) || (body.number as number) < 1) throw new BadRequest("number must be a pull request number");
+    if (!Number.isInteger(body.number) || (body.number as number) < 1 || (body.number as number) > MOST_COUNT) throw new BadRequest("number must be a pull request number");
     if (typeof body.written !== "boolean") throw new BadRequest("written must be true or false");
-    const stored = await pullCommented(c.get("db"), body.repo.replace(/\/+$/, ""), body.number as number, body.written);
+    const asOf = body.as_of ?? null;
+    if (asOf !== null && (typeof asOf !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/.test(asOf) || Number.isNaN(Date.parse(asOf)))) throw new BadRequest("as_of must be a time the server gave");
+    const stored = await pullCommented(c.get("db"), body.repo.replace(/\/+$/, ""), body.number as number, body.written, asOf);
     return stored ? c.json({ stored }) : c.json({ error: "no such pull request" }, 404);
   });
   api.put("/prs/after-merge", async (c) => {

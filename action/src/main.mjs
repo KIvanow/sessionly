@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { branchFor, filesAt, github, hasComment, listPulls, readPull, rewriteComment, upsertComment } from "./github.mjs";
+import { all, branchFor, filesAt, github, hasComment, listPulls, readPull, rewriteComment, upsertComment } from "./github.mjs";
 import { fileHashes, ignoring } from "./lines.mjs";
 import { gitIn } from "./history.mjs";
 import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs";
@@ -196,38 +196,48 @@ export function settleOf(env) {
 /** Whether GitHub would take no more requests of this run for now: the next one would be answered the same. */
 const outOfRequests = (err) => err?.rateLimited === true || /GitHub answered (403|429) to .*rate limit/i.test(oneLine(err));
 
-/** No more pull requests than this are reported again in one scheduled run: each takes six requests to GitHub and one or two more for its comment. */
+/** No more comments than this are brought up to date in one scheduled run: each takes a request to GitHub for its comments and one to rewrite it. */
 export const MOST_REFRESHED = 20;
 
 /**
- * Tell the server what became of a pull request's comment: written from the
- * report just sent, or not there. It goes by this when it names the ones
- * whose comment is behind (`GET /prs/stale`). Never in the way of the run: a
- * server from before this has no such address, and one that does not answer
- * names the pull request again, which costs a report.
+ * Tell the server what became of a pull request's comment: written from
+ * figures as of `asOf` (a time the server gave with them), or not there. It
+ * goes by this when it names the ones whose comment is behind
+ * (`GET /prs/stale`). Never in the way of the run: a server from before this
+ * has no such address. One that does not answer is asked once more, since a
+ * comment it was never told of is one it never names.
  */
-async function commented(server, log, repo, number, written) {
-  try {
-    await server("PUT", "/prs/comment", { repo, number, written });
-  } catch (err) {
-    if (!fromBefore(err)) log(`Sessionly was not told of the comment on #${number} (${oneLine(err)}): a scheduled run may write it again.`);
+async function commented(server, log, repo, number, written, asOf) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      await server("PUT", "/prs/comment", { repo, number, written, ...(asOf ? { as_of: asOf } : {}) });
+      return;
+    } catch (err) {
+      if (fromBefore(err)) return;
+      if (tries < 2 && !(err?.status >= 400 && err.status < 500)) continue;
+      log(`Sessionly was not told of the comment on #${number} (${oneLine(err)}): a scheduled run may not bring it up to date.`);
+      return;
+    }
   }
 }
 
 /**
  * Bring the comments of pull requests up to date: the server says which have
- * one that no longer says what it has (a session's lines arrived after the
- * last report, or a report wrote no comment), and each is reported again and
- * its comment rewritten. Only a comment that is there: where there is none,
- * the server is told, and does not name the pull request again. A scheduled
- * run does this, unless `comment` is off. A server from before this is not
+ * one that no longer says what it has (a session's lines arrived after it
+ * was written, or a report wrote no comment), with the figures as they are,
+ * and each comment is rewritten from those. Nothing is reported again: what
+ * the pull request is, the server has from the job that reports it, with
+ * that job's inputs. Only a comment that is there: where there is none, the
+ * server is told, and does not name the pull request again. A scheduled run
+ * does this, unless `comment` is off. A server from before this is not
  * asked twice.
  */
-async function runRefresh(env, { api, server, repo, host, log, url, reportOne }) {
+async function runRefresh(env, { api, server, repo, host, log, url }) {
   if (!on(env.SESSIONLY_COMMENT ?? "true")) return { refreshed: [] };
+  const name = `${host}/${repo}`;
   let stale;
   try {
-    stale = (await server("GET", `/prs/stale?repo=${encodeURIComponent(`${host}/${repo}`)}`)).stale;
+    stale = (await server("GET", `/prs/stale?repo=${encodeURIComponent(name)}`)).stale;
   } catch (err) {
     // A server from before this has no such address: there is nothing to bring up to date by it.
     if (fromBefore(err)) return { refreshed: [] };
@@ -235,23 +245,14 @@ async function runRefresh(env, { api, server, repo, host, log, url, reportOne })
   }
   if (!Array.isArray(stale)) return { refreshed: [] };
   const refreshed = [];
-  for (const number of stale.slice(0, MOST_REFRESHED)) {
-    let read;
-    try {
-      // Known to the server already: nothing of how it was opened is sent again.
-      read = await reportOne(number, "refresh", { again: true });
-    } catch (err) {
-      const why = oneLine(err);
-      // Anything but a refusal of this one report, the next would meet too.
-      if (err.sending && ![400, 413, 422].includes(err.status)) throw new Error(`${why}: #${number} and the ones after it were not reported again`);
-      if (outOfRequests(err)) throw new Error(`GitHub allows this run no more requests for now (${why}): #${number} and the ones after it were not reported again`);
-      log(`::warning title=Sessionly::#${number} could not be reported again (${why}).`);
-      continue;
-    }
-    refreshed.push(number);
+  for (const pull of stale.slice(0, MOST_REFRESHED)) {
+    const number = pull?.number;
+    if (!Number.isSafeInteger(number) || !pull.attribution?.now) continue;
     let written;
     try {
-      written = await rewriteComment(api, repo, MARKER, render(read.report, read.attribution, url), read.data.conversation);
+      const comments = await all(api, `/repos/${repo}/issues/${number}/comments`);
+      const text = render({ event: pull.event, files_without_diff: pull.files_without_diff ?? 0 }, pull.attribution, url);
+      written = await rewriteComment(api, repo, MARKER, text, comments);
     } catch (err) {
       if (outOfRequests(err)) throw new Error(`GitHub allows this run no more requests for now (${oneLine(err)}): the comment of #${number} and of the ones after it were not brought up to date`);
       if (err.status === 403) {
@@ -266,10 +267,11 @@ async function runRefresh(env, { api, server, repo, host, log, url, reportOne })
       log(`::warning title=Sessionly::The comment of #${number} could not be brought up to date (${oneLine(err)}).`);
       continue;
     }
-    await commented(server, log, read.report.repo, number, written);
+    await commented(server, log, name, number, written, pull.as_of);
+    if (written) refreshed.push(number);
   }
   if (refreshed.length > 0) {
-    log(`Reported ${refreshed.length} pull ${refreshed.length === 1 ? "request" : "requests"} of ${repo} again, whose figures changed since: ${refreshed.map((n) => `#${n}`).join(", ")}.`);
+    log(`Brought the ${refreshed.length === 1 ? "comment" : "comments"} of ${refreshed.length} pull ${refreshed.length === 1 ? "request" : "requests"} of ${repo} up to date, whose figures changed since: ${refreshed.map((n) => `#${n}`).join(", ")}.`);
   }
   return { refreshed };
 }
@@ -312,9 +314,10 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   /** Read one pull request and report it; what was read comes back with what the server answered. */
   const reportOne = async (number, event, { again = false } = {}) => {
     const data = await readPull(api, repo, number);
-    // Not for one this run or an earlier one has reported already (`again`): what it was when it
-    // was opened is with the server, and sent once more it would stand as what it is now if the
-    // report after it failed.
+    // An event that depends on what was read is given as a function of it.
+    if (typeof event === "function") event = event(data);
+    // Not for one this run has reported already (`again`): what it was when it was opened is with
+    // the server, and sent once more it would stand as what it is now if the report after it failed.
     if (on(env.SESSIONLY_BACKFILL) && !again) {
       const then = await whenOpened(api, repo, data);
       if (then) {
@@ -387,14 +390,14 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         failure ??= Object.assign(new Error(why), { status: err.status, policyUnread: err.policyUnread });
       }
     }
-    // And the open pull requests whose figures changed since they were last reported: a session's
-    // lines arrived after, and nothing has reported them again. Only a run started by a schedule.
+    // And the comments that are behind what the server has: a session's lines arrived after they
+    // were written, and nothing has written them again. Only a run started by a schedule.
     let refreshed = [];
     if (env.GITHUB_EVENT_NAME === "schedule") {
       try {
-        ({ refreshed } = await runRefresh(env, { api, server, repo, host, log, url, reportOne }));
+        ({ refreshed } = await runRefresh(env, { api, server, repo, host, log, url }));
       } catch (err) {
-        const why = `open pull requests were not reported again: ${err.message ?? err}`;
+        const why = `comments were not brought up to date: ${err.message ?? err}`;
         if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
         failure ??= Object.assign(new Error(why), { status: err.status });
       }
@@ -444,7 +447,10 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     log(`Waiting ${settle / 1000} seconds before the figures are written: lines an agent wrote reach Sessionly when its turn ends (settle-seconds).`);
     await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(settle);
     try {
-      ({ data, report, attribution, answer } = await reportOne(number, "settled", { again: true }));
+      // Pushed to or closed while this run waited: that is what the report is of, and its comment says what review changed.
+      const head = data.pull.head?.sha;
+      const now = (read) => (read.pull.state !== "open" ? "closed" : read.pull.head?.sha !== head ? "synchronize" : "settled");
+      ({ data, report, attribution, answer } = await reportOne(number, now, { again: true }));
     } catch (err) {
       early = true;
       log(`::warning title=Sessionly::The pull request could not be reported again after waiting (${oneLine(err)}): the figures are as they were when it was opened.`);
@@ -481,7 +487,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         log("The comment another run wrote while this one waited is left as it is.");
       } else {
         await upsertComment(api, repo, number, MARKER, text, data.conversation);
-        await commented(server, log, report.repo, number, true);
+        await commented(server, log, report.repo, number, true, answer.reported_at);
       }
     } catch (err) {
       const why = oneLine(err);

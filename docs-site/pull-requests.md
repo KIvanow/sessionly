@@ -611,14 +611,16 @@ that way:
   0.6.0 did. With `comment: false` there is no wait.
 - **The scheduled run.** A turn can go on for longer than any wait, and a pull request may get
   no push or review after. The Action tells the server each time it writes a comment, so the
-  server knows which comments are behind: a session's lines moved the figures after, or a
+  server knows which comments are behind: a session's lines changed the figures after, or a
   report since wrote no comment. A run started by a schedule (the [nightly one](#after-merge))
   asks for those, 20 at most: open pull requests, and ones merged or closed in the last week,
-  for an agent that merges in the turn that wrote the lines. It reports each again and
-  rewrites its comment. It writes no comment where there is none (comments are off where the
-  pull request is reported, or someone deleted it). That needs `pull-requests: write` on the
-  scheduled job; without it the run says once what to change, and the comments are brought up
-  to date by the first run that may write. `comment: false` on that job leaves them alone.
+  for an agent that merges in the turn that wrote the lines. It rewrites each comment from the
+  figures the server has, and reports nothing again. It writes no comment where there is none
+  (someone deleted it), and none on a pull request whose comment was written by a version
+  before 0.6.0, until a push or review writes it again. That needs `pull-requests: write` on
+  the scheduled job; without it the run says once what to change, and the comments are
+  brought up to date by the first run that may write. `comment: false` on that job leaves
+  them alone.
 
 The dashboard needs neither: it has the lines as soon as they arrive.
 
@@ -662,7 +664,7 @@ requests of its repository that are open or were closed in the last two weeks (a
 the session started), that its person committed to, five at most: those with most of its lines, now or from an
 earlier upload. An upload that changes none of its lines, nor whose it is or where and when it
 ran, matches nothing again. The page and the history say
-so: one row for matching again until the next report, however many uploads it took. The comment on GitHub catches up at the next report: a push, a review or the merge, or the next scheduled run, which [reports such pull requests again](#when-the-comment-is-written). A session
+so: one row for matching again until the next report, however many uploads it took. The comment on GitHub catches up at the next report: a push, a review or the merge, or the next scheduled run, which [rewrites such comments](#when-the-comment-is-written). A session
 uploaded to a server of version 0.6.3 or older, or for a pull request closed longer ago, is not
 in the figures until it is matched again: **Match again** on
 a pull request's page, or **Match these to sessions again** above the list, matches the lines as

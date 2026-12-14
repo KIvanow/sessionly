@@ -198,8 +198,9 @@ jobs:
 
 The same run brings comments up to date. It asks the server which pull requests have a comment
 that is behind (a session's lines arrived after it was written, and no push, review or merge
-has written it again), open ones and those merged or closed in the last week, 20 at most. It
-reports each again and rewrites its comment; one with no comment gets none. That needs
+has written it again), open ones and those merged or closed in the last week, 20 at most, and
+rewrites each from the figures the server has. Nothing is reported again, so this job needs
+none of the inputs of the one that reports; one with no comment gets none. It needs
 `pull-requests: write`; without it the run says once what to change, and they are brought up
 to date by the first run that may write. With `comment: false` none is asked for.
 

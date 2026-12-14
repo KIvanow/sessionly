@@ -2950,10 +2950,11 @@ test("old sessions on other branches cannot fill capture gaps in a new pull requ
   assert.equal((await current()).now.agent_lines, 3);
 });
 
-test("pull requests whose comment is behind what the server has are named as stale, until the Action says it is written", async () => {
+test("pull requests whose comment is behind what the server has are named as stale, with what it is to say, until the Action says it is written", async () => {
   const repo = "github.com/acme/stale";
   const q = encodeURIComponent(repo);
-  const stale = async (token = tokens.ci) => (await call(token, "GET", `/prs/stale?repo=${q}`)).body.stale;
+  const behind = async (token = tokens.ci) => (await call(token, "GET", `/prs/stale?repo=${q}`)).body.stale as any[];
+  const stale = async () => (await behind()).map((p) => p.number);
   const upload = (id: string, hashes: number[], path = "late.ts") => {
     const s = session(id, "claude-code", "claude-opus-5-5", "2026-11-10T00:00:00Z", [file(path, ...hashes)]);
     s.session.repo.remote = repo;
@@ -2961,60 +2962,76 @@ test("pull requests whose comment is behind what the server has are named as sta
   };
   const reported = (number: number, event: string, more: Record<string, unknown> = {}) =>
     call(tokens.ci, "PUT", "/prs", report({ repo, number, event, files: [file("late.ts", 1, 2, 3)], ...more }));
-  const commented = (number: number, written = true, token = tokens.ci) => call(token, "PUT", "/prs/comment", { repo, number, written });
+  const commented = (number: number, more: Record<string, unknown> = {}, token = tokens.ci) =>
+    call(token, "PUT", "/prs/comment", { repo, number, written: true, ...more });
+  /** Report, and write the comment from that report's answer, as a run of the Action does. */
+  const written = async (number: number, event: string, more: Record<string, unknown> = {}) => {
+    const answer = (await reported(number, event, more)).body;
+    assert.match(answer.reported_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
+    assert.deepEqual((await commented(number, { as_of: answer.reported_at })).body, { stored: true });
+    return answer;
+  };
 
   // Opened by an agent still in the turn that wrote it: nothing of its session is there yet, and the comment says so.
-  assert.equal((await reported(1, "opened")).body.attribution.now.agent_lines, 0);
-  assert.deepEqual((await commented(1)).body, { stored: true });
+  assert.equal((await written(1, "opened")).attribution.now.agent_lines, 0);
   // One nobody wrote a comment on, and one merged long ago with one.
   assert.equal((await reported(2, "opened")).status, 200);
-  assert.equal((await reported(3, "closed", { state: "merged", merged_at: "2026-11-12T00:00:00Z" })).status, 200);
-  assert.equal((await commented(3)).status, 200);
+  await written(3, "closed", { state: "merged", merged_at: "2026-11-12T00:00:00Z" });
   assert.deepEqual(await stale(), []);
   // The turn ends and its lines arrive: the figures move, and the comment is behind.
   assert.equal((await upload("late-1", [1, 2])).status, 200);
-  assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=1`)).body.attribution.now.agent_lines, 2);
   assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=2`)).body.attribution.now.agent_lines, 2);
-  // Only the one with a comment that is not long closed.
-  assert.deepEqual(await stale(), [1]);
-  assert.deepEqual(await stale(tokens.admin), [1]);
+  // Only the one with a comment that is not long closed, with the figures as they are and what its last report was.
+  const [one, ...rest] = await behind();
+  assert.deepEqual([rest, one.number, one.event, one.files_without_diff, one.attribution.now.agent_lines], [[], 1, "opened", 0, 2]);
+  assert.deepEqual(one.attribution, (await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=1`)).body.attribution);
+  assert.deepEqual((await behind(tokens.admin)).map((p) => p.number), [1]);
   assert.equal((await call(tokens.ann, "GET", `/prs/stale?repo=${q}`)).status, 403);
   assert.equal((await call(tokens.ci, "GET", "/prs/stale")).status, 400);
-  // The same upload again moves nothing.
+  // The same upload again changes nothing, and neither does being read: it is named until its comment is written.
   assert.equal((await upload("late-1", [1, 2])).status, 200);
   assert.deepEqual(await stale(), [1]);
-  // Reported again is not enough: the comment may not have been written (a job that may not write, several reported at once).
-  assert.equal((await reported(1, "refresh")).body.attribution.now.agent_lines, 2);
-  assert.deepEqual(await stale(), [1]);
-  assert.equal((await commented(1)).status, 200);
+  // Written from those figures, as of when the server gave them.
+  assert.equal((await commented(1, { as_of: one.as_of })).status, 200);
   assert.deepEqual(await stale(), []);
-  // Behind again when more arrives, and when a report after it wrote no comment.
+  // The same upload once more is no change, and the comment stays as good as it is.
+  assert.equal((await upload("late-1", [1, 2])).status, 200);
+  assert.deepEqual(await stale(), []);
+  // Behind again when more arrives, and when a report after it wrote no comment (several reported at once).
   assert.equal((await upload("late-1", [1, 2, 3])).status, 200);
   assert.deepEqual(await stale(), [1]);
-  assert.equal((await reported(1, "refresh")).status, 200);
-  assert.equal((await commented(1)).status, 200);
+  const again = await written(1, "synchronize");
   assert.deepEqual(await stale(), []);
   assert.equal((await reported(1, "manual")).status, 200);
   assert.deepEqual(await stale(), [1]);
+  // A run that wrote from an earlier report after a later one did says the earlier time: behind, as the comment is.
+  await written(1, "synchronize");
+  assert.deepEqual(await stale(), []);
+  assert.equal((await commented(1, { as_of: again.reported_at })).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  // With no time said, as of its latest report.
+  assert.equal((await commented(1)).status, 200);
+  assert.deepEqual(await stale(), []);
   // Found to have no comment: not named again, whatever arrives.
-  assert.equal((await commented(1, false)).status, 200);
-  assert.equal((await upload("late-2", [1, 2, 3])).status, 200);
+  assert.equal((await reported(1, "manual")).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  assert.equal((await commented(1, { written: false })).status, 200);
+  assert.equal((await reported(1, "manual", { files: [file("late.ts", 1, 2, 3, 4)] })).status, 200);
+  assert.equal((await upload("late-1", [1, 2, 3, 4])).status, 200);
   assert.deepEqual(await stale(), []);
 
   // Merged before its lines arrived (an agent that merges in the turn that wrote them): named for a week after.
   const merged = new Date(Date.now() - 86_400_000).toISOString();
-  const other = (event: string, more: Record<string, unknown> = {}) =>
-    call(tokens.ci, "PUT", "/prs", report({ repo, number: 4, event, files: [file("merged.ts", 7, 8)], ...more }));
-  assert.equal((await other("opened")).status, 200);
-  assert.equal((await other("closed", { state: "merged", merged_at: merged })).body.attribution.now.agent_lines, 0);
-  assert.equal((await commented(4)).status, 200);
+  const other = { files: [file("merged.ts", 7, 8)] };
+  await written(4, "opened", other);
+  assert.equal((await written(4, "closed", { ...other, state: "merged", merged_at: merged })).attribution.now.agent_lines, 0);
   assert.equal((await upload("late-3", [7, 8], "merged.ts")).status, 200);
   assert.deepEqual(await stale(), [4]);
 
   // Who may say so, and of what.
-  assert.equal((await commented(1, true, tokens.ann)).status, 403);
+  assert.equal((await commented(1, {}, tokens.ann)).status, 403);
   assert.equal((await commented(99)).status, 404);
-  for (const body of [{ repo, number: 1 }, { repo, number: 0, written: true }, { number: 1, written: true }, { repo, number: 1, written: "yes" }]) {
+  for (const body of [{ repo, number: 1 }, { repo, number: 0, written: true }, { repo, number: 2 ** 31, written: true }, { number: 1, written: true }, { repo, number: 1, written: "yes" }, { repo, number: 1, written: true, as_of: "yesterday" }, { repo, number: 1, written: true, as_of: 5 }]) {
     assert.equal((await call(tokens.ci, "PUT", "/prs/comment", body)).status, 400, JSON.stringify(body));
   }
 });
