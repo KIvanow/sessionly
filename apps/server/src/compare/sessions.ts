@@ -158,6 +158,26 @@ export async function compareSessions(
     unsized.params,
   );
 
+  // How many of them are in each third, cut in whole lines as the dashboard cuts them (`cuts` in its
+  // comparison.ts: up to the whole line, and never below 2). Sessions that added exactly as many
+  // lines are all on one side of a cut, so a third can hold none: the dashboard offers only the ones that hold some.
+  const tertiles: [number, number] | null = num(present?.n) > 0 ? [num(present?.t1), num(present?.t2)] : null;
+  let sizes: [number, number, number] | null = null;
+  if (tertiles) {
+    const sized = where(viewer, { ...asked.filters, lines_min: undefined, lines_max: undefined });
+    const ofTools = `lines_added > 0 AND ${asked.tools.length ? `source = ANY($${sized.params.push(asked.tools)}::text[])` : `true`}`;
+    const low = `$${sized.params.push(Math.max(2, Math.ceil(tertiles[0])))}::double precision`;
+    const high = `$${sized.params.push(Math.max(2, Math.ceil(tertiles[1])))}::double precision`;
+    const [counted] = await db.query<{ small: unknown; medium: unknown; large: unknown }>(
+      `SELECT count(*) FILTER (WHERE ${ofTools} AND lines_added < ${low}) AS small,
+              count(*) FILTER (WHERE ${ofTools} AND lines_added >= ${low} AND lines_added < ${high}) AS medium,
+              count(*) FILTER (WHERE ${ofTools} AND lines_added >= ${high}) AS large
+       FROM sessions ${sized.sql}`,
+      sized.params,
+    );
+    sizes = [num(counted?.small), num(counted?.medium), num(counted?.large)];
+  }
+
   const topOf = new Map(tops.map((t) => [keyOf(by, t.source, t.model, t.version), num(t.top)]));
   const groups: CompareGroup[] = rows.map((row) => {
     const tool = String(row.source);
@@ -212,7 +232,8 @@ export async function compareSessions(
     cohort: {
       sessions: groups.reduce((n, g) => n + g.sessions.sessions, 0),
       sessions_before_controls: num(before?.n),
-      lines_added_tertiles: num(present?.n) > 0 ? [num(present?.t1), num(present?.t2)] : null,
+      lines_added_tertiles: tertiles,
+      lines_added_sizes: sizes,
       tools_present: (tools ?? []).map(String).sort(),
     },
     notes,

@@ -14,7 +14,8 @@ light or dark as the system is, and serves the same two typefaces itself, from
 
 ## Pages
 
-- **Overview:** total cost (with cost per session and per active hour, and, once the
+- **Overview:** total cost (with cost per session and per active hour, both over the sessions
+  that have a cost figure, and a dash for all three when none has; and, once the
   [Action](pull-requests.md) reports pull requests, where it went: **merged or open pull
   requests**, **closed without merging**, and **not in a pull request**, which is sessions
   whose work has not reached a pull request yet: exploration, abandoned branches, work whose

@@ -361,9 +361,19 @@ test("the size tertiles are of the sessions that added lines, before the size fi
   const all = await compared(t.admin, "?tools=claude-code");
   const [t1, t2] = all.cohort.lines_added_tertiles!;
   assert.ok(Math.abs(t1 - 50 / 3) < 1e-9 && Math.abs(t2 - 70 / 3) < 1e-9, `${t1} ${t2}`);
+  // and how many are in each, cut at whole lines (17 and 24): 10, 20 and 30
+  assert.deepEqual(all.cohort.lines_added_sizes, [1, 1, 1]);
+  assert.deepEqual((await compared(t.admin, "?tools=claude-code&lines_min=25")).cohort.lines_added_sizes, [1, 1, 1]);
+  assert.equal((await compared(t.admin, "?tools=grok")).cohort.lines_added_sizes, null);
   assert.deepEqual((await compared(t.admin, "?tools=claude-code&lines_min=25")).cohort.lines_added_tertiles, all.cohort.lines_added_tertiles);
   assert.equal((await compared(t.admin, "?tools=claude-code&lines_min=25")).cohort.sessions, 1);
   assert.equal((await compared(t.admin, "?tools=grok")).cohort.lines_added_tertiles, null);
+
+  // Many that added exactly as many lines are all on one side of a cut, and a third holds none.
+  const same = await org("tertiles-same");
+  for (const [i, lines] of [1, 1, 1, 5, 5, 5].entries()) await put(same.ann, { id: `s${i}`, lines });
+  const cohort = (await compared(same.admin, "?tools=claude-code")).cohort;
+  assert.deepEqual([cohort.lines_added_tertiles, cohort.lines_added_sizes], [[1, 5], [3, 0, 3]]);
 });
 
 test("a member compares their own sessions, an admin and a viewer the organisation's, and nobody another's", async () => {

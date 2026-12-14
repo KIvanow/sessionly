@@ -108,7 +108,7 @@ export function requestOf(s: Settings, now = Date.now()): string {
 
 /** Task sizes by the sessions' own thirds: smaller than two thirds of them, between, larger. Not lines anyone chose. */
 export type Size = "any" | "small" | "medium" | "large";
-export const SIZES: Size[] = ["any", "small", "medium", "large"];
+const SIZES: Size[] = ["any", "small", "medium", "large"];
 
 /**
  * Where the sizes part, in whole lines from the tertiles: fewer than 16.7 is
@@ -132,19 +132,25 @@ export function sizeBounds(size: Size, tertiles: [number, number] | null): { lin
 }
 
 /**
- * The sizes there are to choose: all of them, but for medium where the two
- * cuts are the same line (a third or more of the sessions added exactly as
- * much), since from a number to below it is no session at all.
+ * The sizes there are to choose: the ones that hold a session, by the
+ * server's count of each (`counts`: small, medium, large). Sessions that
+ * added exactly as many lines are all on one side of a cut, so a third can
+ * hold none, and choosing it would compare nothing. Without the counts, all
+ * of them but medium where the two cuts are the same whole line.
  */
-export function sizesOf(tertiles: [number, number] | null): Size[] {
+export function sizesOf(tertiles: [number, number] | null, counts?: [number, number, number] | null): Size[] {
   if (!tertiles) return ["any"];
   const [low, high] = cuts(tertiles);
-  return SIZES.filter((size) => size !== "medium" || low < high);
+  const holds: Record<Size, boolean> = counts
+    ? { any: true, small: counts[0] > 0, medium: counts[1] > 0, large: counts[2] > 0 }
+    : { any: true, small: true, medium: low < high, large: true };
+  return SIZES.filter((size) => holds[size]);
 }
 
 /** Which size the settings' lines are, or null for lines of no size (set by hand, or of other tertiles). */
 export function sizeOf(s: Pick<Settings, "lines_min" | "lines_max">, tertiles: [number, number] | null): Size | null {
-  return (tertiles ? sizesOf(tertiles) : SIZES).find((size) => {
+  // By the lines alone, whatever holds a session: a size chosen stays the one shown when what is compared changes.
+  return sizesOf(tertiles).find((size) => {
     const b = sizeBounds(size, tertiles);
     return b.lines_min === s.lines_min && b.lines_max === s.lines_max;
   }) ?? null;

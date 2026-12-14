@@ -4,7 +4,7 @@ import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
 import { DEFAULTS, settingsQuery } from "./comparison.ts";
 import { CostChart } from "./CostChart.tsx";
-import { activeTime, compact, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
+import { activeTime, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -109,23 +109,23 @@ function Headline({ total }: { total: Totals }) {
   const why = useId();
   // Where the cost went, once any of it is in a pull request: before the Action reports one, all of it is in none.
   const inPulls = total.in_pr_usd > 0 || total.closed_unmerged_usd > 0;
-  // A session without a cost figure is not one that cost nothing: the cost of a session is over
-  // the ones that have a figure, and with none there is no cost to show, not a cost of zero.
-  const priced = total.sessions - total.sessions_without_cost;
+  // Over the sessions that have a cost figure: with none there is no cost to show, not a cost of zero.
+  const rates = costRates(total);
+  const unpriced = total.sessions_without_cost;
   return (
     <section className="headline" aria-label="Totals">
       <div className="hero">
         <div>
           <span className="label">Cost</span>
-          {priced > 0 ? <span className="value" title={usd(total.cost_usd)}>{usdCompact(total.cost_usd)}</span> : <span className="value">–</span>}
+          {rates.priced > 0 ? <span className="value" title={usd(total.cost_usd)}>{usdCompact(total.cost_usd)}</span> : <span className="value">–</span>}
         </div>
         <dl className="facts">
           <dt>A session</dt>
-          <dd>{priced > 0 ? usd(total.cost_usd / priced) : "–"}</dd>
-          {total.active_ms > 0 && priced > 0 && (
+          <dd>{rates.session === null ? "–" : usd(rates.session)}</dd>
+          {rates.hour !== null && (
             <>
               <dt>An active hour</dt>
-              <dd>{usd(total.cost_usd / (total.active_ms / 3_600_000))}</dd>
+              <dd>{usd(rates.hour)}</dd>
             </>
           )}
         </dl>
@@ -148,11 +148,13 @@ function Headline({ total }: { total: Totals }) {
           </dl>
         )}
         <span className="note">
-          {estimated > 0 && `${count(estimated)} of ${count(total.sessions)} sessions are estimates. `}
-          {total.sessions_without_cost > 0 &&
-            (priced > 0
-              ? `${counted(total.sessions_without_cost, "session has", "sessions have")} no cost figure, and ${total.sessions_without_cost === 1 ? "is" : "are"} left out of the cost of a session.`
-              : "No session here has a cost figure.")}
+          {estimated > 0 && `${count(estimated)} of ${counted(total.sessions, "session")} ${estimated === 1 ? "is an estimate" : "are estimates"}. `}
+          {unpriced > 0 &&
+            (rates.priced === 0
+              ? "No session here has a cost figure."
+              : unpriced === 1
+                ? "1 session has no cost figure, and is left out of the cost of a session and of an active hour."
+                : `${count(unpriced)} sessions have no cost figure, and are left out of the cost of a session and of an active hour.`)}
         </span>
       </div>
       <div className="tiles">

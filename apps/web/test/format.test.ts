@@ -210,3 +210,15 @@ test("a count is said with its word, one of it without the s", () => {
   assert.equal(f.counted(1, "tool call"), "1 tool call");
   assert.deepEqual([1, 3].map((n) => f.counted(n, "session has", "sessions have")), ["1 session has", "3 sessions have"]);
 });
+
+test("a session and an active hour cost what the sessions with a cost figure did, over those alone", () => {
+  const total = { cost_usd: 50, sessions: 20, sessions_without_cost: 10, active_ms_with_cost: 10 * 3_600_000 };
+  // ten at $5 an hour each, and ten with no figure: not $2.50 a session, nor an hour
+  assert.deepEqual(f.costRates(total), { priced: 10, session: 5, hour: 5 });
+  assert.deepEqual(f.costRates({ ...total, sessions_without_cost: 0 }), { priced: 20, session: 2.5, hour: 5 });
+  // none with a figure: no cost to show, not one of nothing
+  assert.deepEqual(f.costRates({ cost_usd: 0, sessions: 3, sessions_without_cost: 3, active_ms_with_cost: 0 }), { priced: 0, session: null, hour: null });
+  assert.deepEqual(f.costRates({ cost_usd: 0, sessions: 0, sessions_without_cost: 0, active_ms_with_cost: 0 }), { priced: 0, session: null, hour: null });
+  // and no hour where they have no active time
+  assert.deepEqual(f.costRates({ ...total, active_ms_with_cost: 0 }), { priced: 10, session: 5, hour: null });
+});

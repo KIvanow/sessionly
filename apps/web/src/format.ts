@@ -63,6 +63,26 @@ export function activeTime(ms: number): string {
   return ms > 0 ? duration(ms) : "–";
 }
 
+/**
+ * What a session and an active hour cost, over the sessions that have a cost
+ * figure: one without is not one that cost nothing, so it is in neither, and
+ * its active time is not in the hour. `priced` is how many have one; with
+ * none there is no cost to show, and both are null. No hour where those
+ * sessions have no active time.
+ */
+export function costRates(total: { cost_usd: number; sessions: number; sessions_without_cost: number; active_ms_with_cost: number }): {
+  priced: number;
+  session: number | null;
+  hour: number | null;
+} {
+  const priced = Math.max(0, total.sessions - total.sessions_without_cost);
+  return {
+    priced,
+    session: priced > 0 ? total.cost_usd / priced : null,
+    hour: priced > 0 && total.active_ms_with_cost > 0 ? total.cost_usd / (total.active_ms_with_cost / 3_600_000) : null,
+  };
+}
+
 /** A group's cost, or a dash if none of its sessions has a cost figure. */
 export function groupCost(g: { cost_usd: number; sessions: number; sessions_without_cost: number }): string {
   return g.sessions > 0 && g.sessions_without_cost === g.sessions ? "–" : usd(g.cost_usd);

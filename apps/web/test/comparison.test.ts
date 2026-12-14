@@ -106,6 +106,13 @@ test("task sizes are the sessions' own thirds, as whole lines", () => {
   assert.deepEqual(c.sizesOf([100, 100]), ["any", "small", "large"]);
   assert.deepEqual(c.sizesOf([1, 1]), ["any", "small", "large"]);
   assert.deepEqual(c.sizesOf(null), ["any"]);
+  // by the server's count of each, only the ones that hold a session: 3, 3, 3, 3, 10 and 20 lines leave none under 3,
+  // and 1, 1, 1, 5, 5 and 5 none from 2 to 4, though the cuts differ
+  assert.deepEqual(c.sizesOf([3, 5.34], [0, 4, 2]), ["any", "medium", "large"]);
+  assert.deepEqual(c.sizesOf([1, 5], [3, 0, 3]), ["any", "small", "large"]);
+  assert.deepEqual(c.sizesOf(thirds, [4, 5, 0]), ["any", "small", "medium"]);
+  assert.deepEqual(c.sizesOf(thirds, null), ["any", "small", "medium", "large"]);
+  assert.deepEqual(c.sizesOf(null, [1, 1, 1]), ["any"]);
   assert.equal(c.sizeOf({ lines_min: 100, lines_max: 100 }, [100, 100]), null);
   assert.equal(c.sizeOf({ lines_min: 100, lines_max: null }, [100, 100]), "large");
 });

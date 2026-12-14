@@ -71,6 +71,9 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
   const updating = answer.dataPath !== path;
   const tertiles = data?.cohort.lines_added_tertiles ?? null;
   const size = sizeOf(settings, tertiles);
+  // The sizes that hold a session, and the one chosen, which stays to be seen and left even if it now holds none.
+  const offered = sizesOf(tertiles, data?.cohort.lines_added_sizes);
+  const sizes = sizesOf(tertiles).filter((s) => offered.includes(s) || s === size);
   // Agents chosen that are not here, and controls with one agent, are put right once the answer says which there are.
   useEffect(() => {
     if (!data || updating) return;
@@ -132,7 +135,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
           onChange={(e) => set(sizeBounds(e.target.value as Size, tertiles))}
         >
           {tertiles
-            ? sizesOf(tertiles).map((s) => (
+            ? sizes.map((s) => (
                 // Not while the next answer comes: these thirds are of the sessions before.
                 <option key={s} value={s} disabled={updating && s !== "any"}>
                   {SIZE_NAMES[s](tertiles)}
