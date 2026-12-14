@@ -204,3 +204,9 @@ test("a session's lines at each age: a dash where it was not measured, and the d
   assert.equal(f.takenLate(30 * day, 30), null);
   assert.equal(f.takenLate(31 * day, 30), 31);
 });
+
+test("a count is said with its word, one of it without the s", () => {
+  assert.deepEqual([0, 1, 2, 1284].map((n) => f.counted(n, "prompt")), ["0 prompts", "1 prompt", "2 prompts", "1,284 prompts"]);
+  assert.equal(f.counted(1, "tool call"), "1 tool call");
+  assert.deepEqual([1, 3].map((n) => f.counted(n, "session has", "sessions have")), ["1 session has", "3 sessions have"]);
+});

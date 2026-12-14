@@ -8,6 +8,11 @@ export function count(n: number): string {
   return whole.format(Math.round(n));
 }
 
+/** A count with its word: 1 -> "1 prompt", 2 -> "2 prompts", 1284 -> "1,284 prompts". */
+export function counted(n: number, one: string, many = `${one}s`): string {
+  return `${count(n)} ${Math.round(n) === 1 ? one : many}`;
+}
+
 /** 1284 -> "1,284", 12940 -> "12.9K", 4200000 -> "4.2M" */
 export function compact(n: number): string {
   const abs = Math.abs(n);

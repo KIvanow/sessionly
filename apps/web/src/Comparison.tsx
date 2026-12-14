@@ -12,7 +12,7 @@ import {
   settingsQuery,
   sizeBounds,
   sizeOf,
-  SIZES,
+  sizesOf,
   toggleTool,
   type Age,
   type Period,
@@ -44,7 +44,8 @@ const fromAddress = () => settingsFrom(window.location.hash.split("?")[1] ?? "")
 const SIZE_NAMES: Record<Size, (t: [number, number]) => string> = {
   any: () => "Any size",
   small: (t) => `Small: under ${count(cuts(t)[0])} lines`,
-  medium: (t) => `Medium: ${count(cuts(t)[0])} to ${count(cuts(t)[1])}`,
+  // To below the second cut, as the filter is: 17 to 39 where large begins at 40.
+  medium: (t) => (cuts(t)[1] - cuts(t)[0] === 1 ? `Medium: ${count(cuts(t)[0])} lines` : `Medium: ${count(cuts(t)[0])} to ${count(cuts(t)[1] - 1)} lines`),
   large: (t) => `Large: ${count(cuts(t)[1])} lines or more`,
 };
 
@@ -131,7 +132,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
           onChange={(e) => set(sizeBounds(e.target.value as Size, tertiles))}
         >
           {tertiles
-            ? SIZES.map((s) => (
+            ? sizesOf(tertiles).map((s) => (
                 // Not while the next answer comes: these thirds are of the sessions before.
                 <option key={s} value={s} disabled={updating && s !== "any"}>
                   {SIZE_NAMES[s](tertiles)}

@@ -101,6 +101,13 @@ test("task sizes are the sessions' own thirds, as whole lines", () => {
   assert.equal(c.sizeOf({ lines_min: null, lines_max: null }, thirds), "any");
   // set by hand, or of other thirds: none of them
   assert.equal(c.sizeOf({ lines_min: 5, lines_max: 40 }, thirds), null);
+  // every size where the cuts differ; no medium where they are the same line, which would be of no session
+  assert.deepEqual(c.sizesOf(thirds), ["any", "small", "medium", "large"]);
+  assert.deepEqual(c.sizesOf([100, 100]), ["any", "small", "large"]);
+  assert.deepEqual(c.sizesOf([1, 1]), ["any", "small", "large"]);
+  assert.deepEqual(c.sizesOf(null), ["any"]);
+  assert.equal(c.sizeOf({ lines_min: 100, lines_max: 100 }, [100, 100]), null);
+  assert.equal(c.sizeOf({ lines_min: 100, lines_max: null }, [100, 100]), "large");
 });
 
 test("the agents chosen are two at least, and all of them is none chosen", () => {

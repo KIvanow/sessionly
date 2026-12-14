@@ -131,9 +131,20 @@ export function sizeBounds(size: Size, tertiles: [number, number] | null): { lin
   return { lines_min: high, lines_max: null };
 }
 
+/**
+ * The sizes there are to choose: all of them, but for medium where the two
+ * cuts are the same line (a third or more of the sessions added exactly as
+ * much), since from a number to below it is no session at all.
+ */
+export function sizesOf(tertiles: [number, number] | null): Size[] {
+  if (!tertiles) return ["any"];
+  const [low, high] = cuts(tertiles);
+  return SIZES.filter((size) => size !== "medium" || low < high);
+}
+
 /** Which size the settings' lines are, or null for lines of no size (set by hand, or of other tertiles). */
 export function sizeOf(s: Pick<Settings, "lines_min" | "lines_max">, tertiles: [number, number] | null): Size | null {
-  return SIZES.find((size) => {
+  return (tertiles ? sizesOf(tertiles) : SIZES).find((size) => {
     const b = sizeBounds(size, tertiles);
     return b.lines_min === s.lines_min && b.lines_max === s.lines_max;
   }) ?? null;

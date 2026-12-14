@@ -1,5 +1,5 @@
 import type { SessionDetail } from "@sessionly/schema";
-import { compact, cost, count, dateTime, duration, keptAges, laterAges, percent, repoName, share, toolName, usd } from "./format.ts";
+import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, share, toolName, usd } from "./format.ts";
 import { reviewTarget } from "./pull.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
@@ -26,7 +26,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
   const covered =
     s.cost?.prompts_covered == null
       ? ""
-      : `; covers ${count(s.cost.prompts_covered)} of ${count(counts.prompts ?? 0)} prompts, the ones the hooks saw`;
+      : `; covers ${count(s.cost.prompts_covered)} of ${counted(counts.prompts ?? 0, "prompt")}, the ones the hooks saw`;
 
   const tools = new Map<string, { calls: number; notOk: number; ms: number }>();
   for (const call of s.tool_calls ?? []) {
@@ -65,7 +65,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
         <Tile
           label="Tool calls"
           value={count(counts.tool_calls ?? 0)}
-          note={`${count(counts.tool_failures ?? 0)} failed, in ${count(counts.prompts ?? 0)} prompts`}
+          note={`${count(counts.tool_failures ?? 0)} failed, in ${counted(counts.prompts ?? 0, "prompt")}`}
         />
         {rewrite ? (
           <Tile
@@ -142,7 +142,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           <Fact label="Models" value={(s.models ?? []).join(", ") || "–"} />
           <Fact
             label="Activity"
-            value={`${count(counts.prompts ?? 0)} prompts, ${count(counts.tool_calls ?? 0)} tool calls (${count(counts.tool_failures ?? 0)} failed), ${count(counts.subagents ?? 0)} subagents`}
+            value={`${counted(counts.prompts ?? 0, "prompt")}, ${counted(counts.tool_calls ?? 0, "tool call")} (${count(counts.tool_failures ?? 0)} failed), ${counted(counts.subagents ?? 0, "subagent")}`}
           />
           {counts.shell_capture && (
             <Fact
