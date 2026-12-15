@@ -250,6 +250,14 @@ export interface Totals {
   closed_unmerged_usd: number;
   not_in_pr_usd: number;
   active_ms: number;
+  /**
+   * The active time of the sessions that have a cost figure, and the cost of
+   * the sessions that have active time: the cost of an active hour is the
+   * second over the first in hours (`active_ms_with_cost / 3_600_000`), both
+   * then of the sessions with a cost and a time.
+   */
+  active_ms_with_cost: number;
+  cost_usd_active: number;
   prompts: number;
   tool_calls: number;
   tool_failures: number;
@@ -380,6 +388,14 @@ export interface Compare {
     sessions_before_controls: number;
     /** Lines added a third and two thirds of the way up, before the size filter: null with no sessions. */
     lines_added_tertiles: [number, number] | null;
+    /**
+     * How many of those sessions are in each third as the dashboard cuts
+     * them, in whole lines (`sizeCuts`): small, medium, large. After
+     * `common_users` and `common_repos`, applied to the sessions of each
+     * size alone, as choosing the size would. One can be none, where many
+     * sessions added exactly as many lines. Null with no sessions.
+     */
+    lines_added_sizes: [number, number, number] | null;
     /** The agents of the sessions before `tools` and the size filter, in name order. */
     tools_present: string[];
   };

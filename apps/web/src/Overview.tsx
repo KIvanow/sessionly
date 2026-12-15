@@ -4,7 +4,7 @@ import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
 import { DEFAULTS, settingsQuery } from "./comparison.ts";
 import { CostChart } from "./CostChart.tsx";
-import { activeTime, compact, count, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
+import { activeTime, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -109,20 +109,25 @@ function Headline({ total }: { total: Totals }) {
   const why = useId();
   // Where the cost went, once any of it is in a pull request: before the Action reports one, all of it is in none.
   const inPulls = total.in_pr_usd > 0 || total.closed_unmerged_usd > 0;
+  // Over the sessions that have a cost figure: with none there is no cost to show, not a cost of zero.
+  const rates = costRates(total);
+  const withoutCost = total.sessions_without_cost;
+  // Half a cent or more of the cost is of sessions with no active time recorded (Cursor's): not in the hour.
+  const idle = rates.hour !== null && total.cost_usd - total.cost_usd_active >= 0.005;
   return (
     <section className="headline" aria-label="Totals">
       <div className="hero">
         <div>
           <span className="label">Cost</span>
-          <span className="value" title={usd(total.cost_usd)}>{usdCompact(total.cost_usd)}</span>
+          {rates.priced > 0 ? <span className="value" title={usd(total.cost_usd)}>{usdCompact(total.cost_usd)}</span> : <span className="value">–</span>}
         </div>
         <dl className="facts">
           <dt>A session</dt>
-          <dd>{usd(total.cost_usd / total.sessions)}</dd>
-          {total.active_ms > 0 && (
+          <dd>{rates.session === null ? "–" : usd(rates.session)}</dd>
+          {rates.hour !== null && (
             <>
               <dt>An active hour</dt>
-              <dd>{usd(total.cost_usd / (total.active_ms / 3_600_000))}</dd>
+              <dd>{usd(rates.hour)}</dd>
             </>
           )}
         </dl>
@@ -145,8 +150,12 @@ function Headline({ total }: { total: Totals }) {
           </dl>
         )}
         <span className="note">
-          {estimated > 0 && `${count(estimated)} of ${count(total.sessions)} sessions are estimates. `}
-          {total.sessions_without_cost > 0 && `${count(total.sessions_without_cost)} have no cost figure.`}
+          {estimated > 0 && `${count(estimated)} of ${counted(total.sessions, "session")} ${estimated === 1 ? "is an estimate" : "are estimates"}. `}
+          {withoutCost > 0 &&
+            (rates.priced === 0
+              ? "No session here has a cost figure. "
+              : `${counted(withoutCost, "session has", "sessions have")} no cost figure, and ${withoutCost === 1 ? "is" : "are"} left out of the cost of a session${rates.hour === null ? "" : " and of an active hour"}. `)}
+          {idle && "The active hour is the cost and the time of the sessions with active time recorded."}
         </span>
       </div>
       <div className="tiles">
@@ -187,7 +196,7 @@ function Headline({ total }: { total: Totals }) {
             label="Agent lines still there"
             value={percent(linesKept(total.rewrite))}
             part={linesKept(total.rewrite)}
-            note={`of ${compact(total.rewrite.lines_added)} tracked lines, as last measured; none at 7 days yet`}
+            note={`of ${compact(total.rewrite.lines_added)} tracked ${total.rewrite.lines_added === 1 ? "line" : "lines"}, as last measured; none at 7 days yet`}
           />
         )}
       </div>
@@ -441,7 +450,7 @@ function LaterCells({ group }: { group: Totals }) {
       <td
         className="num"
         title={
-          `${count(group.outcomes_7d.fix_commits)} fix commits, ${count(group.outcomes_7d.likely_fix_commits)} of them likely fixes of the agent's lines` +
+          `${counted(group.outcomes_7d.fix_commits, "fix commit")}, ${count(group.outcomes_7d.likely_fix_commits)} of them ${group.outcomes_7d.likely_fix_commits === 1 ? "a likely fix" : "likely fixes"} of the agent's lines` +
           (fixedPerThousand(group.outcomes_7d) ? `; ${fixedPerThousand(group.outcomes_7d)}` : "") +
           (fixesBy(group.outcomes_7d) ? `; ${fixesBy(group.outcomes_7d)} (agents' sessions on the same machine)` : "")
         }

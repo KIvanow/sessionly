@@ -1,5 +1,5 @@
 import type { SessionDetail } from "@sessionly/schema";
-import { compact, cost, count, dateTime, duration, keptAges, laterAges, percent, repoName, share, toolName, usd } from "./format.ts";
+import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, share, toolName, usd } from "./format.ts";
 import { reviewTarget } from "./pull.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
@@ -26,7 +26,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
   const covered =
     s.cost?.prompts_covered == null
       ? ""
-      : `; covers ${count(s.cost.prompts_covered)} of ${count(counts.prompts ?? 0)} prompts, the ones the hooks saw`;
+      : `; covers ${count(s.cost.prompts_covered)} of ${counted(counts.prompts ?? 0, "prompt")}: only what the hooks saw`;
 
   const tools = new Map<string, { calls: number; notOk: number; ms: number }>();
   for (const call of s.tool_calls ?? []) {
@@ -65,14 +65,14 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
         <Tile
           label="Tool calls"
           value={count(counts.tool_calls ?? 0)}
-          note={`${count(counts.tool_failures ?? 0)} failed, in ${count(counts.prompts ?? 0)} prompts`}
+          note={`${count(counts.tool_failures ?? 0)} failed, in ${counted(counts.prompts ?? 0, "prompt")}`}
         />
         {rewrite ? (
           <Tile
             label="Agent lines still there"
             value={percent(share(rewrite.lines_surviving ?? 0, rewrite.lines_added ?? 0))}
             part={share(rewrite.lines_surviving ?? 0, rewrite.lines_added ?? 0)}
-            note={`of ${count(rewrite.lines_added ?? 0)} tracked lines`}
+            note={`of ${counted(rewrite.lines_added ?? 0, "tracked line")}`}
           >
             <dl className="ages" aria-label="Still there after the session ended">
               {ages.map((age) => (
@@ -91,7 +91,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           <Tile
             label="Lines"
             value={`+${compact(counts.lines_added ?? 0)}`}
-            note={`−${count(counts.lines_removed ?? 0)}, in ${count(counts.files_changed ?? 0)} ${counts.files_changed === 1 ? "file" : "files"}`}
+            note={`−${count(counts.lines_removed ?? 0)}, in ${counted(counts.files_changed ?? 0, "file")}`}
           />
         )}
         {later.some((age) => age.counted) && (
@@ -142,12 +142,12 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           <Fact label="Models" value={(s.models ?? []).join(", ") || "–"} />
           <Fact
             label="Activity"
-            value={`${count(counts.prompts ?? 0)} prompts, ${count(counts.tool_calls ?? 0)} tool calls (${count(counts.tool_failures ?? 0)} failed), ${count(counts.subagents ?? 0)} subagents`}
+            value={`${counted(counts.prompts ?? 0, "prompt")}, ${counted(counts.tool_calls ?? 0, "tool call")} (${count(counts.tool_failures ?? 0)} failed), ${counted(counts.subagents ?? 0, "subagent")}`}
           />
           {counts.shell_capture && (
             <Fact
               label="Shell capture"
-              value={`${count(counts.shell_capture.starts ?? 0)} commands started, ${count(counts.shell_capture.missing_ends ?? 0)} without a completion hook, edits recovered for ${count(counts.shell_capture.recovered ?? 0)}`}
+              value={`${counted(counts.shell_capture.starts ?? 0, "command")} started, ${count(counts.shell_capture.missing_ends ?? 0)} without a completion hook, edits recovered for ${count(counts.shell_capture.recovered ?? 0)}`}
             />
           )}
           <Fact
@@ -157,14 +157,14 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           {rewrite && (
             <Fact
               label="Rewritten since"
-              value={`${count(rewrite.files_rewritten ?? 0)} of ${count(rewrite.files_measured ?? 0)} changed files; ${percent(share(rewrite.lines_surviving ?? 0, rewrite.lines_added ?? 0))} of the agent's lines still there (measured ${dateTime(rewrite.measured_at)}${rewrite.branch ? ` on ${rewrite.branch}` : ""})`}
+              value={`${count(rewrite.files_rewritten ?? 0)} of ${counted(rewrite.files_measured ?? 0, "changed file")}; ${percent(share(rewrite.lines_surviving ?? 0, rewrite.lines_added ?? 0))} of the agent's lines still there (measured ${dateTime(rewrite.measured_at)}${rewrite.branch ? ` on ${rewrite.branch}` : ""})`}
             />
           )}
           {measuredAt.length > 0 && (
             <Fact
               label="After it ended"
               value={measuredAt
-                .map((age) => `${age.words}: ${age.kept} of ${count(age.lines ?? 0)} lines still there${age.late ? ` (measured on day ${age.late})` : ""}`)
+                .map((age) => `${age.words}: ${age.kept} of ${counted(age.lines ?? 0, "line")} still there${age.late ? ` (measured on day ${age.late})` : ""}`)
                 .join("; ")}
             />
           )}
@@ -177,7 +177,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           <Fact label="Captured" value={`from ${s.captured_by === "transcript" ? "the transcript" : "hooks"}, uploaded as ${s.content}`} />
         </dl>
         {s.cost && (s.cost.unpriced_requests ?? 0) > 0 && (
-          <p className="muted">The cost leaves out {count(s.cost.unpriced_requests ?? 0)} requests to models without a known price.</p>
+          <p className="muted">The cost leaves out {counted(s.cost.unpriced_requests ?? 0, "request")} to models without a known price.</p>
         )}
         {s.cost && s.source === "cursor" && (
           <p className="muted">The cost is the turns' tokens at API list prices, not what Cursor bills.</p>
@@ -249,7 +249,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                         : // A cloud agent's opening prompt may never reach a hook.
                           i === 0 && s.captured_from_start === false && !p.text?.chars
                           ? "not captured"
-                          : `${count(p.text?.chars ?? 0)} characters`}
+                          : counted(p.text?.chars ?? 0, "character")}
                     </td>
                     <td className="num">{p.at && p.ended_at ? duration(Date.parse(p.ended_at) - Date.parse(p.at)) : "–"}</td>
                     <td>{p.outcome === "completed" ? "completed" : p.outcome === "api_error" ? `API error${p.error ? `: ${p.error}` : ""}` : noEnd}</td>

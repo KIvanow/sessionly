@@ -1,8 +1,8 @@
 // What the Compare page shows of a comparison, and what it asks for, worked
 // out apart from the page so that it can be tested: no React here.
-import { MIN_N, type Compare, type CompareBy, type CompareGroup, type CompareStat } from "@sessionly/schema";
+import { MIN_N, sizeCuts, type Compare, type CompareBy, type CompareGroup, type CompareStat } from "@sessionly/schema";
 import { query } from "./api.ts";
-import { modelName, toolName } from "./format.ts";
+import { count, modelName, toolName } from "./format.ts";
 import { periodSince } from "./versions.ts";
 
 /** The periods the page offers. Longer than the Overview's by default: a comparison needs sessions. */
@@ -108,14 +108,18 @@ export function requestOf(s: Settings, now = Date.now()): string {
 
 /** Task sizes by the sessions' own thirds: smaller than two thirds of them, between, larger. Not lines anyone chose. */
 export type Size = "any" | "small" | "medium" | "large";
-export const SIZES: Size[] = ["any", "small", "medium", "large"];
+const SIZES: Size[] = ["any", "small", "medium", "large"];
 
-/**
- * Where the sizes part, in whole lines from the tertiles: fewer than 16.7 is
- * below 17. Never below 2, so that small, from one line, is never none.
- */
-export function cuts(tertiles: [number, number]): [number, number] {
-  return [Math.max(2, Math.ceil(tertiles[0])), Math.max(2, Math.ceil(tertiles[1]))];
+/** Where the sizes part, in whole lines: the rule the server counts each size by. */
+export const cuts = sizeCuts;
+
+/** A size as the page names it: the lines it is, to below the next cut as the filter is (17 to 39 where large begins at 40). */
+export function sizeName(size: Size, tertiles: [number, number]): string {
+  const [low, high] = cuts(tertiles);
+  if (size === "any") return "Any size";
+  if (size === "small") return low === 2 ? "Small: 1 line" : `Small: under ${count(low)} lines`;
+  if (size === "medium") return high - low === 1 ? `Medium: ${count(low)} lines` : `Medium: ${count(low)} to ${count(high - 1)} lines`;
+  return `Large: ${count(high)} lines or more`;
 }
 
 /**
@@ -131,9 +135,30 @@ export function sizeBounds(size: Size, tertiles: [number, number] | null): { lin
   return { lines_min: high, lines_max: null };
 }
 
+/**
+ * The sizes there are to choose: the ones that hold a session, by the
+ * server's count of each (`counts`: small, medium, large), and the one
+ * `chosen`, whatever it holds. Sessions that added exactly as many lines are
+ * all on one side of a cut, so a third can hold none, and choosing it would
+ * compare nothing. Never medium where the two cuts are the same whole line:
+ * from a number to below it is no range at all.
+ */
+export function sizesOf(tertiles: [number, number] | null, counts?: [number, number, number] | null, chosen?: Size | null): Size[] {
+  if (!tertiles) return ["any"];
+  const [low, high] = cuts(tertiles);
+  const holds: Record<Size, boolean> = {
+    any: true,
+    small: !counts || counts[0] > 0,
+    medium: low < high && (!counts || counts[1] > 0),
+    large: !counts || counts[2] > 0,
+  };
+  return SIZES.filter((size) => holds[size] || (size === chosen && (size !== "medium" || low < high)));
+}
+
 /** Which size the settings' lines are, or null for lines of no size (set by hand, or of other tertiles). */
 export function sizeOf(s: Pick<Settings, "lines_min" | "lines_max">, tertiles: [number, number] | null): Size | null {
-  return SIZES.find((size) => {
+  // By the lines alone, whatever holds a session: a size chosen stays the one shown when what is compared changes.
+  return sizesOf(tertiles).find((size) => {
     const b = sizeBounds(size, tertiles);
     return b.lines_min === s.lines_min && b.lines_max === s.lines_max;
   }) ?? null;

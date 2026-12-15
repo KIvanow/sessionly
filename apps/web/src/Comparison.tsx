@@ -6,13 +6,13 @@ import {
   groupName,
   requestOf,
   chosenOf,
-  cuts,
   fitted,
   settingsFrom,
   settingsQuery,
   sizeBounds,
+  sizeName,
   sizeOf,
-  SIZES,
+  sizesOf,
   toggleTool,
   type Age,
   type Period,
@@ -20,7 +20,7 @@ import {
   type Size,
 } from "./comparison.ts";
 import { COLUMNS, type ColumnDef } from "./comparisonColumns.tsx";
-import { count, toolName } from "./format.ts";
+import { count, counted, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -40,13 +40,6 @@ interface Props {
 
 /** The page's settings as its address has them now. */
 const fromAddress = () => settingsFrom(window.location.hash.split("?")[1] ?? "");
-
-const SIZE_NAMES: Record<Size, (t: [number, number]) => string> = {
-  any: () => "Any size",
-  small: (t) => `Small: under ${count(cuts(t)[0])} lines`,
-  medium: (t) => `Medium: ${count(cuts(t)[0])} to ${count(cuts(t)[1])}`,
-  large: (t) => `Large: ${count(cuts(t)[1])} lines or more`,
-};
 
 const BY_NAMES: Record<Settings["by"], string> = { tool: "Agent", tool_model: "Agent and model", tool_version: "Agent and version" };
 const AGE_NAMES: Record<Age, string> = { "1d": "1 day", "7d": "7 days", "30d": "30 days" };
@@ -70,6 +63,8 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
   const updating = answer.dataPath !== path;
   const tertiles = data?.cohort.lines_added_tertiles ?? null;
   const size = sizeOf(settings, tertiles);
+  // The sizes that hold a session, and the one chosen, which stays to be seen and left even if it now holds none.
+  const sizes = sizesOf(tertiles, data?.cohort.lines_added_sizes, size);
   // Agents chosen that are not here, and controls with one agent, are put right once the answer says which there are.
   useEffect(() => {
     if (!data || updating) return;
@@ -126,15 +121,15 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
         Task size
         <select
           value={size ?? "custom"}
-          disabled={!tertiles && size === "any"}
+          disabled={sizes.length === 1 && size === "any"}
           title="Lines added in a session, by the thirds of these sessions that added any: not sizes anyone chose. One that added none is in Any size only."
           onChange={(e) => set(sizeBounds(e.target.value as Size, tertiles))}
         >
           {tertiles
-            ? SIZES.map((s) => (
+            ? sizes.map((s) => (
                 // Not while the next answer comes: these thirds are of the sessions before.
                 <option key={s} value={s} disabled={updating && s !== "any"}>
-                  {SIZE_NAMES[s](tertiles)}
+                  {sizeName(s, tertiles)}
                 </option>
               ))
             : <option value="any">Any size</option>}
@@ -194,9 +189,10 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
       </label>
       {(settings.common_users || settings.common_repos) && (
         <p className="muted">
-          {count(data.cohort.sessions)} of {count(data.cohort.sessions_before_controls)} sessions kept by{" "}
+          {count(data.cohort.sessions)} of {counted(data.cohort.sessions_before_controls, "session")} kept by{" "}
           {settings.common_users && settings.common_repos ? "these controls" : "this control"}. The same person or repository on each side
           compares more fairly, on fewer sessions.
+          {tertiles && sizes.length === 1 && ` No task size is offered: ${settings.common_users && settings.common_repos ? "these controls leave" : "this control leaves"} no session of any one size.`}
         </p>
       )}
       <details className="advanced">

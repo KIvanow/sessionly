@@ -8,6 +8,11 @@ export function count(n: number): string {
   return whole.format(Math.round(n));
 }
 
+/** A count with its word: 1 -> "1 prompt", 2 -> "2 prompts", 1284 -> "1,284 prompts". */
+export function counted(n: number, one: string, many = `${one}s`): string {
+  return `${count(n)} ${Math.round(n) === 1 ? one : many}`;
+}
+
 /** 1284 -> "1,284", 12940 -> "12.9K", 4200000 -> "4.2M" */
 export function compact(n: number): string {
   const abs = Math.abs(n);
@@ -58,9 +63,35 @@ export function activeTime(ms: number): string {
   return ms > 0 ? duration(ms) : "–";
 }
 
+/**
+ * What a session and an active hour cost, over the sessions that have a cost
+ * figure: one without is not one that cost nothing, so it is in neither, and
+ * its active time is not in the hour. Nor is the cost of a session with no
+ * active time recorded (Cursor's): the hour is the cost and the time of the
+ * same sessions. `priced` is how many have a cost; with none there is no cost
+ * to show, and both are null. No hour where those sessions have no active time.
+ */
+export function costRates(total: { cost_usd: number; sessions: number; sessions_without_cost: number; active_ms_with_cost: number; cost_usd_active: number }): {
+  priced: number;
+  session: number | null;
+  hour: number | null;
+} {
+  const priced = Math.max(0, total.sessions - total.sessions_without_cost);
+  return {
+    priced,
+    session: priced > 0 ? total.cost_usd / priced : null,
+    hour: priced > 0 && total.active_ms_with_cost > 0 ? total.cost_usd_active / (total.active_ms_with_cost / 3_600_000) : null,
+  };
+}
+
+/** Whether none of a group's sessions has a cost figure: there is then no cost to show, and not one of nothing. */
+export function unpriced(g: { sessions: number; sessions_without_cost: number }): boolean {
+  return g.sessions > 0 && g.sessions_without_cost === g.sessions;
+}
+
 /** A group's cost, or a dash if none of its sessions has a cost figure. */
 export function groupCost(g: { cost_usd: number; sessions: number; sessions_without_cost: number }): string {
-  return g.sessions > 0 && g.sessions_without_cost === g.sessions ? "–" : usd(g.cost_usd);
+  return unpriced(g) ? "–" : usd(g.cost_usd);
 }
 
 const TOOL_NAMES: Record<string, string> = { "claude-code": "Claude Code", cursor: "Cursor", grok: "Grok", codex: "Codex", opencode: "OpenCode" };
@@ -281,6 +312,8 @@ export interface Bucket {
   span: "day" | "week";
   cost_usd: number;
   sessions: number;
+  /** Of those, the ones with no cost figure: all of them is no cost to show (`groupCost`). */
+  sessions_without_cost: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -291,7 +324,7 @@ const DAY_MS = 86_400_000;
  * weeks (starting Monday) so the bars stay readable.
  */
 export function costSeries(
-  days: { key: string; cost_usd: number; sessions: number }[],
+  days: { key: string; cost_usd: number; sessions: number; sessions_without_cost: number }[],
   maxBars = 92,
 ): Bucket[] {
   const dated = days
@@ -312,12 +345,14 @@ export function costSeries(
       span: weekly ? "week" : "day",
       cost_usd: 0,
       sessions: 0,
+      sessions_without_cost: 0,
     });
   }
   for (const d of dated) {
     const bucket = buckets[Math.floor((d.t - origin) / step)]!;
     bucket.cost_usd += d.cost_usd;
     bucket.sessions += d.sessions;
+    bucket.sessions_without_cost += d.sessions_without_cost;
   }
   return buckets;
 }

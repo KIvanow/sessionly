@@ -1,6 +1,6 @@
 // The sessions side of the comparison: each group's sessions, what they
 // cost, how large they were, and how much of what they wrote was kept.
-import type { Compare, CompareBy, CompareGroup, CompareNote, CompareSessions } from "@sessionly/schema";
+import { sizeCuts, type Compare, type CompareBy, type CompareGroup, type CompareNote, type CompareSessions } from "@sessionly/schema";
 import type { Principal } from "../auth.ts";
 import type { OrgDb } from "../db.ts";
 import { ENDED_AT } from "../seen-at.ts";
@@ -93,6 +93,20 @@ const quartiles = (row: Record<string, unknown>, name: string) => ({
 });
 
 /**
+ * The two controls as conditions on the rows of `from`: the row's person,
+ * and its repository, has sessions of two or more agents there. With
+ * `within`, among the rows that are the same in that column. One with no
+ * repository is in none.
+ */
+function controlsOf(asked: Pick<Asked, "common_users" | "common_repos">, from: string, within?: string): string[] {
+  const shared = (column: string) => {
+    const by = within ? `${within}, ${column}` : column;
+    return `(${by}) IN (SELECT ${by} FROM ${from} WHERE ${column} IS NOT NULL GROUP BY ${by} HAVING count(DISTINCT source) >= 2)`;
+  };
+  return [asked.common_users && shared("owner_email"), asked.common_repos && shared("repo")].filter((c): c is string => !!c);
+}
+
+/**
  * The sessions side: a group for each agent (or agent and model, or agent
  * and version) of the sessions the viewer may see and the filters leave, the
  * most sessions first, and what the cohort is of.
@@ -121,10 +135,7 @@ export async function compareSessions(
     FROM sessions ${sql} AND ${ofTools}
   )`;
   // Of two or more of the agents compared: what the person or the repository is, is then the same beside each.
-  const controls = [
-    asked.common_users && `owner_email IN (SELECT owner_email FROM base GROUP BY 1 HAVING count(DISTINCT source) >= 2)`,
-    asked.common_repos && `repo IN (SELECT repo FROM base WHERE repo IS NOT NULL GROUP BY 1 HAVING count(DISTINCT source) >= 2)`,
-  ].filter(Boolean);
+  const controls = controlsOf(asked, "base");
   const kept = `kept AS (SELECT * FROM base${controls.length ? ` WHERE ${controls.join(" AND ")}` : ""})`;
   const rows = await db.query(
     `WITH ${base}, ${kept}
@@ -157,6 +168,27 @@ export async function compareSessions(
      FROM sessions ${unsized.sql}`,
     unsized.params,
   );
+
+  // How many of them are in each third, cut in whole lines as the dashboard cuts them. Sessions that added
+  // exactly as many lines are all on one side of a cut, so a third can hold none: the dashboard offers only
+  // the ones that hold some. After the two controls, as choosing the size would apply them: to the sessions
+  // of that size alone, so a person counts who used two of the agents on tasks of that size.
+  const tertiles: [number, number] | null = num(present?.n) > 0 ? [num(present?.t1), num(present?.t2)] : null;
+  let sizes: [number, number, number] | null = null;
+  if (tertiles) {
+    const [low, high] = sizeCuts(tertiles).map((cut) => `$${unsized.params.push(cut)}::double precision`);
+    const controlled = controlsOf(asked, "sized", "size");
+    const counted = await db.query<{ size: unknown; n: unknown }>(
+      `WITH sized AS (
+         SELECT source, owner_email, repo, CASE WHEN lines_added < ${low} THEN 0 WHEN lines_added < ${high} THEN 1 ELSE 2 END AS size
+         FROM sessions ${unsized.sql} AND ${ofToolsUnsized}
+       )
+       SELECT s.size, count(*) AS n FROM sized s${controlled.length ? ` WHERE ${controlled.join(" AND ")}` : ""} GROUP BY 1`,
+      unsized.params,
+    );
+    sizes = [0, 0, 0];
+    for (const row of counted) sizes[num(row.size)] = num(row.n);
+  }
 
   const topOf = new Map(tops.map((t) => [keyOf(by, t.source, t.model, t.version), num(t.top)]));
   const groups: CompareGroup[] = rows.map((row) => {
@@ -212,7 +244,8 @@ export async function compareSessions(
     cohort: {
       sessions: groups.reduce((n, g) => n + g.sessions.sessions, 0),
       sessions_before_controls: num(before?.n),
-      lines_added_tertiles: num(present?.n) > 0 ? [num(present?.t1), num(present?.t2)] : null,
+      lines_added_tertiles: tertiles,
+      lines_added_sizes: sizes,
       tools_present: (tools ?? []).map(String).sort(),
     },
     notes,

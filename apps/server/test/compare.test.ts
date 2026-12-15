@@ -361,9 +361,56 @@ test("the size tertiles are of the sessions that added lines, before the size fi
   const all = await compared(t.admin, "?tools=claude-code");
   const [t1, t2] = all.cohort.lines_added_tertiles!;
   assert.ok(Math.abs(t1 - 50 / 3) < 1e-9 && Math.abs(t2 - 70 / 3) < 1e-9, `${t1} ${t2}`);
+  // and how many are in each, cut at whole lines (17 and 24): 10, 20 and 30
+  assert.deepEqual(all.cohort.lines_added_sizes, [1, 1, 1]);
+  assert.deepEqual((await compared(t.admin, "?tools=claude-code&lines_min=25")).cohort.lines_added_sizes, [1, 1, 1]);
+  assert.equal((await compared(t.admin, "?tools=grok")).cohort.lines_added_sizes, null);
   assert.deepEqual((await compared(t.admin, "?tools=claude-code&lines_min=25")).cohort.lines_added_tertiles, all.cohort.lines_added_tertiles);
   assert.equal((await compared(t.admin, "?tools=claude-code&lines_min=25")).cohort.sessions, 1);
   assert.equal((await compared(t.admin, "?tools=grok")).cohort.lines_added_tertiles, null);
+
+  // Many that added exactly as many lines are all on one side of a cut, and a third holds none.
+  const same = await org("tertiles-same");
+  for (const [i, lines] of [1, 1, 1, 5, 5, 5].entries()) await put(same.ann, { id: `s${i}`, lines });
+  const cohort = (await compared(same.admin, "?tools=claude-code")).cohort;
+  assert.deepEqual([cohort.lines_added_tertiles, cohort.lines_added_sizes], [[1, 5], [3, 0, 3]]);
+
+  // And after the controls, as choosing the size would apply them: to the sessions of that size alone.
+  const both = await org("tertiles-controls");
+  // ann used both agents on small tasks and one on large; bob one agent only
+  await put(both.ann, { id: "a1", lines: 1 });
+  await put(both.ann, { id: "a2", tool: "codex", lines: 1 });
+  await put(both.ann, { id: "a3", lines: 50 });
+  await put(both.bob, { id: "b1", lines: 50 });
+  await put(both.bob, { id: "b2", lines: 20 });
+  await put(both.bob, { id: "b3", lines: 20 });
+  const free = (await compared(both.admin, "")).cohort;
+  // cut at 14 and 30 lines
+  assert.deepEqual(free.lines_added_sizes, [2, 2, 2]);
+  const held = (await compared(both.admin, "?common_users=true")).cohort;
+  assert.deepEqual([held.lines_added_tertiles, held.lines_added_sizes], [free.lines_added_tertiles, [2, 0, 0]]);
+  // what the count says is what choosing the size gives
+  assert.equal((await compared(both.admin, "?common_users=true&lines_min=1&lines_max=14")).cohort.sessions, 2);
+  assert.equal((await compared(both.admin, "?common_users=true&lines_min=30")).cohort.sessions, 0);
+
+  // The same of repositories: one with no repository is in none, and both controls hold together.
+  const repos = await org("tertiles-repos");
+  // "web" has both agents on small tasks and one on large; "api" both on large, of two people; one small has none
+  await put(repos.ann, { id: "w1", repo: "web", lines: 1 });
+  await put(repos.ann, { id: "w2", repo: "web", tool: "codex", lines: 1 });
+  await put(repos.ann, { id: "w3", repo: "web", lines: 50 });
+  await put(repos.ann, { id: "p1", repo: "api", lines: 50 });
+  await put(repos.bob, { id: "p2", repo: "api", tool: "codex", lines: 50 });
+  await put(repos.bob, { id: "n1", tool: "codex", lines: 1 });
+  await put(repos.bob, { id: "n2", lines: 1 });
+  const shared = (await compared(repos.admin, "?common_repos=true")).cohort;
+  // cut at 2 and 50 lines: no medium
+  assert.deepEqual(shared.lines_added_sizes, [2, 0, 2]);
+  assert.equal((await compared(repos.admin, "?common_repos=true&lines_min=1&lines_max=2")).cohort.sessions, 2);
+  assert.equal((await compared(repos.admin, "?common_repos=true&lines_min=50")).cohort.sessions, 2);
+  // with people too: bob's small ones have no repository, and nobody used both agents on large tasks
+  assert.deepEqual((await compared(repos.admin, "?common_repos=true&common_users=true")).cohort.lines_added_sizes, [2, 0, 0]);
+  assert.equal((await compared(repos.admin, "?common_repos=true&common_users=true&lines_min=50")).cohort.sessions, 0);
 });
 
 test("a member compares their own sessions, an admin and a viewer the organisation's, and nobody another's", async () => {
