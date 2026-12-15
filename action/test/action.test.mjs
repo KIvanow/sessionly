@@ -1139,6 +1139,21 @@ test("a pull request just opened is reported at once and again after a wait, and
   await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...readOnly, log: (line) => refusals.push(line) });
   assert.deepEqual([readOnly.sent, readOnly.waited, refusals.filter((line) => /^::warning.*could not be posted as a comment/.test(line)).length], [["opened"], [], 1]);
 
+  // A write that fails for the moment (GitHub answers 502 once) is no reason not to wait: said, and the comment is
+  // written after the wait, from the second report.
+  const blip = world();
+  const steady = blip.api.request;
+  let failed = false;
+  blip.api.request = async (method, path, body) => {
+    if (method === "POST" && !failed) throw Object.assign(new Error(`GitHub answered 502 to POST ${path}: Bad Gateway`), { status: (failed = true) && 502 });
+    return steady(method, path, body);
+  };
+  const noted = [];
+  const then = await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...blip, log: (line) => noted.push(line) });
+  assert.deepEqual([blip.sent, blip.waited.length, writes(blip.api).map(([, text]) => text)], [["opened", "settled"], 1, [then.text]]);
+  assert.ok(noted.some((line) => /^The comment could not be written yet \(GitHub answered 502/.test(line)));
+  assert.ok(!noted.some((line) => line.startsWith("::")));
+
   // The second report failing takes nothing back: the comment says what the first did, and the run says so.
   const failing = world();
   failing.deliver = async (url, token, report) => {
@@ -1235,6 +1250,22 @@ test("a scheduled run brings up to date the comments that are behind, from the f
   const unsaid = [];
   assert.deepEqual((await run(scheduled(), { ...same, log: (line) => unsaid.push(line) })).refreshed, []);
   assert.deepEqual([writes(same.api), same.told.length, unsaid.some((line) => /^Brought/.test(line))], [[], 1, false]);
+  // One that says it of earlier figures keeps its words and has only its time moved on, so that a run with
+  // figures from between is seen to be behind; not said to have been brought up to date either.
+  const earlier = world([behind(7)], { comments: [{ id: 42, body: first.replace(/sessionly-as-of \S+/, "sessionly-as-of 2026-11-10T10:00:01.000000Z") }] });
+  assert.deepEqual((await run(scheduled(), { ...earlier, log() {} })).refreshed, []);
+  assert.deepEqual([writes(earlier.api).map(([, text]) => text), earlier.told], [[first], [[7, true, "2026-11-10T10:00:07.123456Z"]]]);
+  // A server that is busy when asked which are behind is asked again after a pause, as when it is told of one.
+  const busy = world([behind(7)], { comments: comment });
+  const answering = busy.server;
+  let asks = 0;
+  busy.server = async (method, path, body) => {
+    if (path.startsWith("/prs/stale") && ++asks === 1) throw Object.assign(new Error("the Sessionly server answered 503: busy"), { status: 503 });
+    return answering(method, path, body);
+  };
+  const paused = [];
+  assert.deepEqual((await run(scheduled(), { ...busy, wait: async (ms) => paused.push(ms), log() {} })).refreshed, [7]);
+  assert.deepEqual([asks, paused], [2, [2000]]);
   // One written from figures later than these (a push, meanwhile) is left as it is, and the server is told when
   // its own were, as the comment says: that run's word may not have reached it. One from before them is rewritten,
   // whenever GitHub says it was written, which is always after its figures.

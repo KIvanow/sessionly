@@ -236,7 +236,8 @@ function saidAsOf(comment) {
  * once would leave is taken back.
  *
  * Answers what became of it: `none` there, `later` (with the comment's own
- * `asOf`), `same` for one that said this already, else `written`.
+ * `asOf`), `same` for one that said this already (its time is still moved
+ * on), else `written`.
  */
 export async function writeComment(api, repo, number, marker, body, { asOf, create = true } = {}) {
   const at = AS_OF.test(asOf ?? "") ? asOf : null;
@@ -260,7 +261,11 @@ export async function writeComment(api, repo, number, marker, body, { asOf, crea
   }
   const theirs = saidAsOf(mine);
   if (at && theirs && theirs > at) return { did: "later", asOf: theirs };
-  if (mine.body.replace(STAMP, "") === body) return { did: "same" };
+  if (mine.body.replace(STAMP, "") === body) {
+    // Said already, of earlier figures: only the time moves on, so that a run with figures from between is seen to be behind.
+    if (at && theirs !== at) await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: whole });
+    return { did: "same" };
+  }
   await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: whole });
   return { did: "written" };
 }

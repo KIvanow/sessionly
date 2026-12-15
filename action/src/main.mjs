@@ -213,19 +213,23 @@ const TOLD_AGAIN_AT_MOST = 60_000;
  * it was never told of is one it never names: said as a warning then.
  */
 async function commented(server, log, repo, number, written, asOf, wait) {
+  try {
+    await asked(server, wait, "PUT", "/prs/comment", { repo, number, written, ...(asOf ? { as_of: asOf } : {}) });
+  } catch (err) {
+    if (fromBefore(err)) return;
+    log(`::warning title=Sessionly::Sessionly was not told of the comment on #${number} (${oneLine(err)}): a scheduled run may not bring it up to date before the pull request is reported again.`);
+  }
+}
+
+/** Ask the server of a comment, twice more after a pause where it does not answer or is busy: as long as it says, a minute at most. */
+async function asked(server, wait, method, path, body) {
   for (let tries = 1; ; tries += 1) {
     try {
-      await server("PUT", "/prs/comment", { repo, number, written, ...(asOf ? { as_of: asOf } : {}) });
-      return;
+      return await server(method, path, body);
     } catch (err) {
-      if (fromBefore(err)) return;
-      if (tries < TRIES && (err?.status === 429 || !(err?.status >= 400 && err.status < 500))) {
-        const pause = err?.status === 429 ? Math.min(waitOf(err.retryAfter), TOLD_AGAIN_AT_MOST) : TOLD_AGAIN_AFTER;
-        await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(pause);
-        continue;
-      }
-      log(`::warning title=Sessionly::Sessionly was not told of the comment on #${number} (${oneLine(err)}): a scheduled run may not bring it up to date before the pull request is reported again.`);
-      return;
+      if (tries >= TRIES || fromBefore(err) || (err?.status !== 429 && err?.status >= 400 && err.status < 500)) throw err;
+      const pause = err?.status === 429 ? Math.min(waitOf(err.retryAfter), TOLD_AGAIN_AT_MOST) : TOLD_AGAIN_AFTER;
+      await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(pause);
     }
   }
 }
@@ -246,7 +250,7 @@ async function runRefresh(env, { api, server, repo, host, log, url, wait }) {
   const name = `${host}/${repo}`;
   let stale;
   try {
-    stale = (await server("GET", `/prs/stale?repo=${encodeURIComponent(name)}`)).stale;
+    stale = (await asked(server, wait, "GET", `/prs/stale?repo=${encodeURIComponent(name)}`)).stale;
   } catch (err) {
     // A server from before this has no such address: there is nothing to bring up to date by it.
     if (fromBefore(err)) return { refreshed: [] };
@@ -493,9 +497,11 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   if (settle > 0) {
     try {
       await post(render(report, attribution, url));
-    } catch {
-      // The job may not write, most likely: waiting would bring no comment. It is tried once more below, and said there.
-      settle = 0;
+    } catch (err) {
+      // The job may not write: waiting would bring no comment. It is tried once more below, and said there.
+      // Anything else is of this moment, and the comment is written after the wait all the same.
+      if (err?.status === 403 && !outOfRequests(err)) settle = 0;
+      else log(`The comment could not be written yet (${oneLine(err)}): it is written after the wait.`);
     }
   }
   if (settle > 0) {
