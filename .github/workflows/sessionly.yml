@@ -56,7 +56,7 @@ jobs:
       # comment of the step after it from this repository's own organisation.
       - if: env.DEMO_TOKEN != ''
         continue-on-error: true
-        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9 # Action 0.5.0, 29 November 2026
+        uses: KIvanow/sessionly/action@78714a850fc3b7ba08a1638c216c4b4e30316d73 # Action 0.6.0, 15 December 2026
         with:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
@@ -65,7 +65,7 @@ jobs:
           comment: false
           summary: false
       - if: env.TOKEN != ''
-        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9
+        uses: KIvanow/sessionly/action@78714a850fc3b7ba08a1638c216c4b4e30316d73
         with:
           url: https://app.sessionly.dev
           # A token with the ci role, which can report pull requests and nothing else.
@@ -97,14 +97,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - if: env.TOKEN != ''
-        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9 # Action 0.5.0
+        uses: KIvanow/sessionly/action@78714a850fc3b7ba08a1638c216c4b4e30316d73 # Action 0.6.0
         with:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_TOKEN }}
           # What a schedule does by itself, also when started by hand.
           after-merge: true
       - if: env.DEMO_TOKEN != ''
-        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9
+        uses: KIvanow/sessionly/action@78714a850fc3b7ba08a1638c216c4b4e30316d73
         with:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
@@ -128,12 +128,12 @@ jobs:
       DEMO_TOKEN: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
     steps:
       - if: env.TOKEN != ''
-        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9 # Action 0.5.0
+        uses: KIvanow/sessionly/action@78714a850fc3b7ba08a1638c216c4b4e30316d73 # Action 0.6.0
         with:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_TOKEN }}
       - if: env.DEMO_TOKEN != ''
-        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9
+        uses: KIvanow/sessionly/action@78714a850fc3b7ba08a1638c216c4b4e30316d73
         with:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
