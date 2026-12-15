@@ -2997,15 +2997,20 @@ test("pull requests whose comment is behind what the server has are named as sta
   // The same upload once more is no change, and the comment stays as good as it is.
   assert.equal((await upload("late-1", [1, 2])).status, 200);
   assert.deepEqual(await stale(), []);
-  // Behind again when more arrives, and when a report after it wrote no comment (several reported at once).
+  // Behind again when more arrives.
   assert.equal((await upload("late-1", [1, 2, 3])).status, 200);
   assert.deepEqual(await stale(), [1]);
   const again = await written(1, "synchronize");
   assert.deepEqual(await stale(), []);
+  // A report that writes no comment (several reported at once, each night) and changes nothing the comment says
+  // leaves it as good as it was; one that changes the figures puts it behind.
   assert.equal((await reported(1, "manual")).status, 200);
+  assert.deepEqual(await stale(), []);
+  const more = { files: [file("late.ts", 1, 2, 3, 4)] };
+  assert.equal((await reported(1, "manual", more)).status, 200);
   assert.deepEqual(await stale(), [1]);
-  // A run that wrote from an earlier report after a later one did says the earlier time: behind, as the comment is.
-  await written(1, "synchronize");
+  // A run that says an earlier time than the figures are of leaves it behind, as the comment then is.
+  await written(1, "synchronize", more);
   assert.deepEqual(await stale(), []);
   assert.equal((await commented(1, { as_of: again.reported_at })).status, 200);
   assert.deepEqual(await stale(), [1]);
@@ -3013,11 +3018,10 @@ test("pull requests whose comment is behind what the server has are named as sta
   assert.equal((await commented(1)).status, 200);
   assert.deepEqual(await stale(), []);
   // Found to have no comment: not named again, whatever arrives.
-  assert.equal((await reported(1, "manual")).status, 200);
+  assert.equal((await upload("late-1", [1, 2, 3, 4])).status, 200);
   assert.deepEqual(await stale(), [1]);
   assert.equal((await commented(1, { written: false })).status, 200);
-  assert.equal((await reported(1, "manual", { files: [file("late.ts", 1, 2, 3, 4)] })).status, 200);
-  assert.equal((await upload("late-1", [1, 2, 3, 4])).status, 200);
+  assert.equal((await upload("late-1", [1, 2, 3])).status, 200);
   assert.deepEqual(await stale(), []);
 
   // Merged before its lines arrived (an agent that merges in the turn that wrote them): named for a week after.
@@ -3027,10 +3031,9 @@ test("pull requests whose comment is behind what the server has are named as sta
   assert.equal((await written(4, "closed", { ...other, state: "merged", merged_at: merged })).attribution.now.agent_lines, 0);
   assert.equal((await upload("late-3", [7, 8], "merged.ts")).status, 200);
   assert.deepEqual(await stale(), [4]);
-  // Those whose figures changed come first, then the comment written longest ago: reports that write no comment
-  // (several at once, each night) make every comment behind, and are not to keep the others from their turn.
-  for (const number of [6, 5]) await written(number, "opened", { files: [file(`quiet-${number}.ts`, 9)] });
-  for (const number of [5, 6]) assert.equal((await reported(number, "manual", { files: [file(`quiet-${number}.ts`, 9)] })).status, 200);
+  // The ones longest behind first.
+  for (const number of [5, 6]) await written(number, "opened", { files: [file(`quiet-${number}.ts`, 9)] });
+  for (const number of [6, 5]) assert.equal((await reported(number, "manual", { files: [file(`quiet-${number}.ts`, 9, 10)] })).status, 200);
   assert.deepEqual(await stale(), [4, 6, 5]);
 
   // Who may say so, and of what.

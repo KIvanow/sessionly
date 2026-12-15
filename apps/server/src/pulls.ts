@@ -1608,7 +1608,11 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
          .filter((name) => !kept.includes(name))
          .map((name) => `${name} = ${set(name)}`)
          .join(", ")},
-       updated_at = clock_timestamp(), matched_at = clock_timestamp()`, // the report clock: see recordReport
+       updated_at = clock_timestamp(), matched_at = clock_timestamp(), -- the report clock: see recordReport
+       -- when what a comment says became other than it was, as matching again keeps it (rematchPull)
+       attribution_at = CASE WHEN pull_requests.attribution IS DISTINCT FROM EXCLUDED.attribution
+                               OR pull_requests.files_without_diff IS DISTINCT FROM EXCLUDED.files_without_diff
+                             THEN clock_timestamp() ELSE pull_requests.attribution_at END`,
     Object.values(columns),
   );
   // Closing without merging, or opening again, changes what its lines take from other pull requests.
@@ -2300,17 +2304,14 @@ export interface StalePull {
 
 /**
  * The pull requests of a repository whose comment no longer says what the
- * server has: those whose figures changed since first, then the ones whose
- * comment is oldest, so that reports that write none (several each night,
- * which put every comment behind) keep no pull request from its turn. Open
- * ones, and those merged or
+ * server has, the ones longest behind first. Open ones, and those merged or
  * closed in the last week (an agent that merges in the turn that wrote the
  * lines is reported for the last time before they arrive). `comment_at` is
  * when the figures the comment was written from were the server's
- * (`pullCommented`), and two things come after it: matching again changing
- * the figures (`attribution_at`, as when a session's lines arrive), and a
- * report that wrote no comment (several reported at once, or a comment GitHub
- * refused). Only the Action can write the comment: a scheduled run asks for
+ * (`pullCommented`), and they are behind once the figures change after it
+ * (`attribution_at`): matching again, as when a session's lines arrive, or
+ * a report that wrote no comment (several reported at once). A report that
+ * changes nothing a comment says leaves it as good as it was. Only the Action can write the comment: a scheduled run asks for
  * these, rewrites each from the figures here and says so with `as_of`. One
  * with no comment that is known of is never named.
  */
@@ -2320,8 +2321,8 @@ export async function pullsStale(db: OrgDb, repo: string): Promise<StalePull[]> 
     `SELECT p.number, ${exactly("greatest(p.updated_at, p.attribution_at)")} AS as_of, p.last_event, p.files_without_diff, p.attribution FROM pull_requests p
      WHERE p.org_id = $1 AND p.repo = $2 AND p.comment_at IS NOT NULL AND p.attribution IS NOT NULL
        AND (p.state = 'open' OR coalesce(p.merged_at, p.closed_at) >= now() - make_interval(days => ${STALE_DAYS_CLOSED}))
-       AND (p.updated_at > p.comment_at OR p.attribution_at > p.comment_at)
-     ORDER BY (p.attribution_at > p.comment_at) IS TRUE DESC, p.comment_at, p.number LIMIT ${STALE_AT_ONCE}`,
+       AND p.attribution_at > p.comment_at
+     ORDER BY p.attribution_at, p.number LIMIT ${STALE_AT_ONCE}`,
     [db.orgId, repo],
   );
   return rows.map((row) => ({
@@ -2333,10 +2334,15 @@ export async function pullsStale(db: OrgDb, repo: string): Promise<StalePull[]> 
   }));
 }
 
-/** When a pull request was last reported, to the microsecond: what a comment written from that report's answer is as of. */
+/**
+ * When a pull request's figures were last reported, to the microsecond: what
+ * a comment written from that report's answer is as of. Not before the
+ * report changed them (`attribution_at`, set a moment apart from the report's
+ * own clock), or the comment would be behind as it is written.
+ */
 export async function pullReportedAt(db: OrgDb, repo: string, number: number): Promise<string | null> {
   const [row] = await db.query(
-    `SELECT ${exactly("updated_at")} AS at FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`,
+    `SELECT ${exactly("greatest(updated_at, attribution_at)")} AS at FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`,
     [db.orgId, repo, number],
   );
   return row ? String(row.at) : null;
@@ -2354,7 +2360,7 @@ export async function pullReportedAt(db: OrgDb, repo: string, number: number): P
  */
 export async function pullCommented(db: OrgDb, repo: string, number: number, written: boolean, asOf: string | null): Promise<boolean> {
   const rows = await db.query(
-    `UPDATE pull_requests SET comment_at = CASE WHEN $4::boolean THEN least(coalesce($5::timestamptz, updated_at), clock_timestamp()) END
+    `UPDATE pull_requests SET comment_at = CASE WHEN $4::boolean THEN least(coalesce($5::timestamptz, greatest(updated_at, attribution_at)), clock_timestamp()) END
      WHERE org_id = $1 AND repo = $2 AND number = $3 RETURNING number`,
     [db.orgId, repo, number, written, asOf],
   );

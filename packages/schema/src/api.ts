@@ -1290,8 +1290,9 @@ export interface PullHistory {
   /** When the figures were worked out. */
   at: string;
   /**
-   * What prompted the report: `opened`, `synchronize`, `review`, `closed`,
-   * `manual`, or `match` when the lines were matched again on the server.
+   * What prompted the report: `opened`, `settled` (again, a while after it
+   * was opened), `synchronize`, `review`, `closed`, `manual`, or `match`
+   * when the lines were matched again on the server.
    */
   event: string;
   commits: number;

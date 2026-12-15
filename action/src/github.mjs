@@ -209,6 +209,20 @@ export async function readPull(api, repo, number) {
 // A time as the server gives one with its figures, to the microsecond: of one length, so the later sorts after.
 const AS_OF = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/;
 const STAMP = /\n<!-- sessionly-as-of (\S+) -->$/;
+// How far a server's clock may be ahead of GitHub's and its time still be taken for one.
+const CLOCKS_APART = 5 * 60_000;
+
+/**
+ * The time a comment says its figures were the server's, or null: none said,
+ * or one after the comment was written, which figures cannot be (someone
+ * wrote it there, or a clock was far ahead). Such a comment is written over.
+ */
+function saidAsOf(comment) {
+  const said = comment.body.match(STAMP)?.[1];
+  if (!AS_OF.test(said ?? "")) return null;
+  const written = Date.parse(comment.updated_at ?? comment.created_at ?? "");
+  return Number.isFinite(written) && Date.parse(said) > written + CLOCKS_APART ? null : said;
+}
 
 /**
  * Write the Action's comment on a pull request, or bring it up to date. The
@@ -232,8 +246,8 @@ export async function writeComment(api, repo, number, marker, body, { asOf, crea
     await api.request("POST", `/repos/${repo}/issues/${number}/comments`, { body: whole });
     return { did: "written" };
   }
-  const theirs = mine.body.match(STAMP)?.[1];
-  if (at && AS_OF.test(theirs ?? "") && theirs > at) return { did: "later", asOf: theirs };
+  const theirs = saidAsOf(mine);
+  if (at && theirs && theirs > at) return { did: "later", asOf: theirs };
   if (mine.body.replace(STAMP, "") === body) return { did: "same" };
   await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: whole });
   return { did: "written" };

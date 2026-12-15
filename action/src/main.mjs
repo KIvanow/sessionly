@@ -199,22 +199,29 @@ const outOfRequests = (err) => err?.rateLimited === true || /GitHub answered (40
 /** No more comments than this are brought up to date in one scheduled run: each takes a request to GitHub for its comments and one to rewrite it. */
 export const MOST_REFRESHED = 20;
 
+// The pause before the server is told of a comment again.
+const TOLD_AGAIN_AFTER = 2000;
+
 /**
  * Tell the server what became of a pull request's comment: written from
  * figures as of `asOf` (a time the server gave with them), or not there. It
  * goes by this when it names the ones whose comment is behind
  * (`GET /prs/stale`). Never in the way of the run: a server from before this
- * has no such address. One that does not answer is asked once more, since a
- * comment it was never told of is one it never names.
+ * has no such address. One that does not answer, or is busy, is asked twice
+ * more after a pause, since a comment it was never told of is one it never
+ * names.
  */
-async function commented(server, log, repo, number, written, asOf) {
+async function commented(server, log, repo, number, written, asOf, wait) {
   for (let tries = 1; ; tries += 1) {
     try {
       await server("PUT", "/prs/comment", { repo, number, written, ...(asOf ? { as_of: asOf } : {}) });
       return;
     } catch (err) {
       if (fromBefore(err)) return;
-      if (tries < 2 && !(err?.status >= 400 && err.status < 500)) continue;
+      if (tries < 3 && (err?.status === 429 || !(err?.status >= 400 && err.status < 500))) {
+        await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(TOLD_AGAIN_AFTER);
+        continue;
+      }
       log(`Sessionly was not told of the comment on #${number} (${oneLine(err)}): a scheduled run may not bring it up to date.`);
       return;
     }
@@ -232,7 +239,7 @@ async function commented(server, log, repo, number, written, asOf) {
  * does this, unless `comment` is off. A server from before this is not
  * asked twice.
  */
-async function runRefresh(env, { api, server, repo, host, log, url }) {
+async function runRefresh(env, { api, server, repo, host, log, url, wait }) {
   if (!on(env.SESSIONLY_COMMENT ?? "true")) return { refreshed: [] };
   const name = `${host}/${repo}`;
   let stale;
@@ -245,6 +252,7 @@ async function runRefresh(env, { api, server, repo, host, log, url }) {
   }
   if (!Array.isArray(stale)) return { refreshed: [] };
   const refreshed = [];
+  let refused = false;
   for (const pull of stale.slice(0, MOST_REFRESHED)) {
     const number = pull?.number;
     if (!Number.isSafeInteger(number) || !pull.attribution?.now) continue;
@@ -255,19 +263,23 @@ async function runRefresh(env, { api, server, repo, host, log, url }) {
     } catch (err) {
       if (outOfRequests(err)) throw new Error(`GitHub allows this run no more requests for now (${oneLine(err)}): the comment of #${number} and of the ones after it were not brought up to date`);
       if (err.status === 403) {
-        // The job may not write, and the rest would be answered the same: said once. They are named again at the next run.
-        log(
-          `::notice title=Sessionly::The figures of #${number} changed since its comment was written, and the comment could not be brought up to date (${oneLine(err)}). ` +
-            "Give the scheduled job `pull-requests: write`, or set `comment: false` there.",
-        );
-        break;
+        // The job may not write, or this one's conversation is locked: said once, and the rest are tried,
+        // since one that is refused must not keep the others behind. They are named again at the next run.
+        if (!refused) {
+          log(
+            `::notice title=Sessionly::The figures of #${number} changed since its comment was written, and the comment could not be brought up to date (${oneLine(err)}). ` +
+              "Give the scheduled job `pull-requests: write`, or set `comment: false` there.",
+          );
+        }
+        refused = true;
+        continue;
       }
       // This one only: it is named again at the next run.
       log(`::warning title=Sessionly::The comment of #${number} could not be brought up to date (${oneLine(err)}).`);
       continue;
     }
     // One written from later figures than these says itself when they were: the server was not told, or not yet.
-    await commented(server, log, name, number, comment.did !== "none", comment.did === "later" ? comment.asOf : pull.as_of);
+    await commented(server, log, name, number, comment.did !== "none", comment.did === "later" ? comment.asOf : pull.as_of, wait);
     if (comment.did === "written") refreshed.push(number);
   }
   if (refreshed.length > 0) {
@@ -352,7 +364,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     let refreshed = [];
     if (env.GITHUB_EVENT_NAME === "schedule") {
       try {
-        ({ refreshed } = await runRefresh(env, { api, server, repo, host, log, url }));
+        ({ refreshed } = await runRefresh(env, { api, server, repo, host, log, url, wait }));
       } catch (err) {
         const why = `comments were not brought up to date: ${err.message ?? err}`;
         if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
@@ -480,8 +492,9 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     try {
       // Not over a comment another run wrote from later figures (a push while this one waited): that run says so itself.
       const comment = await writeComment(api, repo, number, MARKER, text, { asOf: answer.reported_at });
+      // The server is told when the comment's figures were either way: the other run's word may not have reached it.
       if (comment.did === "later") log("The comment another run wrote from later figures is left as it is.");
-      else await commented(server, log, report.repo, number, true, answer.reported_at);
+      await commented(server, log, report.repo, number, true, comment.did === "later" ? comment.asOf : answer.reported_at, wait);
     } catch (err) {
       const why = oneLine(err);
       log(

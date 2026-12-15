@@ -620,7 +620,7 @@ that way:
 - **The scheduled run.** A turn can go on for longer than any wait, and a pull request may get
   no push or review after. The Action tells the server each time it writes a comment, so the
   server knows which comments are behind: a session's lines changed the figures after, or a
-  report since wrote no comment. A run started by a schedule (the [nightly one](#after-merge))
+  report that wrote no comment did. A run started by a schedule (the [nightly one](#after-merge))
   asks for those, 20 at most: open pull requests, and ones merged or closed in the last week,
   for an agent that merges in the turn that wrote the lines. It rewrites each comment from the
   figures the server has, and reports nothing again. It writes no comment where there is none
