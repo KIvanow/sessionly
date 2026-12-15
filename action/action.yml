@@ -29,11 +29,12 @@ inputs:
   settle-seconds:
     description: >-
       When a pull request is opened and the figures are posted as a comment:
-      wait this many seconds, report the pull request again, and write that.
-      An agent that opens a pull request is still in the turn that wrote it,
-      and its lines reach Sessionly when the turn ends; read at once, the
-      comment would say none of them is an agent's. The pull request is still
-      reported at once, as it was opened. 900 at most; "0" for no wait. The
+      until this many seconds after it was opened, report the pull request
+      again and bring the comment up to date. An agent that opens a pull
+      request is still in the turn that wrote it, and its lines reach Sessionly
+      when the turn ends; read at once, the comment says none of them is an
+      agent's. The pull request is reported, and the comment first written, at
+      once, as it was opened. 900 at most; "0" for no wait. The
       job's runner is kept for that long, unless the first report matched
       every line or found none to match.
     default: "180"

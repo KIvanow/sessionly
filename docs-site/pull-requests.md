@@ -549,7 +549,7 @@ within 30 days. A hosted service sends none.
 | `token` | (required) | A Sessionly token with the `ci` role. |
 | `github-token` | the workflow's token | Used to read the pull request, and to comment if that is on. |
 | `comment` | `true` | Post the figures as one comment on the pull request and keep it up to date. Needs `pull-requests: write`; without it the run warns and the figures are on its summary page only. `false` for no comment. |
-| `settle-seconds` | `180` | When a pull request is opened and `comment` is on: wait this long, report it again, and write the comment from that. 900 at most; `0` for no wait. See [When the comment is written](#when-the-comment-is-written). |
+| `settle-seconds` | `180` | When a pull request is opened and `comment` is on: write the comment at once, and this long after it was opened report it again and bring the comment up to date. 900 at most; `0` for no wait. See [When the comment is written](#when-the-comment-is-written). |
 | `summary` | `true` | Write the figures to the run's summary page. |
 | `ignore` | see below | Files to leave out, separated by commas or new lines. |
 | `other-names` | | Names clones of the repository may still have as their origin, as `owner/name` separated by commas or new lines (20 at most): for example from before it was renamed or moved to another owner. |
@@ -609,20 +609,23 @@ request is still in the turn that wrote it, so a comment written the moment the 
 is opened would say none of its lines is an agent's. Two things keep the comment from staying
 that way:
 
-- **A wait when it is opened.** The pull request is reported at once, as it was opened. The run
-  then waits until `settle-seconds` (180 unless you say otherwise) after it was opened, reads
-  and reports it again, and writes the comment from that second report. Time the run spent
-  waiting for a runner counts, and a run started again long after does not wait. The job's runner is kept for those three
-  minutes, on that one event only: a push, a review or a merge is reported and written at
-  once. There is no wait where it can change nothing: the first report matched every line, or
-  found none to match. `settle-seconds: 0` writes the comment at once, as versions before
-  0.6.0 did. With `comment: false` there is no wait. A job with `timeout-minutes` needs more
-  than the wait: one stopped during it has reported the pull request and written no comment.
+- **A second look after it is opened.** The pull request is reported at once, as it was
+  opened, and the comment is written from that. The run then waits until `settle-seconds`
+  (180 unless you say otherwise) after it was opened, reads and reports it again, and brings
+  the comment up to date. Time the run spent waiting for a runner counts, and a run started
+  again long after does not wait. GitHub sends its notification for the comment as it was
+  first written; the comment itself is right once the wait is over. The job's runner is kept
+  for those three minutes, on that one event only: a push, a review or a merge is reported
+  and written at once. There is no wait where it can change nothing: the first report matched
+  every line or found none to match, or the comment could not be written (the job has no
+  `pull-requests: write`). `settle-seconds: 0` writes the comment once, as versions before
+  0.6.0 did. With `comment: false` there is no wait. A job stopped during the wait (its
+  `timeout-minutes`) has written the comment, and the scheduled run brings it up to date.
 - **The scheduled run.** A turn can go on for longer than any wait, and a pull request may get
   no push or review after. The Action tells the server each time it writes a comment, so the
   server knows which comments are behind: a session's lines changed the figures after, or a
   report that wrote no comment did. A run started by a schedule (the [nightly one](#after-merge))
-  asks for those, 20 at most: open pull requests, and ones merged or closed in the last week,
+  asks for those, 20 at most (after its reports, where it is one with `pr-number: all`): open pull requests, and ones merged or closed in the last week,
   for an agent that merges in the turn that wrote the lines. It rewrites each comment from the
   figures the server has, and reports nothing again. It writes no comment where there is none
   (someone deleted it), and none on a pull request whose comment was written by a version

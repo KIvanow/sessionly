@@ -54,7 +54,7 @@ import {
   pullsAddedTo,
   MOST_COUNT,
   pullCommented,
-  pullReportedAt,
+  pullReported,
   pullsStale,
   storePull,
   summarizePulls,
@@ -907,8 +907,9 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (!report) throw new Error("the report was not checked");
     const attribution = await storePull(c.get("db"), report, options.hashKey);
     // `reported_at` is what a comment written from this answer is as of: the Action says it back (`PUT /prs/comment`).
-    const reported_at = await pullReportedAt(c.get("db"), report.repo, report.number);
-    return c.json({ stored: true, attribution, reported_at, ci_pending: await ciPending(c.get("db"), report.repo, report.number) });
+    // `event` is what the report is kept as, which the comment's words go by.
+    const reported = await pullReported(c.get("db"), report.repo, report.number);
+    return c.json({ stored: true, attribution, reported_at: reported?.at ?? null, event: reported?.event ?? report.event, ci_pending: await ciPending(c.get("db"), report.repo, report.number) });
   });
   // A merged pull request's agent lines counted again on the branch it was
   // merged into: the Action asks which are due, reads their files there, and

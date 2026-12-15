@@ -1519,11 +1519,14 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
   // read here, or is looked for in this pull request once this is committed
   // (`pullsAddedTo` waits for it).
   await holdPullSessions(db);
-  const [existing] = await db.query<{ first_files: unknown; first_event: string; state: string; head_ref: string | null; base_ref: string | null; merged_at: unknown; last_files: unknown; head_sha: string | null }>(
-    `SELECT first_files, first_event, state, head_ref, base_ref, merged_at, last_files, head_sha FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3 FOR UPDATE`,
+  const [existing] = await db.query<{ first_files: unknown; first_event: string; last_event: string; state: string; head_ref: string | null; base_ref: string | null; merged_at: unknown; last_files: unknown; head_sha: string | null }>(
+    `SELECT first_files, first_event, last_event, state, head_ref, base_ref, merged_at, last_files, head_sha FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3 FOR UPDATE`,
     [db.orgId, report.repo, report.number],
   );
   const first = existing ? json<FileHashes[]>(existing.first_files) : report.files;
+  // Reported again a while after it was opened, by the run that opened it: nothing happened to it, and where
+  // another run reported it meanwhile (a review), what it was last reported as stays that.
+  const lastEvent = report.event === "settled" && existing && existing.last_event !== "opened" ? existing.last_event : report.event;
   const { attribution, files, sessions, copies, common } = await match(db, report, first, report.files, existing?.first_event ?? report.event);
   const columns: Record<string, unknown> = {
     org_id: db.orgId,
@@ -1544,7 +1547,7 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
     created_at: report.created_at,
     merged_at: report.merged_at,
     closed_at: report.closed_at,
-    last_event: report.event,
+    last_event: lastEvent,
     commits: report.commits,
     reviews: report.reviews,
     changes_requested: report.changes_requested,
@@ -1631,7 +1634,7 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
   await recordReport(db, {
     repo: report.repo,
     number: report.number,
-    event: report.event,
+    event: lastEvent,
     commits: report.commits,
     lines: attribution.now.lines,
     agent_lines: attribution.now.agent_lines,
@@ -2337,15 +2340,17 @@ export async function pullsStale(db: OrgDb, repo: string): Promise<StalePull[]> 
 }
 
 /**
- * When a pull request's figures were last reported, to the microsecond: what
- * a comment written from that report's answer is as of.
+ * When a pull request's figures were last reported, to the microsecond (what
+ * a comment written from that report's answer is as of), and as what: the
+ * event it is kept with, which is not always the one the report said
+ * (`storePull`). Null for one never reported.
  */
-export async function pullReportedAt(db: OrgDb, repo: string, number: number): Promise<string | null> {
+export async function pullReported(db: OrgDb, repo: string, number: number): Promise<{ at: string; event: string } | null> {
   const [row] = await db.query(
-    `SELECT ${exactly("updated_at")} AS at FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`,
+    `SELECT ${exactly("updated_at")} AS at, last_event FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`,
     [db.orgId, repo, number],
   );
-  return row ? String(row.at) : null;
+  return row ? { at: String(row.at), event: String(row.last_event) } : null;
 }
 
 /**

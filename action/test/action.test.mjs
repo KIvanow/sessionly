@@ -307,10 +307,20 @@ test("events are named for the server", () => {
 /** A stand-in for GitHub's API that remembers what was asked of it. */
 function fakeGithub(comments = []) {
   const calls = [];
+  // What is written under a pull request is there when it is read again: each begins with `comments`,
+  // and one edited is of the pull request read last.
+  const lists = new Map();
+  const of = (number) => lists.get(number) ?? lists.set(number, comments.map((comment) => ({ ...comment }))).get(number);
+  let under = [];
   const request = async (method, path, body) => {
     calls.push([method, path.replace(/[?&]per_page=.*$/, ""), body]);
+    const number = path.match(/\/issues\/(\d+)\/comments/)?.[1];
+    if (number) under = of(number);
+    if (method === "POST" && number) under.push({ id: 1000 + under.length, body: body.body });
+    const edited = method === "PATCH" && under.find((comment) => path.endsWith(`/issues/comments/${comment.id}`));
+    if (edited) edited.body = body.body;
     if (method !== "GET") return {};
-    if (path.includes("/issues/")) return comments;
+    if (path.includes("/issues/")) return under.map((comment) => ({ ...comment }));
     if (path.includes("/files")) return FILES;
     if (path.includes("/reviews")) return GITHUB.reviews;
     if (path.includes("/comments")) return GITHUB.comments;
@@ -658,6 +668,18 @@ test("all of a repository's latest pull requests are reported in one run, and no
   const quiet = { deliver: async () => ANSWER, log() {} };
   const out = await run(environment({ SESSIONLY_PR_NUMBER: "all" }), { api: recent, ...quiet });
   assert.deepEqual(out.reported.map(({ report }) => report.number), [2]);
+  // Each night by a schedule, the comments these reports put behind are brought up to date after them, as by a
+  // scheduled run that names no pull request; a run started by hand leaves them.
+  for (const [name, asks] of [["schedule", true], ["workflow_dispatch", false]]) {
+    const asked = [];
+    const server = async (method, path, body) => (asked.push([`${method} ${path}`, sentSoFar.length, body?.written]), path.startsWith("/prs/stale") ? { stale: [{ number: 2, as_of: "2026-11-10T10:00:00.000000Z", event: "manual", files_without_diff: 0, attribution: ATTRIBUTION }] } : {});
+    const sentSoFar = [];
+    const nightly = await run(environment({ SESSIONLY_PR_NUMBER: "all", GITHUB_EVENT_NAME: name }), { api: recent, server, deliver: async (url, token, report) => (sentSoFar.push(report.number), ANSWER), log() {} });
+    assert.deepEqual(nightly.reported.map(({ report }) => report.number), [2]);
+    // asked once the reports are in; the fake has no comment there, and the server is told so
+    assert.deepEqual(asked.filter(([call]) => /stale|comment/.test(call)), asks ? [["GET /prs/stale?repo=github.com%2Facme%2Fweb", 1, undefined], ["PUT /prs/comment", 1, false]] : [], name);
+    assert.deepEqual(nightly.refreshed, asks ? [] : undefined);
+  }
   await assert.rejects(run(environment({ SESSIONLY_PR_NUMBER: "all", SESSIONLY_SINCE: "lately" }), { api: recent, ...quiet }), /since input is not a date/);
   const nothing = environment({ SESSIONLY_PR_NUMBER: "all" });
   await run(nothing, { api: fakeRepository([]), ...quiet });
@@ -987,7 +1009,8 @@ test("a pull request just opened is reported at once and again after a wait, and
   };
   const writes = (api) => api.calls.filter(([method]) => method !== "GET").map(([method, path, body]) => [`${method} ${path}`, body.body]);
 
-  // Reported as it was opened, then, three minutes on, read and reported again: one comment, with those figures.
+  // Reported as it was opened, and the comment written from that at once, so that there is one whatever becomes
+  // of the run. Then, three minutes on, read and reported again: the same comment, with those figures.
   const opened = world();
   const logged = [];
   const env = environment({ SESSIONLY_SETTLE_SECONDS: "180" });
@@ -995,7 +1018,9 @@ test("a pull request just opened is reported at once and again after a wait, and
   assert.deepEqual(opened.sent, ["opened", "settled"]);
   assert.deepEqual(opened.waited, [[180_000, 1]]);
   assert.equal(out.attribution.now.agent_lines, 900);
-  assert.deepEqual(writes(opened.api), [["POST /repos/acme/web/issues/7/comments", out.text]]);
+  assert.deepEqual(writes(opened.api).map(([call]) => call), ["POST /repos/acme/web/issues/7/comments", "PATCH /repos/acme/web/issues/comments/1000"]);
+  assert.doesNotMatch(writes(opened.api)[0][1], /900 of 1,200/);
+  assert.equal(writes(opened.api)[1][1], out.text);
   assert.match(out.text, /900 of 1,200/);
   // Minutes after it was opened, review has changed nothing to speak of: as at its opening, no line says what did.
   assert.doesNotMatch(out.text, /when it was opened/);
@@ -1040,17 +1065,17 @@ test("a pull request just opened is reported at once and again after a wait, and
     assert.deepEqual(wrong.sent, []);
   }
 
-  // The server is told which report the comment was written from: the one after the wait.
+  // The server is told which report the comment was written from: the first, and then the one after the wait.
   const told = world();
   const asked = [];
   await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...told, server: async (method, path, body) => (asked.push([method, path, body, told.sent.length]), {}), log() {} });
-  assert.deepEqual(asked, [["PUT", "/prs/comment", { repo: "github.com/acme/web", number: 7, written: true }, 2]]);
+  assert.deepEqual(asked, [1, 2].map((reports) => ["PUT", "/prs/comment", { repo: "github.com/acme/web", number: 7, written: true }, reports]));
   // As of when the server says that report was, where it does: an older run that writes later is then seen to be behind.
   const timed = world();
   timed.deliver = async (url, token, report) => (timed.sent.push(report.event), { ...late, reported_at: `2026-11-10T10:00:0${timed.sent.length}.000001Z` });
   const when = [];
   await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...timed, server: async (method, path, body) => (when.push(body.as_of), {}), log() {} });
-  assert.deepEqual(when, ["2026-11-10T10:00:02.000001Z"]);
+  assert.deepEqual(when, ["2026-11-10T10:00:01.000001Z", "2026-11-10T10:00:02.000001Z"]);
   // Pushed to while this run waited: the second report is of the push, and its comment says what review changed.
   const pushedTo = world();
   const github = pushedTo.api.request;
@@ -1097,6 +1122,23 @@ test("a pull request just opened is reported at once and again after a wait, and
   assert.deepEqual(events.map(([event]) => event), ["opened", "opened", "settled"]);
   assert.equal(events[0][1], "a".repeat(40));
 
+  // Reported by another run while this one waited (a review): the server keeps it as that, and the comment says what review changed.
+  const reviewed = world();
+  reviewed.deliver = async (url, token, report) => (reviewed.sent.push(report.event), reviewed.sent.length === 1 ? ANSWER : { ...late, event: "review" });
+  const since = await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...reviewed, log() {} });
+  assert.deepEqual(reviewed.sent, ["opened", "settled"]);
+  assert.match(since.text, /when it was opened/);
+  // A job that may not write the comment does not wait for one: reported once, and said once.
+  const readOnly = world();
+  const allowed = readOnly.api.request;
+  readOnly.api.request = async (method, path, body) => {
+    if (method !== "GET") throw Object.assign(new Error(`GitHub answered 403 to ${method} ${path}: Resource not accessible by integration`), { status: 403 });
+    return allowed(method, path, body);
+  };
+  const refusals = [];
+  await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...readOnly, log: (line) => refusals.push(line) });
+  assert.deepEqual([readOnly.sent, readOnly.waited, refusals.filter((line) => /^::warning.*could not be posted as a comment/.test(line)).length], [["opened"], [], 1]);
+
   // The second report failing takes nothing back: the comment says what the first did, and the run says so.
   const failing = world();
   failing.deliver = async (url, token, report) => {
@@ -1122,12 +1164,13 @@ test("a pull request just opened is reported at once and again after a wait, and
     let listed = 0;
     const pushed = fakeGithub();
     const before = pushed.request;
-    // None when the pull request was read, one when the comment comes to be written.
+    // This run's own when it was written at first, and the other run's over it when it comes to be written again.
     pushed.request = async (method, path, body) =>
-      method === "GET" && /\/issues\/7\/comments/.test(path) && ++listed > 1 ? [{ id: 42, body: stamped(at) }] : before(method, path, body);
+      method === "GET" && /\/issues\/7\/comments/.test(path) && ++listed > 2 ? [{ id: 42, body: stamped(at) }] : before(method, path, body);
     const told = [];
     await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...raced, api: pushed, server: async (method, path, body) => (told.push(body.as_of), {}), log() {} });
-    assert.deepEqual([writes(pushed).length, told], kept ? [0, [at]] : [1, ["2026-11-10T10:00:05.000000Z"]], at);
+    const mine = "2026-11-10T10:00:05.000000Z";
+    assert.deepEqual([writes(pushed).length, told], kept ? [1, [mine, at]] : [2, [mine, mine]], at);
     if (!kept) assert.ok(pushed.calls.find(([method]) => method === "PATCH")[2].body.endsWith("\n<!-- sessionly-as-of 2026-11-10T10:00:05.000000Z -->"));
   }
 });

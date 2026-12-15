@@ -3045,6 +3045,17 @@ test("pull requests whose comment is behind what the server has are named as sta
   for (const number of [6, 5]) assert.equal((await reported(number, "manual", { files: [file(`quiet-${number}.ts`, 9, 10)] })).status, 200);
   assert.deepEqual(await stale(), [4, 6, 5]);
 
+  // Reported again a while after it was opened, it is kept as that; unless another run reported it meanwhile
+  // (a review), which is then what it was last reported as, in the answer too.
+  const quiet = (number: number) => ({ files: [file(`settled-${number}.ts`, 11)] });
+  await reported(8, "opened", quiet(8));
+  assert.equal((await reported(8, "settled", quiet(8))).body.event, "settled");
+  await reported(9, "opened", quiet(9));
+  assert.equal((await reported(9, "review", quiet(9))).body.event, "review");
+  assert.equal((await reported(9, "settled", quiet(9))).body.event, "review");
+  const kept = (await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=9`)).body;
+  assert.deepEqual(kept.history.map((h: { event: string }) => h.event).filter((event: string) => event === "settled"), []);
+
   // Who may say so, and of what.
   assert.equal((await commented(1, {}, tokens.ann)).status, 403);
   assert.equal((await commented(99)).status, 404);

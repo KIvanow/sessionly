@@ -442,29 +442,72 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   // What the organisation sets for every repository: here only what CI counts, asked when CI is read.
   const policy = policyOnce(server, env, log, wait);
 
-  if (which.number === undefined) return runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy });
+  if (which.number === undefined) {
+    const many = runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy });
+    if (env.GITHUB_EVENT_NAME !== "schedule") return many;
+    // Each night, say: these reports write no comment, and the ones whose figures they changed are behind.
+    // They are brought up to date here, as by a scheduled run that names no pull request.
+    let out;
+    let failure;
+    try {
+      out = await many;
+    } catch (err) {
+      failure = err;
+    }
+    try {
+      const { refreshed } = await runRefresh(env, { api, server, repo, host, log, url, wait });
+      if (out) out = { ...out, refreshed };
+    } catch (err) {
+      const why = `comments were not brought up to date: ${err.message ?? err}`;
+      if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
+      failure ??= Object.assign(new Error(why), { status: err.status });
+    }
+    if (failure) throw failure;
+    return out;
+  }
 
   const number = which.number;
   const event = eventName(env.GITHUB_EVENT_NAME, payload.action);
   let { data, report, attribution, answer } = await reportOne(number, event);
+  const commenting = on(env.SESSIONLY_COMMENT ?? "true");
+  /** Write the figures on the pull request, and tell the server which they were. */
+  const post = async (text) => {
+    // Not over a comment another run wrote from later figures (a push while this one waited): that run says so itself.
+    const comment = await writeComment(api, repo, number, MARKER, text, { asOf: answer.reported_at });
+    // The server is told when the comment's figures were either way: the other run's word may not have reached it.
+    if (comment.did === "later") log("The comment another run wrote from later figures is left as it is.");
+    await commented(server, log, report.repo, number, true, comment.did === "later" ? comment.asOf : answer.reported_at, wait);
+  };
   // Just opened, and its figures are to be written on it: the agent that opened it is likely still
   // in the turn that wrote it, and its lines reach the server when that ends. The report above
-  // keeps the pull request as it was opened; after a while it is read and reported again, and that
-  // is what the comment says. If that fails, the comment says what the first report did.
+  // keeps the pull request as it was opened, and the comment is written from it at once, so that
+  // there is one whatever becomes of this run (stopped while it waits, it has said what it knew, and
+  // the scheduled run brings that up to date). After a while the pull request is read and reported
+  // again, and the comment says that. If that fails, it stays as the first report had it.
   // Not where waiting can change nothing: no line to match, or every line matched already.
   const unmatched = attribution.now.lines - attribution.now.agent_lines;
   // From when it was opened, not from now: a run that waited for a runner, or is run again days after, waits the less.
   const opened = Date.parse(data.pull.created_at ?? "");
   const since = Number.isFinite(opened) ? Math.max(0, now() - opened) : 0;
-  const settle = on(env.SESSIONLY_COMMENT ?? "true") && event === "opened" && unmatched > 0 ? Math.max(0, settleFor - since) : 0;
+  let settle = commenting && event === "opened" && unmatched > 0 ? Math.max(0, settleFor - since) : 0;
   if (settle > 0) {
-    log(`Waiting ${Math.round(settle / 1000)} seconds before the figures are written: lines an agent wrote reach Sessionly when its turn ends (settle-seconds).`);
+    try {
+      await post(render(report, attribution, url));
+    } catch {
+      // The job may not write, most likely: waiting would bring no comment. It is tried once more below, and said there.
+      settle = 0;
+    }
+  }
+  if (settle > 0) {
+    log(`Waiting ${Math.round(settle / 1000)} seconds before the comment is brought up to date: lines an agent wrote reach Sessionly when its turn ends (settle-seconds).`);
     await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(settle);
     try {
       // Pushed to or closed while this run waited: that is what the report is of, and its comment says what review changed.
       const head = data.pull.head?.sha;
       const after = (read) => (read.pull.state !== "open" ? "closed" : read.pull.head?.sha !== head ? "synchronize" : "settled");
       ({ data, report, attribution, answer } = await reportOne(number, after, { again: true }));
+      // Reported by another run meanwhile (a review): the server keeps that as what it was last, and the comment says it so.
+      if (typeof answer.event === "string" && answer.event !== report.event) report = { ...report, event: answer.event };
     } catch (err) {
       log(`::warning title=Sessionly::The pull request could not be reported again after waiting (${oneLine(err)}): the figures are as they were when it was opened.`);
     }
@@ -493,13 +536,9 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   // On unless switched off. The report has been sent by now: a comment that
   // cannot be written (the job was not given pull-requests: write) is said,
   // and takes nothing back.
-  if (on(env.SESSIONLY_COMMENT ?? "true")) {
+  if (commenting) {
     try {
-      // Not over a comment another run wrote from later figures (a push while this one waited): that run says so itself.
-      const comment = await writeComment(api, repo, number, MARKER, text, { asOf: answer.reported_at });
-      // The server is told when the comment's figures were either way: the other run's word may not have reached it.
-      if (comment.did === "later") log("The comment another run wrote from later figures is left as it is.");
-      await commented(server, log, report.repo, number, true, comment.did === "later" ? comment.asOf : answer.reported_at, wait);
+      await post(text);
     } catch (err) {
       const why = oneLine(err);
       log(
