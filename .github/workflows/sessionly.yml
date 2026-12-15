@@ -48,19 +48,15 @@ jobs:
       TOKEN: ${{ secrets.SESSIONLY_TOKEN }}
       DEMO_TOKEN: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
     steps:
-      - if: env.TOKEN != ''
-        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9 # Action 0.5.0, 29 November 2026
-        with:
-          url: https://app.sessionly.dev
-          # A token with the ci role, which can report pull requests and nothing else.
-          token: ${{ secrets.SESSIONLY_TOKEN }}
-          pr-number: ${{ inputs.number }}
-          backfill: ${{ github.event_name == 'workflow_dispatch' }}
       # The same report to the organisation this repository is shown in to
       # anyone (see "Showing a repository in another organisation" in the docs),
-      # where there is a token for it. The comment above is the only one.
+      # where there is a token for it. First, so that it is of the pull request as
+      # it was opened: the step after it waits before it writes the comment,
+      # which is the only one. Its failing must not keep the report and the
+      # comment of the step after it from this repository's own organisation.
       - if: env.DEMO_TOKEN != ''
-        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9
+        continue-on-error: true
+        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9 # Action 0.5.0, 29 November 2026
         with:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
@@ -68,6 +64,14 @@ jobs:
           backfill: ${{ github.event_name == 'workflow_dispatch' }}
           comment: false
           summary: false
+      - if: env.TOKEN != ''
+        uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9
+        with:
+          url: https://app.sessionly.dev
+          # A token with the ci role, which can report pull requests and nothing else.
+          token: ${{ secrets.SESSIONLY_TOKEN }}
+          pr-number: ${{ inputs.number }}
+          backfill: ${{ github.event_name == 'workflow_dispatch' }}
 
   # Once a day (or started by hand with "later"): merged pull requests' agent
   # lines counted again, their later commits read (the whole history is checked
@@ -78,7 +82,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read        # the files, and the history
-      pull-requests: read   # which pull request a later commit came with
+      pull-requests: write  # which pull request a later commit came with; and to bring comments up to date
       issues: read          # the labels of the issues that one closes
       checks: read
       statuses: read
@@ -105,6 +109,8 @@ jobs:
           url: https://app.sessionly.dev
           token: ${{ secrets.SESSIONLY_DEMO_TOKEN }}
           after-merge: true
+          # The comment is the other server's: this one writes on no pull request.
+          comment: false
           summary: false
 
   # CI finished: what it said of the commit it ran on, for the pull requests

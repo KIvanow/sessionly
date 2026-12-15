@@ -42,7 +42,7 @@ export class BadReport extends Error {}
  * string as `version` in `action/package.json`: a test fails when the two
  * differ. Bump both with every change to what a report contains.
  */
-export const CURRENT_ACTION = "0.5.1";
+export const CURRENT_ACTION = "0.6.0";
 
 /** Sessions that started longer than this before a pull request was opened are not looked at. */
 const LOOK_BACK_DAYS = 90;
@@ -61,7 +61,7 @@ export const CHECK_NAME_LENGTH = 100;
 /** No more heads than this are kept for a pull request: the oldest go. */
 export const MOST_HEADS = 100;
 /** The largest count of checks kept (a Postgres integer). */
-const MOST_COUNT = 2 ** 31 - 1;
+export const MOST_COUNT = 2 ** 31 - 1;
 /** What a commit's CI is kept as: a head's, or the merge commit's. */
 export type CiChannel = "heads" | "merges";
 
@@ -1519,11 +1519,14 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
   // read here, or is looked for in this pull request once this is committed
   // (`pullsAddedTo` waits for it).
   await holdPullSessions(db);
-  const [existing] = await db.query<{ first_files: unknown; first_event: string; state: string; head_ref: string | null; base_ref: string | null; merged_at: unknown; last_files: unknown; head_sha: string | null }>(
-    `SELECT first_files, first_event, state, head_ref, base_ref, merged_at, last_files, head_sha FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3 FOR UPDATE`,
+  const [existing] = await db.query<{ first_files: unknown; first_event: string; last_event: string; state: string; head_ref: string | null; base_ref: string | null; merged_at: unknown; last_files: unknown; head_sha: string | null }>(
+    `SELECT first_files, first_event, last_event, state, head_ref, base_ref, merged_at, last_files, head_sha FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3 FOR UPDATE`,
     [db.orgId, report.repo, report.number],
   );
   const first = existing ? json<FileHashes[]>(existing.first_files) : report.files;
+  // Reported again a while after it was opened, by the run that opened it: nothing happened to it, and where
+  // another run reported it meanwhile (a review), what it was last reported as stays that.
+  const lastEvent = report.event === "settled" && existing && existing.last_event !== "opened" ? existing.last_event : report.event;
   const { attribution, files, sessions, copies, common } = await match(db, report, first, report.files, existing?.first_event ?? report.event);
   const columns: Record<string, unknown> = {
     org_id: db.orgId,
@@ -1544,7 +1547,7 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
     created_at: report.created_at,
     merged_at: report.merged_at,
     closed_at: report.closed_at,
-    last_event: report.event,
+    last_event: lastEvent,
     commits: report.commits,
     reviews: report.reviews,
     changes_requested: report.changes_requested,
@@ -1608,7 +1611,13 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
          .filter((name) => !kept.includes(name))
          .map((name) => `${name} = ${set(name)}`)
          .join(", ")},
-       updated_at = clock_timestamp(), matched_at = clock_timestamp()`, // the report clock: see recordReport
+       updated_at = clock_timestamp(), matched_at = clock_timestamp(), -- the report clock: see recordReport
+       -- when what a comment says became other than it was, as matching again keeps it (rematchPull): by when
+       -- this statement began, which is never after the report clock beside it, so that a comment written
+       -- from this report is not behind as it is written
+       attribution_at = CASE WHEN pull_requests.attribution IS DISTINCT FROM EXCLUDED.attribution
+                               OR pull_requests.files_without_diff IS DISTINCT FROM EXCLUDED.files_without_diff
+                             THEN statement_timestamp() ELSE pull_requests.attribution_at END`,
     Object.values(columns),
   );
   // Closing without merging, or opening again, changes what its lines take from other pull requests.
@@ -1625,7 +1634,7 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
   await recordReport(db, {
     repo: report.repo,
     number: report.number,
-    event: report.event,
+    event: lastEvent,
     commits: report.commits,
     lines: attribution.now.lines,
     agent_lines: attribution.now.agent_lines,
@@ -2105,7 +2114,9 @@ export async function rematchPull(
     String(r.first_event),
   );
   const [stored] = await db.query<{ matched_at: unknown }>(
-    `UPDATE pull_requests SET attribution = $4::jsonb, detail = $5::jsonb, common_lines = $6::jsonb, matched_at = clock_timestamp()
+    // `attribution_at` only when the figures are others than they were: a comment written from them is then behind (`pullsStale`).
+    `UPDATE pull_requests SET attribution = $4::jsonb, detail = $5::jsonb, common_lines = $6::jsonb, matched_at = clock_timestamp(),
+            attribution_at = CASE WHEN attribution IS DISTINCT FROM $4::jsonb THEN clock_timestamp() ELSE attribution_at END
      WHERE org_id = $1 AND repo = $2 AND number = $3 RETURNING matched_at`,
     [db.orgId, repo, number, JSON.stringify(attribution), JSON.stringify({ files }), JSON.stringify(common)],
   );
@@ -2277,6 +2288,88 @@ export async function pullsAddedTo(db: OrgDb, key: SessionKey, hashKey?: string)
     .sort((x, y) => y.lines - x.lines || y.at - x.at || x.repo.localeCompare(y.repo) || x.number - y.number)
     .map(({ repo, number }) => ({ repo, number }));
   return found.slice(0, MATCH_ON_UPLOAD);
+}
+
+/** No more pull requests than this are named as stale at once: the Action reads the comments of each from GitHub. */
+const STALE_AT_ONCE = 20;
+/** A pull request merged or closed longer ago than this is not named: its comment is left as it is. */
+const STALE_DAYS_CLOSED = 7;
+/** A time to the microsecond, as the database keeps it: one cut to milliseconds would be before the time it stands for. */
+const exactly = (at: string) => `to_char(${at} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+/** A pull request whose comment is behind, with what its comment is to say: the figures as they are, and as of when. */
+export interface StalePull {
+  number: number;
+  as_of: string;
+  /** Of its last report: what the comment's text goes by besides the figures. */
+  event: string;
+  files_without_diff: number;
+  attribution: PullAttribution;
+}
+
+/**
+ * The pull requests of a repository whose comment no longer says what the
+ * server has, the ones longest behind first. Open ones, and those merged or
+ * closed in the last week (an agent that merges in the turn that wrote the
+ * lines is reported for the last time before they arrive). `comment_at` is
+ * when the figures the comment was written from were the server's
+ * (`pullCommented`), and they are behind once the figures change after it
+ * (`attribution_at`): matching again, as when a session's lines arrive, or
+ * a report that wrote no comment (several reported at once). A report that
+ * changes nothing a comment says leaves it as good as it was. Only the Action can write the comment: a scheduled run asks for
+ * these, rewrites each from the figures here and says so with `as_of`. One
+ * with no comment that is known of is never named.
+ */
+export async function pullsStale(db: OrgDb, repo: string): Promise<StalePull[]> {
+  // As of the later of the row's own two clocks, as read: a change not seen here has a later one, and names it again.
+  const rows = await db.query(
+    `SELECT p.number, ${exactly("greatest(p.updated_at, p.attribution_at)")} AS as_of, p.last_event, p.files_without_diff, p.attribution FROM pull_requests p
+     WHERE p.org_id = $1 AND p.repo = $2 AND p.comment_at IS NOT NULL AND p.attribution IS NOT NULL
+       AND (p.state = 'open' OR coalesce(p.merged_at, p.closed_at) >= now() - make_interval(days => ${STALE_DAYS_CLOSED}))
+       AND p.attribution_at > p.comment_at
+     ORDER BY p.attribution_at, p.number LIMIT ${STALE_AT_ONCE}`,
+    [db.orgId, repo],
+  );
+  return rows.map((row) => ({
+    number: num(row.number),
+    as_of: String(row.as_of),
+    event: String(row.last_event),
+    files_without_diff: num(row.files_without_diff),
+    attribution: json<PullAttribution>(row.attribution)!,
+  }));
+}
+
+/**
+ * When a pull request's figures were last reported, to the microsecond (what
+ * a comment written from that report's answer is as of), and as what: the
+ * event it is kept with, which is not always the one the report said
+ * (`storePull`). Null for one never reported.
+ */
+export async function pullReported(db: OrgDb, repo: string, number: number): Promise<{ at: string; event: string } | null> {
+  const [row] = await db.query(
+    `SELECT ${exactly("updated_at")} AS at, last_event FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`,
+    [db.orgId, repo, number],
+  );
+  return row ? { at: String(row.at), event: String(row.last_event) } : null;
+}
+
+/**
+ * The Action says what became of a pull request's comment: written from
+ * figures as of `asOf` (a report's `reported_at`, or the `as_of` of
+ * `pullsStale`; the latest report without it), or not there to be brought up
+ * to date (`written` false), which a scheduled run finds where one was
+ * deleted. The Action leaves a comment from later figures as it is; a run
+ * that says an earlier time than the last all the same puts the comment
+ * behind, and it is named again. False for a pull request that
+ * was never reported.
+ */
+export async function pullCommented(db: OrgDb, repo: string, number: number, written: boolean, asOf: string | null): Promise<boolean> {
+  const rows = await db.query(
+    `UPDATE pull_requests SET comment_at = CASE WHEN $4::boolean THEN least(coalesce($5::timestamptz, updated_at), clock_timestamp()) END
+     WHERE org_id = $1 AND repo = $2 AND number = $3 RETURNING number`,
+    [db.orgId, repo, number, written, asOf],
+  );
+  return rows.length > 0;
 }
 
 /**

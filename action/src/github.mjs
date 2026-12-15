@@ -206,18 +206,66 @@ export async function readPull(api, repo, number) {
   return { pull, files, reviews, comments, commits, conversation };
 }
 
+// A time as the server gives one with its figures, to the microsecond: of one length, so the later sorts after.
+const AS_OF = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/;
+const STAMP = /\n<!-- sessionly-as-of (\S+) -->$/;
+// How far a server's clock may be ahead of GitHub's and its time still be taken for one.
+const CLOCKS_APART = 5 * 60_000;
+
 /**
- * Create the Action's comment on a pull request, or bring it up to date.
- * `comments` are the pull request's, if they were read already. They may be
- * from before another run wrote the comment, so one that is not among them is
- * looked for again before a second is written.
+ * The time a comment says its figures were the server's, or null: none said,
+ * or one after the comment was written, which figures cannot be (someone
+ * wrote it there, or a clock was far ahead). Such a comment is written over.
  */
-export async function upsertComment(api, repo, number, marker, body, comments) {
-  const find = (list) => list?.find((c) => c.body?.includes(marker));
-  const mine = find(comments) ?? find(await all(api, `/repos/${repo}/issues/${number}/comments`));
-  if (mine) {
-    if (mine.body !== body) await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
-  } else {
-    await api.request("POST", `/repos/${repo}/issues/${number}/comments`, { body });
+function saidAsOf(comment) {
+  const said = comment.body.match(STAMP)?.[1];
+  if (!AS_OF.test(said ?? "")) return null;
+  const written = Date.parse(comment.updated_at ?? comment.created_at ?? "");
+  return Number.isFinite(written) && Date.parse(said) > written + CLOCKS_APART ? null : said;
+}
+
+/**
+ * Write the Action's comment on a pull request, or bring it up to date. The
+ * comments are read afresh, so that one another run wrote meanwhile is the
+ * one found. `asOf` is when the figures in `body` were the server's, as it
+ * said with them: it is kept in the comment, unseen, and a comment that has
+ * a later one is from later figures, and is left as it is. GitHub's own time
+ * for a comment cannot tell that: it is when it was written, which is always
+ * after its figures, and by another clock. With `create` false, no comment
+ * is written where there is none. A second one that two runs writing at
+ * once would leave is taken back.
+ *
+ * Answers what became of it: `none` there, `later` (with the comment's own
+ * `asOf`), `same` for one that said this already (its time is still moved
+ * on), else `written`.
+ */
+export async function writeComment(api, repo, number, marker, body, { asOf, create = true } = {}) {
+  const at = AS_OF.test(asOf ?? "") ? asOf : null;
+  const whole = at ? `${body}\n<!-- sessionly-as-of ${at} -->` : body;
+  const mine = (await all(api, `/repos/${repo}/issues/${number}/comments`)).find((c) => c.body?.includes(marker));
+  if (!mine) {
+    if (!create) return { did: "none" };
+    const made = await api.request("POST", `/repos/${repo}/issues/${number}/comments`, { body: whole });
+    if (made?.id == null) return { did: "written" };
+    // Two runs can each find none and each write one. The first written is the one every run finds
+    // from then on: this one's is taken back, and that one brought up to date like any other.
+    // Never in the way of what was done: the comment is written, whatever becomes of looking for another.
+    try {
+      const first = (await all(api, `/repos/${repo}/issues/${number}/comments`)).find((c) => c.body?.includes(marker));
+      if (!first || first.id === made.id) return { did: "written" };
+      await api.request("DELETE", `/repos/${repo}/issues/comments/${made.id}`);
+    } catch {
+      return { did: "written" };
+    }
+    return writeComment(api, repo, number, marker, body, { asOf, create: false });
   }
+  const theirs = saidAsOf(mine);
+  if (at && theirs && theirs > at) return { did: "later", asOf: theirs };
+  if (mine.body.replace(STAMP, "") === body) {
+    // Said already, of earlier figures: only the time moves on, so that a run with figures from between is seen to be behind.
+    if (at && theirs !== at) await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: whole });
+    return { did: "same" };
+  }
+  await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: whole });
+  return { did: "written" };
 }

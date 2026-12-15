@@ -427,7 +427,9 @@
               your CI needs the same three and
               <code>pull-requests: read</code>. Its scheduled run, which counts merged pull
               requests again, reads the later commits on their branch with git and reads the CI
-              still pending, needs <code>contents: read</code>, <code>pull-requests: read</code>,
+              still pending, needs <code>contents: read</code>, <code>pull-requests: write</code>
+              (to bring up to date the comments whose figures changed since they were written;
+              <code>read</code> with <code>comment: false</code>),
               <code>checks: read</code>, <code>statuses: read</code>, <code>actions: read</code>
               and, for the labels of linked issues, <code>issues: read</code>. Commit messages and pull request text are read in
               the runner and not sent: only what they are read as (ids such as

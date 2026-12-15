@@ -250,7 +250,8 @@ export function render(report, attribution, server) {
   }
   const surviving = by.reduce((sum, b) => sum + b.surviving, 0);
   // What review changed is only known for a pull request reported since it was opened.
-  const changed = attribution.from_open && report.event !== "opened" && first.agent_lines > 0;
+  // Nor has review changed anything at the report that follows its opening by a few minutes (`settled`).
+  const changed = attribution.from_open && !["opened", "settled"].includes(report.event) && first.agent_lines > 0;
   if (changed) {
     out.push(
       "",
@@ -268,7 +269,7 @@ export function render(report, attribution, server) {
       "",
       "_These figures can still change. A session's lines reach Sessionly when it ends or finishes a turn, so " +
         "lines an agent wrote after this pull request was opened may not be counted yet: Sessionly counts them " +
-        "as they arrive, and this comment catches up the next time the pull request is reported, as on a push or its merge. A line many sessions have added to " +
+        "as they arrive, and this comment catches up the next time the pull request is reported: on a push, a review or its merge, or at a scheduled run of the Action where the workflow has one. A line many sessions have added to " +
         "the same file, such as an import, counts as an agent's only for a session that wrote other lines of " +
         "this pull request, or every line of a file of it._",
     );

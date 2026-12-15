@@ -20,9 +20,24 @@ inputs:
     description: >-
       Post the figures as one comment on the pull request, kept up to date as
       the pull request changes. Needs pull-requests write permission; without
-      it the run warns and the figures are on its summary page only. Set to
-      "false" for no comment.
+      it the run warns and the figures are on its summary page only. A run
+      started by a schedule also brings up to date the comments that are
+      behind what the server has (a session's lines arrived after they were
+      written), which needs the same permission there; it writes none where
+      there is none. Set to "false" for no comment.
     default: "true"
+  settle-seconds:
+    description: >-
+      When a pull request is opened and the figures are posted as a comment:
+      until this many seconds after it was opened, report the pull request
+      again and bring the comment up to date. An agent that opens a pull
+      request is still in the turn that wrote it, and its lines reach Sessionly
+      when the turn ends; read at once, the comment says none of them is an
+      agent's. The pull request is reported, and the comment first written, at
+      once, as it was opened. 900 at most; "0" for no wait. The
+      job's runner is kept for that long, unless the first report matched
+      every line or found none to match.
+    default: "180"
   summary:
     description: Write the figures to the workflow run's summary page.
     default: "true"
@@ -184,6 +199,7 @@ runs:
         SESSIONLY_GITHUB_TOKEN: ${{ inputs.github-token }}
         SESSIONLY_COMMENT: ${{ inputs.comment }}
         SESSIONLY_SUMMARY: ${{ inputs.summary }}
+        SESSIONLY_SETTLE_SECONDS: ${{ inputs.settle-seconds }}
         SESSIONLY_IGNORE: ${{ inputs.ignore }}
         SESSIONLY_OTHER_NAMES: ${{ inputs.other-names }}
         SESSIONLY_BACKFILL: ${{ inputs.backfill }}

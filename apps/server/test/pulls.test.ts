@@ -2949,3 +2949,117 @@ test("old sessions on other branches cannot fill capture gaps in a new pull requ
   await put("other-branch", "old", "2026-10-10T00:00:00Z", [], "2026-11-03T13:00:00Z", 0);
   assert.equal((await current()).now.agent_lines, 3);
 });
+
+test("pull requests whose comment is behind what the server has are named as stale, with what it is to say, until the Action says it is written", async () => {
+  const repo = "github.com/acme/stale";
+  const q = encodeURIComponent(repo);
+  const behind = async (token = tokens.ci) => (await call(token, "GET", `/prs/stale?repo=${q}`)).body.stale as any[];
+  const stale = async () => (await behind()).map((p) => p.number);
+  const upload = (id: string, hashes: number[], path = "late.ts") => {
+    const s = session(id, "claude-code", "claude-opus-5-5", "2026-11-10T00:00:00Z", [file(path, ...hashes)]);
+    s.session.repo.remote = repo;
+    return call(tokens.ann, "PUT", `/sessions/m1/claude-code/${id}`, s);
+  };
+  const reported = (number: number, event: string, more: Record<string, unknown> = {}) =>
+    call(tokens.ci, "PUT", "/prs", report({ repo, number, event, files: [file("late.ts", 1, 2, 3)], ...more }));
+  const commented = (number: number, more: Record<string, unknown> = {}, token = tokens.ci) =>
+    call(token, "PUT", "/prs/comment", { repo, number, written: true, ...more });
+  /** Report, and write the comment from that report's answer, as a run of the Action does. */
+  const written = async (number: number, event: string, more: Record<string, unknown> = {}) => {
+    const answer = (await reported(number, event, more)).body;
+    assert.match(answer.reported_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
+    assert.deepEqual((await commented(number, { as_of: answer.reported_at })).body, { stored: true });
+    return answer;
+  };
+
+  // Opened by an agent still in the turn that wrote it: nothing of its session is there yet, and the comment says so.
+  assert.equal((await written(1, "opened")).attribution.now.agent_lines, 0);
+  // One nobody wrote a comment on, and one merged long ago with one.
+  assert.equal((await reported(2, "opened")).status, 200);
+  await written(3, "closed", { state: "merged", merged_at: "2026-11-12T00:00:00Z" });
+  assert.deepEqual(await stale(), []);
+  // The turn ends and its lines arrive: the figures move, and the comment is behind.
+  assert.equal((await upload("late-1", [1, 2])).status, 200);
+  assert.equal((await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=2`)).body.attribution.now.agent_lines, 2);
+  // Only the one with a comment that is not long closed, with the figures as they are and what its last report was.
+  const [one, ...rest] = await behind();
+  assert.deepEqual([rest, one.number, one.event, one.files_without_diff, one.attribution.now.agent_lines], [[], 1, "opened", 0, 2]);
+  assert.deepEqual(one.attribution, (await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=1`)).body.attribution);
+  assert.deepEqual((await behind(tokens.admin)).map((p) => p.number), [1]);
+  assert.equal((await call(tokens.ann, "GET", `/prs/stale?repo=${q}`)).status, 403);
+  assert.equal((await call(tokens.ci, "GET", "/prs/stale")).status, 400);
+  // The same upload again changes nothing, and neither does being read: it is named until its comment is written.
+  assert.equal((await upload("late-1", [1, 2])).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  // Written from those figures, as of when the server gave them.
+  assert.equal((await commented(1, { as_of: one.as_of })).status, 200);
+  assert.deepEqual(await stale(), []);
+  // The same upload once more is no change, and the comment stays as good as it is.
+  assert.equal((await upload("late-1", [1, 2])).status, 200);
+  assert.deepEqual(await stale(), []);
+  // Behind again when more arrives.
+  assert.equal((await upload("late-1", [1, 2, 3])).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  const again = await written(1, "synchronize");
+  assert.deepEqual(await stale(), []);
+  // A report that writes no comment (several reported at once, each night) and changes nothing the comment says
+  // leaves it as good as it was; one that changes the figures puts it behind.
+  assert.equal((await reported(1, "manual")).status, 200);
+  assert.deepEqual(await stale(), []);
+  const more = { files: [file("late.ts", 1, 2, 3, 4)] };
+  assert.equal((await reported(1, "manual", more)).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  // A run that says an earlier time than the figures are of leaves it behind, as the comment then is.
+  await written(1, "synchronize", more);
+  assert.deepEqual(await stale(), []);
+  assert.equal((await commented(1, { as_of: again.reported_at })).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  // With no time said, as of its latest report: also one that changed the figures itself, and not as of what arrived since.
+  assert.equal((await commented(1)).status, 200);
+  assert.deepEqual(await stale(), []);
+  assert.equal((await reported(1, "manual", { files: [file("late.ts", 1, 2, 3, 4, 5)] })).status, 200);
+  assert.equal((await commented(1)).status, 200);
+  assert.deepEqual(await stale(), []);
+  assert.equal((await upload("late-1", [1, 2, 3, 4, 5])).status, 200);
+  assert.equal((await commented(1)).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  assert.equal((await upload("late-1", [1, 2, 3])).status, 200);
+  await written(1, "synchronize", more);
+  assert.deepEqual(await stale(), []);
+  // Found to have no comment: not named again, whatever arrives.
+  assert.equal((await upload("late-1", [1, 2, 3, 4])).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  assert.equal((await commented(1, { written: false })).status, 200);
+  assert.equal((await upload("late-1", [1, 2, 3])).status, 200);
+  assert.deepEqual(await stale(), []);
+
+  // Merged before its lines arrived (an agent that merges in the turn that wrote them): named for a week after.
+  const merged = new Date(Date.now() - 86_400_000).toISOString();
+  const other = { files: [file("merged.ts", 7, 8)] };
+  await written(4, "opened", other);
+  assert.equal((await written(4, "closed", { ...other, state: "merged", merged_at: merged })).attribution.now.agent_lines, 0);
+  assert.equal((await upload("late-3", [7, 8], "merged.ts")).status, 200);
+  assert.deepEqual(await stale(), [4]);
+  // The ones longest behind first.
+  for (const number of [5, 6]) await written(number, "opened", { files: [file(`quiet-${number}.ts`, 9)] });
+  for (const number of [6, 5]) assert.equal((await reported(number, "manual", { files: [file(`quiet-${number}.ts`, 9, 10)] })).status, 200);
+  assert.deepEqual(await stale(), [4, 6, 5]);
+
+  // Reported again a while after it was opened, it is kept as that; unless another run reported it meanwhile
+  // (a review), which is then what it was last reported as, in the answer too.
+  const quiet = (number: number) => ({ files: [file(`settled-${number}.ts`, 11)] });
+  await reported(8, "opened", quiet(8));
+  assert.equal((await reported(8, "settled", quiet(8))).body.event, "settled");
+  await reported(9, "opened", quiet(9));
+  assert.equal((await reported(9, "review", quiet(9))).body.event, "review");
+  assert.equal((await reported(9, "settled", quiet(9))).body.event, "review");
+  const kept = (await call(tokens.admin, "GET", `/prs/detail?repo=${q}&number=9`)).body;
+  assert.deepEqual(kept.history.map((h: { event: string }) => h.event).filter((event: string) => event === "settled"), []);
+
+  // Who may say so, and of what.
+  assert.equal((await commented(1, {}, tokens.ann)).status, 403);
+  assert.equal((await commented(99)).status, 404);
+  for (const body of [{ repo, number: 1 }, { repo, number: 0, written: true }, { repo, number: 2 ** 31, written: true }, { number: 1, written: true }, { repo, number: 1, written: "yes" }, { repo, number: 1, written: true, as_of: "yesterday" }, { repo, number: 1, written: true, as_of: 5 }]) {
+    assert.equal((await call(tokens.ci, "PUT", "/prs/comment", body)).status, 400, JSON.stringify(body));
+  }
+});

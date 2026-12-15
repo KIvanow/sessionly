@@ -3,11 +3,11 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { branchFor, filesAt, github, listPulls, readPull, upsertComment } from "./github.mjs";
+import { branchFor, filesAt, github, listPulls, readPull, writeComment } from "./github.mjs";
 import { fileHashes, ignoring } from "./lines.mjs";
 import { gitIn } from "./history.mjs";
 import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs";
-import { runOutcomes } from "./outcomes.mjs";
+import { RATE_FLOOR, runOutcomes, TRIES, waitOf } from "./outcomes.mjs";
 import { policyOnce } from "./policy.mjs";
 import { fromBefore, oneLine } from "./said.mjs";
 import { buildReport, isSha, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
@@ -175,11 +175,141 @@ async function runAfterMerge(env, { api, server, repo, host, log, url }) {
   return { counted, later };
 }
 
+/** The longest a run waits before it reports a pull request again, whatever `settle-seconds` says. */
+export const SETTLE_AT_MOST = 900;
+
+/**
+ * How long to wait after a pull request is opened before its figures are
+ * written on it, in milliseconds. An agent that opens a pull request is still
+ * in the turn that wrote it, and its lines reach the server when the turn
+ * ends: read at once, they are not there yet. Nothing when the input is not
+ * set.
+ */
+export function settleOf(env) {
+  const text = (env.SESSIONLY_SETTLE_SECONDS ?? "").trim();
+  if (text === "") return 0;
+  const seconds = Number(text);
+  if (!Number.isFinite(seconds) || seconds < 0) throw new Error(`the settle-seconds input is not a number of seconds: ${text}`);
+  return Math.min(seconds, SETTLE_AT_MOST) * 1000;
+}
+
+/** Whether GitHub would take no more requests of this run for now: the next one would be answered the same. */
+const outOfRequests = (err) => err?.rateLimited === true || /GitHub answered (403|429) to .*rate limit/i.test(oneLine(err));
+
+/** No more comments than this are brought up to date in one scheduled run: each takes a request to GitHub for its comments and one to rewrite it. */
+export const MOST_REFRESHED = 20;
+
+// The pause before the server is told of a comment again, and the longest one where it says how long (when busy).
+const TOLD_AGAIN_AFTER = 2000;
+const TOLD_AGAIN_AT_MOST = 60_000;
+
+/**
+ * Tell the server what became of a pull request's comment: written from
+ * figures as of `asOf` (a time the server gave with them), or not there. It
+ * goes by this when it names the ones whose comment is behind
+ * (`GET /prs/stale`). Never in the way of the run: a server from before this
+ * has no such address. One that does not answer, or is busy, is asked twice
+ * more after a pause (as long as it says, a minute at most), since a comment
+ * it was never told of is one it never names: said as a warning then.
+ */
+async function commented(server, log, repo, number, written, asOf, wait) {
+  try {
+    await asked(server, wait, "PUT", "/prs/comment", { repo, number, written, ...(asOf ? { as_of: asOf } : {}) });
+  } catch (err) {
+    if (fromBefore(err)) return;
+    log(`::warning title=Sessionly::Sessionly was not told of the comment on #${number} (${oneLine(err)}): a scheduled run may not bring it up to date before the pull request is reported again.`);
+  }
+}
+
+/** Ask the server of a comment, twice more after a pause where it does not answer or is busy: as long as it says, a minute at most. */
+async function asked(server, wait, method, path, body) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await server(method, path, body);
+    } catch (err) {
+      if (tries >= TRIES || fromBefore(err) || (err?.status !== 429 && err?.status >= 400 && err.status < 500)) throw err;
+      const pause = err?.status === 429 ? Math.min(waitOf(err.retryAfter), TOLD_AGAIN_AT_MOST) : TOLD_AGAIN_AFTER;
+      await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(pause);
+    }
+  }
+}
+
+/**
+ * Bring the comments of pull requests up to date: the server says which have
+ * one that no longer says what it has (a session's lines arrived after it
+ * was written, or a report wrote no comment), with the figures as they are,
+ * and each comment is rewritten from those. Nothing is reported again: what
+ * the pull request is, the server has from the job that reports it, with
+ * that job's inputs. Only a comment that is there: where there is none, the
+ * server is told, and does not name the pull request again. A scheduled run
+ * does this, unless `comment` is off. A server from before this is not
+ * asked twice. It fails nothing: a problem is said as a warning, and what
+ * the run did besides stands.
+ */
+async function runRefresh(env, deps) {
+  // Never in the way of the run: what else it did stands, and the comments are named again at the next one.
+  try {
+    return await refresh(env, deps);
+  } catch (err) {
+    deps.log(`::warning title=Sessionly::Comments were not brought up to date (${oneLine(err)}). They are at the next scheduled run.`);
+    return { refreshed: [] };
+  }
+}
+
+async function refresh(env, { api, server, repo, host, log, url, wait }) {
+  if (!on(env.SESSIONLY_COMMENT ?? "true")) return { refreshed: [] };
+  const name = `${host}/${repo}`;
+  let stale;
+  try {
+    stale = (await asked(server, wait, "GET", `/prs/stale?repo=${encodeURIComponent(name)}`)).stale;
+  } catch (err) {
+    // A server from before this has no such address: there is nothing to bring up to date by it.
+    if (fromBefore(err)) return { refreshed: [] };
+    throw err;
+  }
+  if (!Array.isArray(stale)) return { refreshed: [] };
+  const refreshed = [];
+  for (const pull of stale.slice(0, MOST_REFRESHED)) {
+    const number = pull?.number;
+    if (!Number.isSafeInteger(number) || !pull.attribution?.now) continue;
+    // What is left of this hour's requests is for the runs that report: the rest are named again at the next run.
+    if (api.remaining !== undefined && api.remaining < RATE_FLOOR) {
+      log(`::notice title=Sessionly::GitHub allows this run few more requests for now: the comment of #${number} and of the ones after it are brought up to date at the next scheduled run.`);
+      break;
+    }
+    let comment;
+    try {
+      const text = render({ event: pull.event, files_without_diff: pull.files_without_diff ?? 0 }, pull.attribution, url);
+      comment = await writeComment(api, repo, number, MARKER, text, { asOf: pull.as_of, create: false });
+    } catch (err) {
+      if (outOfRequests(err)) throw new Error(`GitHub allows this run no more requests for now (${oneLine(err)}): the comment of #${number} and of the ones after it were not brought up to date`);
+      if (err.status === 403 && /not accessible by integration/i.test(oneLine(err))) {
+        // The job may not write, and the rest would be answered the same: said once. They are named again at the next run.
+        log(
+          `::notice title=Sessionly::The figures of #${number} changed since its comment was written, and the comment could not be brought up to date (${oneLine(err)}). ` +
+            "Give the scheduled job `pull-requests: write`, or set `comment: false` there.",
+        );
+        break;
+      }
+      // This one only: it is named again at the next run.
+      log(`::warning title=Sessionly::The comment of #${number} could not be brought up to date (${oneLine(err)}).`);
+      continue;
+    }
+    // One written from later figures than these says itself when they were: the server was not told, or not yet.
+    await commented(server, log, name, number, comment.did !== "none", comment.did === "later" ? comment.asOf : pull.as_of, wait);
+    if (comment.did === "written") refreshed.push(number);
+  }
+  if (refreshed.length > 0) {
+    log(`Brought the ${refreshed.length === 1 ? "comment" : "comments"} of ${refreshed.length} pull ${refreshed.length === 1 ? "request" : "requests"} of ${repo} up to date, whose figures changed since: ${refreshed.map((n) => `#${n}`).join(", ")}.`);
+  }
+  return { refreshed };
+}
+
 /**
  * One run. `env` is the process environment; `api`, `deliver` and `server`
  * can be replaced, which is how the tests run it without a network.
  */
-export async function run(env, { api, deliver = send, server, log = console.log, git, wait } = {}) {
+export async function run(env, { api, deliver = send, server, log = console.log, git, wait, now = Date.now } = {}) {
   const need = (name, what) => {
     if (!env[name]) throw new Error(`${what} is missing`);
     return env[name];
@@ -187,16 +317,18 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   const url = need("SESSIONLY_URL", "the url input");
   const token = need("SESSIONLY_TOKEN", "the token input");
   const repo = need("GITHUB_REPOSITORY", "GITHUB_REPOSITORY");
+  // Read before anything is sent, so that one that is no number stops the run at once, whatever started it.
+  const settleFor = settleOf(env);
   // A run started by a schedule that names no pull request has none to report: it is for the
   // merged ones that are due. One that names some (`pr-number: all`, each night) reports those, as before.
   const numbered = (env.SESSIONLY_PR_NUMBER ?? "").trim() !== "";
   if (on(env.SESSIONLY_AFTER_MERGE) && numbered) {
     throw new Error("the after-merge and pr-number inputs are both set: a run reports pull requests or counts merged ones again, not both. Use two steps.");
   }
+  const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
   if (on(env.SESSIONLY_AFTER_MERGE) || (env.GITHUB_EVENT_NAME === "schedule" && !numbered)) {
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
-    const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
     // What the organisation sets for every repository, asked when later commits or CI are read.
     const policy = policyOnce(server, env, log, wait);
     // All three, each whatever the others do: a count that fails does not
@@ -244,8 +376,12 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         failure ??= Object.assign(new Error(why), { status: err.status, policyUnread: err.policyUnread });
       }
     }
+    // And the comments that are behind what the server has: a session's lines arrived after they
+    // were written, and nothing has written them again. Only a run started by a schedule.
+    let refreshed = [];
+    if (env.GITHUB_EVENT_NAME === "schedule") ({ refreshed } = await runRefresh(env, { api, server, repo, host, log, url, wait }));
     if (failure) throw failure;
-    return { ...counts, outcomes, ci };
+    return { ...counts, outcomes, ci, refreshed };
   }
   // A workflow of the repository's own CI finished: what it made of the
   // commit is sent for the pull requests the commit is in. Nothing is reported.
@@ -257,22 +393,8 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     }
     api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined, env.GITHUB_GRAPHQL_URL || undefined);
     server ??= (method, path, body) => ask(url, token, method, path, body);
-    const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
     return { ci: await runWorkflowRun(env, payload, { api, server, repo, host, log, wait, policy: policyOnce(server, env, log, wait) }) };
   }
-  const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
-  const which = wanted(env.SESSIONLY_PR_NUMBER || payload.pull_request?.number || payload.number);
-  if (!which) {
-    throw new Error(
-      "this run is not about a pull request; set the pr-number input to report one (7), several (20-60) or the latest (all)",
-    );
-  }
-  api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined);
-  server ??= (method, path, body) => ask(url, token, method, path, body);
-  // What the organisation sets for every repository: here only what CI counts, asked when CI is read.
-  const policy = policyOnce(server, env, log, wait);
-
-  const host = new URL(env.GITHUB_SERVER_URL || "https://github.com").host;
   const ignored = ignoring(env.SESSIONLY_IGNORE ?? "");
   const otherNames = (env.SESSIONLY_OTHER_NAMES ?? "").split(/[\n,]/).map((name) => name.trim()).filter(Boolean);
   const named = (report) => {
@@ -288,9 +410,13 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     }
   };
   /** Read one pull request and report it; what was read comes back with what the server answered. */
-  const reportOne = async (number, event) => {
+  const reportOne = async (number, event, { again = false } = {}) => {
     const data = await readPull(api, repo, number);
-    if (on(env.SESSIONLY_BACKFILL)) {
+    // An event that depends on what was read is given as a function of it.
+    if (typeof event === "function") event = event(data);
+    // Not for one this run has reported already (`again`): what it was when it was opened is with
+    // the server, and sent once more it would stand as what it is now if the report after it failed.
+    if (on(env.SESSIONLY_BACKFILL) && !again) {
       const then = await whenOpened(api, repo, data);
       if (then) {
         // As it was before any review: the server keeps the lines of the first
@@ -311,11 +437,84 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     log(`Reported ${report.repo}#${number}: ${attribution.now.agent_lines} of ${attribution.now.lines} added lines matched to a coding agent.`);
     return { data, report, attribution, answer };
   };
+  const payload = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
+  const which = wanted(env.SESSIONLY_PR_NUMBER || payload.pull_request?.number || payload.number);
+  if (!which) {
+    throw new Error(
+      "this run is not about a pull request; set the pr-number input to report one (7), several (20-60) or the latest (all)",
+    );
+  }
+  api ??= github(need("SESSIONLY_GITHUB_TOKEN", "the github-token input"), env.GITHUB_API_URL || undefined);
+  server ??= (method, path, body) => ask(url, token, method, path, body);
+  // What the organisation sets for every repository: here only what CI counts, asked when CI is read.
+  const policy = policyOnce(server, env, log, wait);
 
-  if (which.number === undefined) return runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy });
+  if (which.number === undefined) {
+    const many = runMany(env, which, { api, server, repo, host, reportOne, log, url, wait, policy });
+    if (env.GITHUB_EVENT_NAME !== "schedule") return many;
+    // Each night, say: these reports write no comment, and the ones whose figures they changed are behind.
+    // They are brought up to date here, as by a scheduled run that names no pull request.
+    let out;
+    let failure;
+    try {
+      out = await many;
+    } catch (err) {
+      failure = err;
+    }
+    const { refreshed } = await runRefresh(env, { api, server, repo, host, log, url, wait });
+    if (failure) throw failure;
+    out = { ...out, refreshed };
+    return out;
+  }
 
   const number = which.number;
-  const { data, report, attribution, answer } = await reportOne(number, eventName(env.GITHUB_EVENT_NAME, payload.action));
+  const event = eventName(env.GITHUB_EVENT_NAME, payload.action);
+  let { data, report, attribution, answer } = await reportOne(number, event);
+  const commenting = on(env.SESSIONLY_COMMENT ?? "true");
+  /** Write the figures on the pull request, and tell the server which they were. */
+  const post = async (text) => {
+    // Not over a comment another run wrote from later figures (a push while this one waited): that run says so itself.
+    const comment = await writeComment(api, repo, number, MARKER, text, { asOf: answer.reported_at });
+    // The server is told when the comment's figures were either way: the other run's word may not have reached it.
+    if (comment.did === "later") log("The comment another run wrote from later figures is left as it is.");
+    await commented(server, log, report.repo, number, true, comment.did === "later" ? comment.asOf : answer.reported_at, wait);
+  };
+  // Just opened, and its figures are to be written on it: the agent that opened it is likely still
+  // in the turn that wrote it, and its lines reach the server when that ends. The report above
+  // keeps the pull request as it was opened, and the comment is written from it at once, so that
+  // there is one whatever becomes of this run (stopped while it waits, it has said what it knew, and
+  // the scheduled run brings that up to date). After a while the pull request is read and reported
+  // again, and the comment says that. If that fails, it stays as the first report had it.
+  // Not where waiting can change nothing: no line to match, or every line matched already.
+  const unmatched = attribution.now.lines - attribution.now.agent_lines;
+  // From when it was opened, not from now: a run that waited for a runner, or is run again days after, waits the less.
+  const opened = Date.parse(data.pull.created_at ?? "");
+  const since = Number.isFinite(opened) ? Math.max(0, now() - opened) : 0;
+  let settle = commenting && event === "opened" && unmatched > 0 ? Math.max(0, settleFor - since) : 0;
+  if (settle > 0) {
+    try {
+      await post(render(report, attribution, url));
+    } catch (err) {
+      // The job may not write: waiting would bring no comment. It is tried once more below, and said there.
+      // Anything else is of this moment, and the comment is written after the wait all the same.
+      if (err?.status === 403 && !outOfRequests(err)) settle = 0;
+      else log(`The comment could not be written yet (${oneLine(err)}): it is written after the wait.`);
+    }
+  }
+  if (settle > 0) {
+    log(`Waiting ${Math.round(settle / 1000)} seconds before the comment is brought up to date: lines an agent wrote reach Sessionly when its turn ends (settle-seconds).`);
+    await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(settle);
+    try {
+      // Pushed to or closed while this run waited: that is what the report is of, and its comment says what review changed.
+      const head = data.pull.head?.sha;
+      const after = (read) => (read.pull.state !== "open" ? "closed" : read.pull.head?.sha !== head ? "synchronize" : "settled");
+      ({ data, report, attribution, answer } = await reportOne(number, after, { again: true }));
+      // Reported by another run meanwhile (a review): the server keeps that as what it was last, and the comment says it so.
+      if (typeof answer.event === "string" && answer.event !== report.event) report = { ...report, event: answer.event };
+    } catch (err) {
+      log(`::warning title=Sessionly::The pull request could not be reported again after waiting (${oneLine(err)}): the figures are as they were when it was opened.`);
+    }
+  }
   // What CI says of its head, of heads still pending, and of its merge commit: read once the
   // report is in, and never in the way of it. A problem is said, and fails the run only when asked to.
   let ci = null;
@@ -340,9 +539,9 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   // On unless switched off. The report has been sent by now: a comment that
   // cannot be written (the job was not given pull-requests: write) is said,
   // and takes nothing back.
-  if (on(env.SESSIONLY_COMMENT ?? "true")) {
+  if (commenting) {
     try {
-      await upsertComment(api, repo, number, MARKER, text, data.conversation);
+      await post(text);
     } catch (err) {
       const why = oneLine(err);
       log(
@@ -431,7 +630,7 @@ async function runMany(env, which, { api, server, repo, host, reportOne, log, ur
         break;
       }
       // The ones after it would get the same answer: they are left for a later run.
-      if (/GitHub answered (403|429) to .*rate limit/i.test(why)) {
+      if (outOfRequests(err)) {
         stopped = number;
         log(
           `::warning title=Sessionly::GitHub allows this run no more requests for now (${why}). ` +

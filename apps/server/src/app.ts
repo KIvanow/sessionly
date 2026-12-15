@@ -52,6 +52,10 @@ import {
   rematchPull,
   rematchPulls,
   pullsAddedTo,
+  MOST_COUNT,
+  pullCommented,
+  pullReported,
+  pullsStale,
   storePull,
   summarizePulls,
   type PullFilters,
@@ -135,6 +139,12 @@ export interface Accounts {
 }
 
 class BadRequest extends Error {}
+
+/** Whether a time is one there is: 30 February is read as a day in March, which is another. */
+const validTime = (at: string): boolean => {
+  const read = new Date(at);
+  return !Number.isNaN(read.getTime()) && read.toISOString().slice(0, 19) === at.slice(0, 19) && read.getUTCFullYear() >= 1970;
+};
 
 
 /** Thrown to undo what a request wrote, once its answer is already decided. */
@@ -371,7 +381,7 @@ const readsAsOne = (method: string, path: string): boolean =>
   method === "GET" && (/\/prs(?:\/[a-z]+){0,2}$/.test(path) || path === "/api/v1/inventory" || path === "/api/v1/compare");
 
 /** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
-const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy)$/ };
+const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci|\/comment)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy|\/stale)$/ };
 const PING = "/api/v1/ping";
 
 export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
@@ -896,7 +906,10 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const report = c.get("report");
     if (!report) throw new Error("the report was not checked");
     const attribution = await storePull(c.get("db"), report, options.hashKey);
-    return c.json({ stored: true, attribution, ci_pending: await ciPending(c.get("db"), report.repo, report.number) });
+    // `reported_at` is what a comment written from this answer is as of: the Action says it back (`PUT /prs/comment`).
+    // `event` is what the report is kept as, which the comment's words go by.
+    const reported = await pullReported(c.get("db"), report.repo, report.number);
+    return c.json({ stored: true, attribution, reported_at: reported?.at ?? null, event: reported?.event ?? report.event, ci_pending: await ciPending(c.get("db"), report.repo, report.number) });
   });
   // A merged pull request's agent lines counted again on the branch it was
   // merged into: the Action asks which are due, reads their files there, and
@@ -909,6 +922,27 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const repo = c.req.query("repo");
     if (!repo) throw new BadRequest("repo is required");
     return c.json({ due: await pullsDue(c.get("db"), repo.replace(/\/+$/, "")) });
+  });
+  // Pull requests whose comment no longer says what the server has, with what it is to say: a
+  // scheduled run of the Action rewrites those.
+  api.get("/prs/stale", async (c) => {
+    reportersOnly(c.get("principal"));
+    const repo = c.req.query("repo");
+    if (!repo) throw new BadRequest("repo is required");
+    return c.json({ stale: await pullsStale(c.get("db"), repo.replace(/\/+$/, "")) });
+  });
+  // The Action wrote a pull request's comment from figures as of a time the server gave it, or found none to rewrite.
+  api.put("/prs/comment", async (c) => {
+    reportersOnly(c.get("principal"));
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") throw new BadRequest("the body is not a JSON object");
+    if (typeof body.repo !== "string" || body.repo === "") throw new BadRequest("repo is required");
+    if (!Number.isInteger(body.number) || (body.number as number) < 1 || (body.number as number) > MOST_COUNT) throw new BadRequest("number must be a pull request number");
+    if (typeof body.written !== "boolean") throw new BadRequest("written must be true or false");
+    const asOf = body.as_of ?? null;
+    if (asOf !== null && (typeof asOf !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/.test(asOf) || !validTime(asOf))) throw new BadRequest("as_of must be a time the server gave");
+    const stored = await pullCommented(c.get("db"), body.repo.replace(/\/+$/, ""), body.number as number, body.written, asOf);
+    return stored ? c.json({ stored }) : c.json({ error: "no such pull request" }, 404);
   });
   api.put("/prs/after-merge", async (c) => {
     const report = c.get("afterMerge");

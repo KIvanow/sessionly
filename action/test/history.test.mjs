@@ -301,6 +301,8 @@ test("a scheduled run reads later commits after counting, and tells the server",
     GITHUB_STEP_SUMMARY: join(dir, "summary.md"),
     // CI is read in tests of its own (ci.test.mjs): not from these.
     SESSIONLY_CI: "false",
+    // Nor are comments brought up to date (action.test.mjs).
+    SESSIONLY_COMMENT: "false",
     SESSIONLY_OUTCOMES_SINCE: "2026-09-01",
   };
   writeFileSync(env.GITHUB_STEP_SUMMARY, "");
