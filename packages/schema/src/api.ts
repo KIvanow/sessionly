@@ -253,7 +253,8 @@ export interface Totals {
   /**
    * The active time of the sessions that have a cost figure, and the cost of
    * the sessions that have active time: the cost of an active hour is the
-   * second over the first, both then of the sessions with a cost and a time.
+   * second over the first in hours (`active_ms_with_cost / 3_600_000`), both
+   * then of the sessions with a cost and a time.
    */
   active_ms_with_cost: number;
   cost_usd_active: number;

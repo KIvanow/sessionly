@@ -111,7 +111,7 @@ function Headline({ total }: { total: Totals }) {
   const inPulls = total.in_pr_usd > 0 || total.closed_unmerged_usd > 0;
   // Over the sessions that have a cost figure: with none there is no cost to show, not a cost of zero.
   const rates = costRates(total);
-  const unpriced = total.sessions_without_cost;
+  const withoutCost = total.sessions_without_cost;
   // Half a cent or more of the cost is of sessions with no active time recorded (Cursor's): not in the hour.
   const idle = rates.hour !== null && total.cost_usd - total.cost_usd_active >= 0.005;
   return (
@@ -151,10 +151,10 @@ function Headline({ total }: { total: Totals }) {
         )}
         <span className="note">
           {estimated > 0 && `${count(estimated)} of ${counted(total.sessions, "session")} ${estimated === 1 ? "is an estimate" : "are estimates"}. `}
-          {unpriced > 0 &&
+          {withoutCost > 0 &&
             (rates.priced === 0
               ? "No session here has a cost figure. "
-              : `${counted(unpriced, "session has", "sessions have")} no cost figure, and ${unpriced === 1 ? "is" : "are"} left out of the cost of a session${rates.hour === null ? "" : " and of an active hour"}. `)}
+              : `${counted(withoutCost, "session has", "sessions have")} no cost figure, and ${withoutCost === 1 ? "is" : "are"} left out of the cost of a session${rates.hour === null ? "" : " and of an active hour"}. `)}
           {idle && "The active hour is the cost and the time of the sessions with active time recorded."}
         </span>
       </div>

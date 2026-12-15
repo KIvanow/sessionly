@@ -192,7 +192,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
           {count(data.cohort.sessions)} of {counted(data.cohort.sessions_before_controls, "session")} kept by{" "}
           {settings.common_users && settings.common_repos ? "these controls" : "this control"}. The same person or repository on each side
           compares more fairly, on fewer sessions.
-          {tertiles && sizes.length === 1 && " No task size is offered: none has a person, or a repository, with two of these agents on tasks of that size."}
+          {tertiles && sizes.length === 1 && ` No task size is offered: ${settings.common_users && settings.common_repos ? "these controls leave" : "this control leaves"} no session of any one size.`}
         </p>
       )}
       <details className="advanced">
