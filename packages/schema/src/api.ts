@@ -389,8 +389,10 @@ export interface Compare {
     lines_added_tertiles: [number, number] | null;
     /**
      * How many of those sessions are in each third as the dashboard cuts
-     * them, in whole lines: small, medium, large. One can be none, where
-     * many sessions added exactly as many lines. Null with no sessions.
+     * them, in whole lines (`sizeCuts`): small, medium, large. After
+     * `common_users` and `common_repos`, applied to the sessions of each
+     * size alone, as choosing the size would. One can be none, where many
+     * sessions added exactly as many lines. Null with no sessions.
      */
     lines_added_sizes: [number, number, number] | null;
     /** The agents of the sessions before `tools` and the size filter, in name order. */

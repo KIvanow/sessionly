@@ -80,7 +80,7 @@ test("repository names", () => {
 });
 
 test("the cost series is continuous and switches to weeks for long ranges", () => {
-  const day = (key: string, cost_usd: number) => ({ key, cost_usd, sessions: 1 });
+  const day = (key: string, cost_usd: number) => ({ key, cost_usd, sessions: 1, sessions_without_cost: 0 });
   const days = f.costSeries([day("2026-11-03", 2), day("2026-11-01", 1), day("(unknown)", 9)]);
   assert.deepEqual(
     days.map((b) => [b.start, b.cost_usd, b.sessions, b.span]),
@@ -224,10 +224,13 @@ test("a session and an active hour cost what the sessions with a cost figure did
   assert.deepEqual(f.costRates({ ...none, sessions: 0, sessions_without_cost: 0 }), { priced: 0, session: null, hour: null });
   // and no hour where they have no active time
   assert.deepEqual(f.costRates({ ...total, active_ms_with_cost: 0, cost_usd_active: 0 }), { priced: 10, session: 5, hour: null });
+  // a server from before it told the two apart: all the cost over all the active time, as it was
+  assert.deepEqual(f.costRates({ cost_usd: 50, sessions: 20, sessions_without_cost: 10, active_ms: 5 * 3_600_000 }), { priced: 10, session: 5, hour: 10 });
 });
 
 test("a column of the cost chart whose sessions all lack a cost figure has no cost, not one of nothing", () => {
   const day = (key: string, cost_usd: number, sessions: number, sessions_without_cost: number) => ({ key, cost_usd, sessions, sessions_without_cost });
   const [first, gap, last] = f.costSeries([day("2026-11-01", 0, 3, 3), day("2026-11-03", 4, 2, 1)]);
   assert.deepEqual([first!, gap!, last!].map((b) => [b.sessions_without_cost, f.groupCost(b)]), [[3, "–"], [0, "$0.00"], [1, "$4.00"]]);
+  assert.deepEqual([first!, gap!, last!].map(f.unpriced), [true, false, false]);
 });

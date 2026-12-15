@@ -167,7 +167,7 @@ export async function compareSessions(
   if (tertiles) {
     const [low, high] = sizeCuts(tertiles).map((cut) => `$${unsized.params.push(cut)}::double precision`);
     const among = (column: string) =>
-      `(SELECT count(DISTINCT o.source) FROM sized o WHERE o.size = s.size AND o.${column} = s.${column}) >= 2`;
+      `(s.size, s.${column}) IN (SELECT size, ${column} FROM sized GROUP BY 1, 2 HAVING count(DISTINCT source) >= 2)`;
     const controlled = [asked.common_users && among("owner_email"), asked.common_repos && among("repo")].filter(Boolean);
     const counted = await db.query<{ size: unknown; n: unknown }>(
       `WITH sized AS (

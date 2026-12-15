@@ -193,7 +193,7 @@ function Headline({ total }: { total: Totals }) {
             label="Agent lines still there"
             value={percent(linesKept(total.rewrite))}
             part={linesKept(total.rewrite)}
-            note={`of ${compact(total.rewrite.lines_added)} tracked lines, as last measured; none at 7 days yet`}
+            note={`of ${compact(total.rewrite.lines_added)} tracked ${total.rewrite.lines_added === 1 ? "line" : "lines"}, as last measured; none at 7 days yet`}
           />
         )}
       </div>

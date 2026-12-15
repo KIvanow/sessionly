@@ -129,8 +129,12 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
         Task size
         <select
           value={size ?? "custom"}
-          disabled={!tertiles && size === "any"}
-          title="Lines added in a session, by the thirds of these sessions that added any: not sizes anyone chose. One that added none is in Any size only."
+          disabled={sizes.length === 1 && size === "any"}
+          title={
+            tertiles && sizes.length === 1
+              ? "No size leaves a session under the controls chosen: nobody, or no repository, has two of these agents on tasks of one size."
+              : "Lines added in a session, by the thirds of these sessions that added any: not sizes anyone chose. One that added none is in Any size only."
+          }
           onChange={(e) => set(sizeBounds(e.target.value as Size, tertiles))}
         >
           {tertiles
