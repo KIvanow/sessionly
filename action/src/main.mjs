@@ -243,9 +243,20 @@ async function asked(server, wait, method, path, body) {
  * that job's inputs. Only a comment that is there: where there is none, the
  * server is told, and does not name the pull request again. A scheduled run
  * does this, unless `comment` is off. A server from before this is not
- * asked twice.
+ * asked twice. It fails nothing: a problem is said as a warning, and what
+ * the run did besides stands.
  */
-async function runRefresh(env, { api, server, repo, host, log, url, wait }) {
+async function runRefresh(env, deps) {
+  // Never in the way of the run: what else it did stands, and the comments are named again at the next one.
+  try {
+    return await refresh(env, deps);
+  } catch (err) {
+    deps.log(`::warning title=Sessionly::Comments were not brought up to date (${oneLine(err)}). They are at the next scheduled run.`);
+    return { refreshed: [] };
+  }
+}
+
+async function refresh(env, { api, server, repo, host, log, url, wait }) {
   if (!on(env.SESSIONLY_COMMENT ?? "true")) return { refreshed: [] };
   const name = `${host}/${repo}`;
   let stale;
@@ -368,15 +379,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     // And the comments that are behind what the server has: a session's lines arrived after they
     // were written, and nothing has written them again. Only a run started by a schedule.
     let refreshed = [];
-    if (env.GITHUB_EVENT_NAME === "schedule") {
-      try {
-        ({ refreshed } = await runRefresh(env, { api, server, repo, host, log, url, wait }));
-      } catch (err) {
-        const why = `comments were not brought up to date: ${err.message ?? err}`;
-        if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
-        failure ??= Object.assign(new Error(why), { status: err.status });
-      }
-    }
+    if (env.GITHUB_EVENT_NAME === "schedule") ({ refreshed } = await runRefresh(env, { api, server, repo, host, log, url, wait }));
     if (failure) throw failure;
     return { ...counts, outcomes, ci, refreshed };
   }
@@ -458,15 +461,9 @@ export async function run(env, { api, deliver = send, server, log = console.log,
     } catch (err) {
       failure = err;
     }
-    try {
-      const { refreshed } = await runRefresh(env, { api, server, repo, host, log, url, wait });
-      if (out) out = { ...out, refreshed };
-    } catch (err) {
-      const why = `comments were not brought up to date: ${err.message ?? err}`;
-      if (failure) log(`::warning title=Sessionly::${oneLine(why)}`);
-      failure ??= Object.assign(new Error(why), { status: err.status });
-    }
+    const { refreshed } = await runRefresh(env, { api, server, repo, host, log, url, wait });
     if (failure) throw failure;
+    out = { ...out, refreshed };
     return out;
   }
 

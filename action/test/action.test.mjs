@@ -1308,6 +1308,22 @@ test("a scheduled run brings up to date the comments that are behind, from the f
   const quiet = [];
   assert.deepEqual((await run(scheduled(), { ...old, log: (line) => quiet.push(line) })).refreshed, []);
   assert.ok(!quiet.some((line) => line.startsWith("::")));
+  // One that cannot answer, or GitHub refusing more requests, is a warning and fails nothing: the run did the rest.
+  const down = world([behind(7)], { refuse: 503 });
+  const unanswered = [];
+  const after = await run(scheduled({ SESSIONLY_FAIL_ON_ERROR: "true" }), { ...down, wait: async () => {}, log: (line) => unanswered.push(line) });
+  assert.deepEqual(after.refreshed, []);
+  assert.equal(down.asked.filter((path) => path.includes("/prs/stale")).length, 3);
+  assert.equal(unanswered.filter((line) => /^::warning title=Sessionly::Comments were not brought up to date \(the Sessionly server answered 503/.test(line)).length, 1);
+  const limited = world([behind(7), behind(12)], { comments: comment });
+  const github = limited.api.request;
+  limited.api.request = async (method, path, body) => {
+    if (method === "GET" && path.includes("/issues/")) throw Object.assign(new Error(`GitHub answered 403 to GET ${path}: API rate limit exceeded`), { status: 403, rateLimited: true });
+    return github(method, path, body);
+  };
+  const stopped = [];
+  assert.deepEqual((await run(scheduled({ SESSIONLY_FAIL_ON_ERROR: "true" }), { ...limited, log: (line) => stopped.push(line) })).refreshed, []);
+  assert.ok(stopped.some((line) => /^::warning title=Sessionly::Comments were not brought up to date \(GitHub allows this run no more requests.*#7/.test(line)));
 
   // A job that may not write stops at the first: said once, and the server is told of none, so each is named again once it may.
   const refusing = (status, text) => {

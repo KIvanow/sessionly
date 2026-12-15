@@ -52,8 +52,10 @@ jobs:
       # anyone (see "Showing a repository in another organisation" in the docs),
       # where there is a token for it. First, so that it is of the pull request as
       # it was opened: the step after it waits before it writes the comment,
-      # which is the only one.
+      # which is the only one. Its failing must not keep the report and the
+      # comment of the step after it from this repository's own organisation.
       - if: env.DEMO_TOKEN != ''
+        continue-on-error: true
         uses: KIvanow/sessionly/action@79eeef48b103068927734acf5be21c36c66ec5d9 # Action 0.5.0, 29 November 2026
         with:
           url: https://app.sessionly.dev

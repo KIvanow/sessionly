@@ -143,7 +143,8 @@ the [Action](pull-requests.md) and a `ci` token of that organisation (`comment: 
 the pull request gets one comment). Put that step before the one that writes the comment:
 the commenting step [waits](pull-requests.md#when-the-comment-is-written) when a pull request
 is opened, and a step after it would report the pull request as opened three minutes late,
-with whatever was pushed meanwhile. The server keeps such a report without the files under
+with whatever was pushed meanwhile. Give the second organisation's step
+`continue-on-error: true`, so that its failing does not skip the step after it. The server keeps such a report without the files under
 `SESSIONLY_DEMO_HIDE`, and without where a comment on one of them is. When that setting
 changes, what it hides now is taken out of the pull requests already kept there at the next
 import: their files as first and
