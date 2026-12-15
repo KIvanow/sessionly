@@ -3014,8 +3014,17 @@ test("pull requests whose comment is behind what the server has are named as sta
   assert.deepEqual(await stale(), []);
   assert.equal((await commented(1, { as_of: again.reported_at })).status, 200);
   assert.deepEqual(await stale(), [1]);
-  // With no time said, as of its latest report.
+  // With no time said, as of its latest report: also one that changed the figures itself, and not as of what arrived since.
   assert.equal((await commented(1)).status, 200);
+  assert.deepEqual(await stale(), []);
+  assert.equal((await reported(1, "manual", { files: [file("late.ts", 1, 2, 3, 4, 5)] })).status, 200);
+  assert.equal((await commented(1)).status, 200);
+  assert.deepEqual(await stale(), []);
+  assert.equal((await upload("late-1", [1, 2, 3, 4, 5])).status, 200);
+  assert.equal((await commented(1)).status, 200);
+  assert.deepEqual(await stale(), [1]);
+  assert.equal((await upload("late-1", [1, 2, 3])).status, 200);
+  await written(1, "synchronize", more);
   assert.deepEqual(await stale(), []);
   // Found to have no comment: not named again, whatever arrives.
   assert.equal((await upload("late-1", [1, 2, 3, 4])).status, 200);

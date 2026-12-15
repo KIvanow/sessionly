@@ -232,7 +232,8 @@ function saidAsOf(comment) {
  * a later one is from later figures, and is left as it is. GitHub's own time
  * for a comment cannot tell that: it is when it was written, which is always
  * after its figures, and by another clock. With `create` false, no comment
- * is written where there is none.
+ * is written where there is none. A second one that two runs writing at
+ * once would leave is taken back.
  *
  * Answers what became of it: `none` there, `later` (with the comment's own
  * `asOf`), `same` for one that said this already, else `written`.
@@ -243,8 +244,14 @@ export async function writeComment(api, repo, number, marker, body, { asOf, crea
   const mine = (await all(api, `/repos/${repo}/issues/${number}/comments`)).find((c) => c.body?.includes(marker));
   if (!mine) {
     if (!create) return { did: "none" };
-    await api.request("POST", `/repos/${repo}/issues/${number}/comments`, { body: whole });
-    return { did: "written" };
+    const made = await api.request("POST", `/repos/${repo}/issues/${number}/comments`, { body: whole });
+    if (made?.id == null) return { did: "written" };
+    // Two runs can each find none and each write one. The first written is the one every run finds
+    // from then on: this one's is taken back, and that one brought up to date like any other.
+    const first = (await all(api, `/repos/${repo}/issues/${number}/comments`)).find((c) => c.body?.includes(marker));
+    if (!first || first.id === made.id) return { did: "written" };
+    await api.request("DELETE", `/repos/${repo}/issues/comments/${made.id}`);
+    return writeComment(api, repo, number, marker, body, { asOf, create: false });
   }
   const theirs = saidAsOf(mine);
   if (at && theirs && theirs > at) return { did: "later", asOf: theirs };

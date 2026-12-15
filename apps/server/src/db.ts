@@ -1153,8 +1153,8 @@ const MIGRATIONS: string[] = [
    FOR EACH ROW EXECUTE FUNCTION sessions_context()`,
   // What a pull request's comment on GitHub says, as the Action tells it: `comment_at` is when the
   // figures it was written from were the server's (the report clock of a report, or when the server
-  // handed them out), null with no comment that is known of. `attribution_at` is when matching again
-  // last changed the figures. A comment is behind when either that or a report is later than it.
+  // handed them out), null with no comment that is known of. `attribution_at` is when the figures
+  // were last changed, by matching again or by a report. A comment is behind when that is later than it.
   `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz, ADD COLUMN attribution_at timestamptz`,
 ];
 

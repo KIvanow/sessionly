@@ -610,8 +610,9 @@ is opened would say none of its lines is an agent's. Two things keep the comment
 that way:
 
 - **A wait when it is opened.** The pull request is reported at once, as it was opened. The run
-  then waits `settle-seconds` (180 unless you say otherwise), reads and reports it again, and
-  writes the comment from that second report. The job's runner is kept for those three
+  then waits until `settle-seconds` (180 unless you say otherwise) after it was opened, reads
+  and reports it again, and writes the comment from that second report. Time the run spent
+  waiting for a runner counts, and a run started again long after does not wait. The job's runner is kept for those three
   minutes, on that one event only: a push, a review or a merge is reported and written at
   once. There is no wait where it can change nothing: the first report matched every line, or
   found none to match. `settle-seconds: 0` writes the comment at once, as versions before

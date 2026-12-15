@@ -321,7 +321,9 @@ function fakeGithub(comments = []) {
 }
 
 /** A run that asks no network for a server the test gave none for: the address of `environment` is no server's. */
-const run = (env, deps = {}) => runAction(env, deps.server || !/sessionly\.example\.com/.test(env.SESSIONLY_URL ?? "") ? deps : { ...deps, server: async () => ({}) });
+// And the pull request is just opened, unless a test says when it is: the wait is from then.
+const run = (env, deps = {}) =>
+  runAction(env, { now: () => Date.parse(PULL.created_at), ...(deps.server || !/sessionly\.example\.com/.test(env.SESSIONLY_URL ?? "") ? deps : { ...deps, server: async () => ({}) }) });
 
 function environment(extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sessionly-action-"));
@@ -410,6 +412,18 @@ test("the figures are posted as one comment, kept up to date rather than repeate
   };
   await run(environment(), { api: raced, deliver, log() {} });
   assert.deepEqual(writes(raced), ["PATCH /repos/acme/web/issues/comments/43"]);
+  // Two runs that each found none and each wrote one: the second written is taken back, and the first brought up to date.
+  const twice = fakeGithub();
+  const github = twice.request;
+  let wrote = false;
+  twice.request = async (method, path, body) => {
+    const answered = await github(method, path, body);
+    if (method === "POST") return ((wrote = true), { id: 51 });
+    if (method !== "GET" || !path.includes("/issues/")) return answered;
+    return wrote ? [{ id: 50, body: `${MARKER}\nthe other run's figures` }, { id: 51, body: text }] : [];
+  };
+  await run(environment(), { api: twice, deliver, log() {} });
+  assert.deepEqual(writes(twice), ["POST /repos/acme/web/issues/7/comments", "DELETE /repos/acme/web/issues/comments/51", "PATCH /repos/acme/web/issues/comments/50"]);
 });
 
 test("a job that may not comment still reports, and says what to change", async () => {
@@ -1000,6 +1014,13 @@ test("a pull request just opened is reported at once and again after a wait, and
   const long = world();
   await run(environment({ SESSIONLY_SETTLE_SECONDS: "86400" }), { ...long, log() {} });
   assert.deepEqual(long.waited, [[900_000, 1]]);
+  // From when it was opened: a run that waited a minute for a runner waits the rest, and one run again long after not at all.
+  const queued = world();
+  await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...queued, now: () => Date.parse(PULL.created_at) + 60_000, log() {} });
+  assert.deepEqual(queued.waited, [[120_000, 1]]);
+  const rerun = world();
+  await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...rerun, now: () => Date.parse(PULL.created_at) + 600_000, log() {} });
+  assert.deepEqual([rerun.sent, rerun.waited], [["opened"], []]);
   for (const name of ["pull_request", "pull_request_review", "schedule"]) {
     const wrong = world();
     await assert.rejects(run(environment({ SESSIONLY_SETTLE_SECONDS: "soon", GITHUB_EVENT_NAME: name }), { ...wrong, log() {} }), /the settle-seconds input is not a number of seconds: soon/);
@@ -1038,8 +1059,10 @@ test("a pull request just opened is reported at once and again after a wait, and
     await run(environment(), { ...asking, server, log: (line) => lines.push(line) });
     assert.equal(lines.some((line) => /was not told of the comment on #7/.test(line)), said);
     assert.equal(tried, status === 404 || status === 400 ? 1 : 3, `${status}`);
-    assert.deepEqual(asking.waited.map(([ms]) => ms), tried === 3 ? [2000, 2000] : []);
-    assert.ok(!lines.some((line) => line.startsWith("::")));
+    // A busy one for as long as it says, a minute where it says nothing.
+    assert.deepEqual(asking.waited.map(([ms]) => ms), tried === 3 ? (status === 429 ? [60_000, 60_000] : [2000, 2000]) : []);
+    assert.equal(lines.filter((line) => line.startsWith("::")).length, said ? 1 : 0);
+    assert.ok(!lines.some((line) => line.startsWith("::error")));
   }
   // What it was when it was opened is sent once, before the first report, and not again after the wait.
   const backfilled = world();
@@ -1174,6 +1197,13 @@ test("a scheduled run brings up to date the comments that are behind, from the f
     assert.equal(writes(unsaid.api).length, 1);
   }
 
+  // With few requests left of the hour, none is spent here: they are for the runs that report.
+  const spent = world([behind(7), behind(12)], { comments: comment });
+  spent.api.remaining = 50;
+  const few = [];
+  await run(scheduled(), { ...spent, log: (line) => few.push(line) });
+  assert.deepEqual([spent.api.calls, spent.told, few.filter((line) => /^::notice.*few more requests.*#7/.test(line)).length], [[], [], 1]);
+
   // None behind: nothing is read or written. Nor is the server asked when no comment is kept.
   const none = world([]);
   assert.deepEqual((await run(scheduled(), { ...none, log() {} })).refreshed, []);
@@ -1192,8 +1222,7 @@ test("a scheduled run brings up to date the comments that are behind, from the f
   assert.deepEqual((await run(scheduled(), { ...old, log: (line) => quiet.push(line) })).refreshed, []);
   assert.ok(!quiet.some((line) => line.startsWith("::")));
 
-  // A job that may not write says so once, and the server is told of none, so each is named again once it may.
-  // The rest are still tried: one refused alone (a locked conversation) must not keep the others behind.
+  // A job that may not write stops at the first: said once, and the server is told of none, so each is named again once it may.
   const refusing = (status, text) => {
     const made = world([behind(7), behind(12)], { comments: comment });
     const request = made.api.request;
@@ -1206,10 +1235,14 @@ test("a scheduled run brings up to date the comments that are behind, from the f
   const readOnly = refusing(403, '{"message":"Resource not accessible by integration"}');
   const notices = [];
   await run(scheduled(), { ...readOnly, log: (line) => notices.push(line) });
-  assert.deepEqual([readOnly.api.calls.filter(([method]) => method === "GET").length, readOnly.told], [2, []]);
+  assert.deepEqual([readOnly.api.calls.filter(([method]) => method === "GET").length, readOnly.told], [1, []]);
   const told = notices.filter((line) => line.startsWith("::"));
   assert.equal(told.length, 1);
   assert.match(told[0], /^::notice title=Sessionly::The figures of #7 changed since its comment was written.*Give the scheduled job `pull-requests: write`, or set `comment: false` there\.$/);
+  // One refused alone (a locked conversation) does not keep the others behind.
+  const locked = refusing(403, '{"message":"Unable to update comment on a locked issue"}');
+  await run(scheduled(), { ...locked, log() {} });
+  assert.equal(locked.api.calls.filter(([method]) => method === "GET").length, 2);
   // Anything else is that comment's alone: the next is still tried, and the ones that failed are named again at the next run.
   const flaky = refusing(502, "Bad Gateway");
   const warned = [];

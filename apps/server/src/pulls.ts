@@ -1609,10 +1609,12 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
          .map((name) => `${name} = ${set(name)}`)
          .join(", ")},
        updated_at = clock_timestamp(), matched_at = clock_timestamp(), -- the report clock: see recordReport
-       -- when what a comment says became other than it was, as matching again keeps it (rematchPull)
+       -- when what a comment says became other than it was, as matching again keeps it (rematchPull): by when
+       -- this statement began, which is never after the report clock beside it, so that a comment written
+       -- from this report is not behind as it is written
        attribution_at = CASE WHEN pull_requests.attribution IS DISTINCT FROM EXCLUDED.attribution
                                OR pull_requests.files_without_diff IS DISTINCT FROM EXCLUDED.files_without_diff
-                             THEN clock_timestamp() ELSE pull_requests.attribution_at END`,
+                             THEN statement_timestamp() ELSE pull_requests.attribution_at END`,
     Object.values(columns),
   );
   // Closing without merging, or opening again, changes what its lines take from other pull requests.
@@ -2336,13 +2338,11 @@ export async function pullsStale(db: OrgDb, repo: string): Promise<StalePull[]> 
 
 /**
  * When a pull request's figures were last reported, to the microsecond: what
- * a comment written from that report's answer is as of. Not before the
- * report changed them (`attribution_at`, set a moment apart from the report's
- * own clock), or the comment would be behind as it is written.
+ * a comment written from that report's answer is as of.
  */
 export async function pullReportedAt(db: OrgDb, repo: string, number: number): Promise<string | null> {
   const [row] = await db.query(
-    `SELECT ${exactly("greatest(updated_at, attribution_at)")} AS at FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`,
+    `SELECT ${exactly("updated_at")} AS at FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`,
     [db.orgId, repo, number],
   );
   return row ? String(row.at) : null;
@@ -2360,7 +2360,7 @@ export async function pullReportedAt(db: OrgDb, repo: string, number: number): P
  */
 export async function pullCommented(db: OrgDb, repo: string, number: number, written: boolean, asOf: string | null): Promise<boolean> {
   const rows = await db.query(
-    `UPDATE pull_requests SET comment_at = CASE WHEN $4::boolean THEN least(coalesce($5::timestamptz, greatest(updated_at, attribution_at)), clock_timestamp()) END
+    `UPDATE pull_requests SET comment_at = CASE WHEN $4::boolean THEN least(coalesce($5::timestamptz, updated_at), clock_timestamp()) END
      WHERE org_id = $1 AND repo = $2 AND number = $3 RETURNING number`,
     [db.orgId, repo, number, written, asOf],
   );

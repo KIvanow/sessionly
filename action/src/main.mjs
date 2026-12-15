@@ -7,7 +7,7 @@ import { branchFor, filesAt, github, listPulls, readPull, writeComment } from ".
 import { fileHashes, ignoring } from "./lines.mjs";
 import { gitIn } from "./history.mjs";
 import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs";
-import { runOutcomes } from "./outcomes.mjs";
+import { RATE_FLOOR, runOutcomes, TRIES, waitOf } from "./outcomes.mjs";
 import { policyOnce } from "./policy.mjs";
 import { fromBefore, oneLine } from "./said.mjs";
 import { buildReport, isSha, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
@@ -199,8 +199,9 @@ const outOfRequests = (err) => err?.rateLimited === true || /GitHub answered (40
 /** No more comments than this are brought up to date in one scheduled run: each takes a request to GitHub for its comments and one to rewrite it. */
 export const MOST_REFRESHED = 20;
 
-// The pause before the server is told of a comment again.
+// The pause before the server is told of a comment again, and the longest one where it says how long (when busy).
 const TOLD_AGAIN_AFTER = 2000;
+const TOLD_AGAIN_AT_MOST = 60_000;
 
 /**
  * Tell the server what became of a pull request's comment: written from
@@ -208,8 +209,8 @@ const TOLD_AGAIN_AFTER = 2000;
  * goes by this when it names the ones whose comment is behind
  * (`GET /prs/stale`). Never in the way of the run: a server from before this
  * has no such address. One that does not answer, or is busy, is asked twice
- * more after a pause, since a comment it was never told of is one it never
- * names.
+ * more after a pause (as long as it says, a minute at most), since a comment
+ * it was never told of is one it never names: said as a warning then.
  */
 async function commented(server, log, repo, number, written, asOf, wait) {
   for (let tries = 1; ; tries += 1) {
@@ -218,11 +219,12 @@ async function commented(server, log, repo, number, written, asOf, wait) {
       return;
     } catch (err) {
       if (fromBefore(err)) return;
-      if (tries < 3 && (err?.status === 429 || !(err?.status >= 400 && err.status < 500))) {
-        await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(TOLD_AGAIN_AFTER);
+      if (tries < TRIES && (err?.status === 429 || !(err?.status >= 400 && err.status < 500))) {
+        const pause = err?.status === 429 ? Math.min(waitOf(err.retryAfter), TOLD_AGAIN_AT_MOST) : TOLD_AGAIN_AFTER;
+        await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(pause);
         continue;
       }
-      log(`Sessionly was not told of the comment on #${number} (${oneLine(err)}): a scheduled run may not bring it up to date.`);
+      log(`::warning title=Sessionly::Sessionly was not told of the comment on #${number} (${oneLine(err)}): a scheduled run may not bring it up to date before the pull request is reported again.`);
       return;
     }
   }
@@ -252,27 +254,27 @@ async function runRefresh(env, { api, server, repo, host, log, url, wait }) {
   }
   if (!Array.isArray(stale)) return { refreshed: [] };
   const refreshed = [];
-  let refused = false;
   for (const pull of stale.slice(0, MOST_REFRESHED)) {
     const number = pull?.number;
     if (!Number.isSafeInteger(number) || !pull.attribution?.now) continue;
+    // What is left of this hour's requests is for the runs that report: the rest are named again at the next run.
+    if (api.remaining !== undefined && api.remaining < RATE_FLOOR) {
+      log(`::notice title=Sessionly::GitHub allows this run few more requests for now: the comment of #${number} and of the ones after it are brought up to date at the next scheduled run.`);
+      break;
+    }
     let comment;
     try {
       const text = render({ event: pull.event, files_without_diff: pull.files_without_diff ?? 0 }, pull.attribution, url);
       comment = await writeComment(api, repo, number, MARKER, text, { asOf: pull.as_of, create: false });
     } catch (err) {
       if (outOfRequests(err)) throw new Error(`GitHub allows this run no more requests for now (${oneLine(err)}): the comment of #${number} and of the ones after it were not brought up to date`);
-      if (err.status === 403) {
-        // The job may not write, or this one's conversation is locked: said once, and the rest are tried,
-        // since one that is refused must not keep the others behind. They are named again at the next run.
-        if (!refused) {
-          log(
-            `::notice title=Sessionly::The figures of #${number} changed since its comment was written, and the comment could not be brought up to date (${oneLine(err)}). ` +
-              "Give the scheduled job `pull-requests: write`, or set `comment: false` there.",
-          );
-        }
-        refused = true;
-        continue;
+      if (err.status === 403 && /not accessible by integration/i.test(oneLine(err))) {
+        // The job may not write, and the rest would be answered the same: said once. They are named again at the next run.
+        log(
+          `::notice title=Sessionly::The figures of #${number} changed since its comment was written, and the comment could not be brought up to date (${oneLine(err)}). ` +
+            "Give the scheduled job `pull-requests: write`, or set `comment: false` there.",
+        );
+        break;
       }
       // This one only: it is named again at the next run.
       log(`::warning title=Sessionly::The comment of #${number} could not be brought up to date (${oneLine(err)}).`);
@@ -292,7 +294,7 @@ async function runRefresh(env, { api, server, repo, host, log, url, wait }) {
  * One run. `env` is the process environment; `api`, `deliver` and `server`
  * can be replaced, which is how the tests run it without a network.
  */
-export async function run(env, { api, deliver = send, server, log = console.log, git, wait } = {}) {
+export async function run(env, { api, deliver = send, server, log = console.log, git, wait, now = Date.now } = {}) {
   const need = (name, what) => {
     if (!env[name]) throw new Error(`${what} is missing`);
     return env[name];
@@ -451,15 +453,18 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   // is what the comment says. If that fails, the comment says what the first report did.
   // Not where waiting can change nothing: no line to match, or every line matched already.
   const unmatched = attribution.now.lines - attribution.now.agent_lines;
-  const settle = on(env.SESSIONLY_COMMENT ?? "true") && event === "opened" && unmatched > 0 ? settleFor : 0;
+  // From when it was opened, not from now: a run that waited for a runner, or is run again days after, waits the less.
+  const opened = Date.parse(data.pull.created_at ?? "");
+  const since = Number.isFinite(opened) ? Math.max(0, now() - opened) : 0;
+  const settle = on(env.SESSIONLY_COMMENT ?? "true") && event === "opened" && unmatched > 0 ? Math.max(0, settleFor - since) : 0;
   if (settle > 0) {
-    log(`Waiting ${settle / 1000} seconds before the figures are written: lines an agent wrote reach Sessionly when its turn ends (settle-seconds).`);
+    log(`Waiting ${Math.round(settle / 1000)} seconds before the figures are written: lines an agent wrote reach Sessionly when its turn ends (settle-seconds).`);
     await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(settle);
     try {
       // Pushed to or closed while this run waited: that is what the report is of, and its comment says what review changed.
       const head = data.pull.head?.sha;
-      const now = (read) => (read.pull.state !== "open" ? "closed" : read.pull.head?.sha !== head ? "synchronize" : "settled");
-      ({ data, report, attribution, answer } = await reportOne(number, now, { again: true }));
+      const after = (read) => (read.pull.state !== "open" ? "closed" : read.pull.head?.sha !== head ? "synchronize" : "settled");
+      ({ data, report, attribution, answer } = await reportOne(number, after, { again: true }));
     } catch (err) {
       log(`::warning title=Sessionly::The pull request could not be reported again after waiting (${oneLine(err)}): the figures are as they were when it was opened.`);
     }
