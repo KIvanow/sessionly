@@ -248,9 +248,14 @@ export async function writeComment(api, repo, number, marker, body, { asOf, crea
     if (made?.id == null) return { did: "written" };
     // Two runs can each find none and each write one. The first written is the one every run finds
     // from then on: this one's is taken back, and that one brought up to date like any other.
-    const first = (await all(api, `/repos/${repo}/issues/${number}/comments`)).find((c) => c.body?.includes(marker));
-    if (!first || first.id === made.id) return { did: "written" };
-    await api.request("DELETE", `/repos/${repo}/issues/comments/${made.id}`);
+    // Never in the way of what was done: the comment is written, whatever becomes of looking for another.
+    try {
+      const first = (await all(api, `/repos/${repo}/issues/${number}/comments`)).find((c) => c.body?.includes(marker));
+      if (!first || first.id === made.id) return { did: "written" };
+      await api.request("DELETE", `/repos/${repo}/issues/comments/${made.id}`);
+    } catch {
+      return { did: "written" };
+    }
     return writeComment(api, repo, number, marker, body, { asOf, create: false });
   }
   const theirs = saidAsOf(mine);

@@ -424,6 +424,19 @@ test("the figures are posted as one comment, kept up to date rather than repeate
   };
   await run(environment(), { api: twice, deliver, log() {} });
   assert.deepEqual(writes(twice), ["POST /repos/acme/web/issues/7/comments", "DELETE /repos/acme/web/issues/comments/51", "PATCH /repos/acme/web/issues/comments/50"]);
+  // Looking for the other one failing takes nothing back: the comment is written, and the server is told of it.
+  const blip = fakeGithub();
+  const plain = blip.request;
+  let posted = false;
+  blip.request = async (method, path, body) => {
+    if (posted && method === "GET" && path.includes("/issues/")) throw Object.assign(new Error("GitHub answered 502 to GET: Bad Gateway"), { status: 502 });
+    const answered = await plain(method, path, body);
+    return method === "POST" ? ((posted = true), { id: 51 }) : answered;
+  };
+  const heard = [];
+  const lines = [];
+  await run(environment(), { api: blip, deliver, server: async (method, path, body) => (heard.push([path, body.written]), {}), log: (line) => lines.push(line) });
+  assert.deepEqual([writes(blip), heard, lines.filter((line) => line.startsWith("::"))], [["POST /repos/acme/web/issues/7/comments"], [["/prs/comment", true]], []]);
 });
 
 test("a job that may not comment still reports, and says what to change", async () => {
