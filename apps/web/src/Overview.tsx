@@ -112,6 +112,8 @@ function Headline({ total }: { total: Totals }) {
   // Over the sessions that have a cost figure: with none there is no cost to show, not a cost of zero.
   const rates = costRates(total);
   const unpriced = total.sessions_without_cost;
+  // Half a cent or more of the cost is of sessions with no active time recorded (Cursor's): not in the hour.
+  const idle = rates.hour !== null && total.cost_usd - total.cost_usd_active >= 0.005;
   return (
     <section className="headline" aria-label="Totals">
       <div className="hero">
@@ -151,8 +153,9 @@ function Headline({ total }: { total: Totals }) {
           {estimated > 0 && `${count(estimated)} of ${counted(total.sessions, "session")} ${estimated === 1 ? "is an estimate" : "are estimates"}. `}
           {unpriced > 0 &&
             (rates.priced === 0
-              ? "No session here has a cost figure."
-              : `${counted(unpriced, "session has", "sessions have")} no cost figure, and ${unpriced === 1 ? "is" : "are"} left out of the cost of a session${rates.hour === null ? "" : " and of an active hour"}.`)}
+              ? "No session here has a cost figure. "
+              : `${counted(unpriced, "session has", "sessions have")} no cost figure, and ${unpriced === 1 ? "is" : "are"} left out of the cost of a session${rates.hour === null ? "" : " and of an active hour"}. `)}
+          {idle && "The active hour is the cost and the time of the sessions with active time recorded."}
         </span>
       </div>
       <div className="tiles">
@@ -447,7 +450,7 @@ function LaterCells({ group }: { group: Totals }) {
       <td
         className="num"
         title={
-          `${count(group.outcomes_7d.fix_commits)} fix commits, ${count(group.outcomes_7d.likely_fix_commits)} of them likely fixes of the agent's lines` +
+          `${counted(group.outcomes_7d.fix_commits, "fix commit")}, ${count(group.outcomes_7d.likely_fix_commits)} of them ${group.outcomes_7d.likely_fix_commits === 1 ? "a likely fix" : "likely fixes"} of the agent's lines` +
           (fixedPerThousand(group.outcomes_7d) ? `; ${fixedPerThousand(group.outcomes_7d)}` : "") +
           (fixesBy(group.outcomes_7d) ? `; ${fixesBy(group.outcomes_7d)} (agents' sessions on the same machine)` : "")
         }

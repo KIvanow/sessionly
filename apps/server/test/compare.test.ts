@@ -392,6 +392,25 @@ test("the size tertiles are of the sessions that added lines, before the size fi
   // what the count says is what choosing the size gives
   assert.equal((await compared(both.admin, "?common_users=true&lines_min=1&lines_max=14")).cohort.sessions, 2);
   assert.equal((await compared(both.admin, "?common_users=true&lines_min=30")).cohort.sessions, 0);
+
+  // The same of repositories: one with no repository is in none, and both controls hold together.
+  const repos = await org("tertiles-repos");
+  // "web" has both agents on small tasks and one on large; "api" both on large, of two people; one small has none
+  await put(repos.ann, { id: "w1", repo: "web", lines: 1 });
+  await put(repos.ann, { id: "w2", repo: "web", tool: "codex", lines: 1 });
+  await put(repos.ann, { id: "w3", repo: "web", lines: 50 });
+  await put(repos.ann, { id: "p1", repo: "api", lines: 50 });
+  await put(repos.bob, { id: "p2", repo: "api", tool: "codex", lines: 50 });
+  await put(repos.bob, { id: "n1", tool: "codex", lines: 1 });
+  await put(repos.bob, { id: "n2", lines: 1 });
+  const shared = (await compared(repos.admin, "?common_repos=true")).cohort;
+  // cut at 2 and 50 lines: no medium
+  assert.deepEqual(shared.lines_added_sizes, [2, 0, 2]);
+  assert.equal((await compared(repos.admin, "?common_repos=true&lines_min=1&lines_max=2")).cohort.sessions, 2);
+  assert.equal((await compared(repos.admin, "?common_repos=true&lines_min=50")).cohort.sessions, 2);
+  // with people too: bob's small ones have no repository, and nobody used both agents on large tasks
+  assert.deepEqual((await compared(repos.admin, "?common_repos=true&common_users=true")).cohort.lines_added_sizes, [2, 0, 0]);
+  assert.equal((await compared(repos.admin, "?common_repos=true&common_users=true&lines_min=50")).cohort.sessions, 0);
 });
 
 test("a member compares their own sessions, an admin and a viewer the organisation's, and nobody another's", async () => {

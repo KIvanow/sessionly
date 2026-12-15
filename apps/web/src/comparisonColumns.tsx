@@ -5,7 +5,7 @@
 import type { Compare, CompareGroup, CompareStat } from "@sessionly/schema";
 import type { ReactNode } from "react";
 import { costBasis, skewed, statCell } from "./comparison.ts";
-import { count, percent, usd, usdEach } from "./format.ts";
+import { count, percent, unpriced, usd, usdEach } from "./format.ts";
 
 export interface ColumnDef {
   id: string;
@@ -156,7 +156,7 @@ export const COLUMNS: ColumnDef[] = [
     available: always,
     cell: (g) => (
       <>
-        {g.sessions.sessions_without_cost === g.sessions.sessions ? "–" : `${estimated(g) ? "~" : ""}${usd(g.sessions.spend_usd)}`}
+        {unpriced(g.sessions) ? "–" : `${estimated(g) ? "~" : ""}${usd(g.sessions.spend_usd)}`}
         {g.sessions.sessions_without_cost > 0 && <span className="under">{count(g.sessions.sessions_without_cost)} without a cost</span>}
       </>
     ),

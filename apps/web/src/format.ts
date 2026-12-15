@@ -70,28 +70,17 @@ export function activeTime(ms: number): string {
  * active time recorded (Cursor's): the hour is the cost and the time of the
  * same sessions. `priced` is how many have a cost; with none there is no cost
  * to show, and both are null. No hour where those sessions have no active time.
- * A server from before it told the two apart sends neither figure of the
- * hour: it is then all the cost over all the active time, as it was.
  */
-export function costRates(total: {
-  cost_usd: number;
-  sessions: number;
-  sessions_without_cost: number;
-  active_ms?: number;
-  active_ms_with_cost?: number;
-  cost_usd_active?: number;
-}): {
+export function costRates(total: { cost_usd: number; sessions: number; sessions_without_cost: number; active_ms_with_cost: number; cost_usd_active: number }): {
   priced: number;
   session: number | null;
   hour: number | null;
 } {
   const priced = Math.max(0, total.sessions - total.sessions_without_cost);
-  const cost = total.cost_usd_active ?? total.cost_usd;
-  const active = total.active_ms_with_cost ?? total.active_ms ?? 0;
   return {
     priced,
     session: priced > 0 ? total.cost_usd / priced : null,
-    hour: priced > 0 && active > 0 ? cost / (active / 3_600_000) : null,
+    hour: priced > 0 && total.active_ms_with_cost > 0 ? total.cost_usd_active / (total.active_ms_with_cost / 3_600_000) : null,
   };
 }
 

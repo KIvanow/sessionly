@@ -224,8 +224,6 @@ test("a session and an active hour cost what the sessions with a cost figure did
   assert.deepEqual(f.costRates({ ...none, sessions: 0, sessions_without_cost: 0 }), { priced: 0, session: null, hour: null });
   // and no hour where they have no active time
   assert.deepEqual(f.costRates({ ...total, active_ms_with_cost: 0, cost_usd_active: 0 }), { priced: 10, session: 5, hour: null });
-  // a server from before it told the two apart: all the cost over all the active time, as it was
-  assert.deepEqual(f.costRates({ cost_usd: 50, sessions: 20, sessions_without_cost: 10, active_ms: 5 * 3_600_000 }), { priced: 10, session: 5, hour: 10 });
 });
 
 test("a column of the cost chart whose sessions all lack a cost figure has no cost, not one of nothing", () => {

@@ -2,7 +2,7 @@
 // out apart from the page so that it can be tested: no React here.
 import { MIN_N, sizeCuts, type Compare, type CompareBy, type CompareGroup, type CompareStat } from "@sessionly/schema";
 import { query } from "./api.ts";
-import { modelName, toolName } from "./format.ts";
+import { count, modelName, toolName } from "./format.ts";
 import { periodSince } from "./versions.ts";
 
 /** The periods the page offers. Longer than the Overview's by default: a comparison needs sessions. */
@@ -112,6 +112,15 @@ const SIZES: Size[] = ["any", "small", "medium", "large"];
 
 /** Where the sizes part, in whole lines: the rule the server counts each size by. */
 export const cuts = sizeCuts;
+
+/** A size as the page names it: the lines it is, to below the next cut as the filter is (17 to 39 where large begins at 40). */
+export function sizeName(size: Size, tertiles: [number, number]): string {
+  const [low, high] = cuts(tertiles);
+  if (size === "any") return "Any size";
+  if (size === "small") return low === 2 ? "Small: 1 line" : `Small: under ${count(low)} lines`;
+  if (size === "medium") return high - low === 1 ? `Medium: ${count(low)} lines` : `Medium: ${count(low)} to ${count(high - 1)} lines`;
+  return `Large: ${count(high)} lines or more`;
+}
 
 /**
  * The lines a size is, from the tertiles: from (`lines_min`) and to below

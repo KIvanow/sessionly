@@ -116,6 +116,15 @@ test("task sizes are the sessions' own thirds, as whole lines", () => {
   // the one chosen stays to be seen and left, though it holds none now; but never a medium of no range
   assert.deepEqual(c.sizesOf(thirds, [4, 5, 0], "large"), ["any", "small", "medium", "large"]);
   assert.deepEqual(c.sizesOf([100, 100], [4, 0, 5], "medium"), ["any", "small", "large"]);
+  // named by the lines the filter takes: to below the next cut
+  const names = (t: [number, number]) => (["any", "small", "medium", "large"] as const).map((size) => c.sizeName(size, t));
+  assert.deepEqual(names([16.67, 39.33]), ["Any size", "Small: under 17 lines", "Medium: 17 to 39 lines", "Large: 40 lines or more"]);
+  assert.deepEqual(names([1, 3]), ["Any size", "Small: 1 line", "Medium: 2 lines", "Large: 3 lines or more"]);
+  for (const t of [[16.67, 39.33], [1, 3], [2.5, 1200]] as [number, number][]) {
+    const medium = c.sizeBounds("medium", t);
+    assert.ok(c.sizeName("medium", t).includes(String(medium.lines_min)));
+    assert.equal(c.sizeBounds("large", t).lines_min, medium.lines_max);
+  }
   assert.equal(c.sizeOf({ lines_min: 100, lines_max: 100 }, [100, 100]), null);
   assert.equal(c.sizeOf({ lines_min: 100, lines_max: null }, [100, 100]), "large");
 });

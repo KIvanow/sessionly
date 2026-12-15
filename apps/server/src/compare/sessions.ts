@@ -93,6 +93,20 @@ const quartiles = (row: Record<string, unknown>, name: string) => ({
 });
 
 /**
+ * The two controls as conditions on the rows of `from`: the row's person,
+ * and its repository, has sessions of two or more agents there. With
+ * `within`, among the rows that are the same in that column. One with no
+ * repository is in none.
+ */
+function controlsOf(asked: Pick<Asked, "common_users" | "common_repos">, from: string, within?: string): string[] {
+  const shared = (column: string) => {
+    const by = within ? `${within}, ${column}` : column;
+    return `(${by}) IN (SELECT ${by} FROM ${from} WHERE ${column} IS NOT NULL GROUP BY ${by} HAVING count(DISTINCT source) >= 2)`;
+  };
+  return [asked.common_users && shared("owner_email"), asked.common_repos && shared("repo")].filter((c): c is string => !!c);
+}
+
+/**
  * The sessions side: a group for each agent (or agent and model, or agent
  * and version) of the sessions the viewer may see and the filters leave, the
  * most sessions first, and what the cohort is of.
@@ -121,10 +135,7 @@ export async function compareSessions(
     FROM sessions ${sql} AND ${ofTools}
   )`;
   // Of two or more of the agents compared: what the person or the repository is, is then the same beside each.
-  const controls = [
-    asked.common_users && `owner_email IN (SELECT owner_email FROM base GROUP BY 1 HAVING count(DISTINCT source) >= 2)`,
-    asked.common_repos && `repo IN (SELECT repo FROM base WHERE repo IS NOT NULL GROUP BY 1 HAVING count(DISTINCT source) >= 2)`,
-  ].filter(Boolean);
+  const controls = controlsOf(asked, "base");
   const kept = `kept AS (SELECT * FROM base${controls.length ? ` WHERE ${controls.join(" AND ")}` : ""})`;
   const rows = await db.query(
     `WITH ${base}, ${kept}
@@ -166,9 +177,7 @@ export async function compareSessions(
   let sizes: [number, number, number] | null = null;
   if (tertiles) {
     const [low, high] = sizeCuts(tertiles).map((cut) => `$${unsized.params.push(cut)}::double precision`);
-    const among = (column: string) =>
-      `(s.size, s.${column}) IN (SELECT size, ${column} FROM sized GROUP BY 1, 2 HAVING count(DISTINCT source) >= 2)`;
-    const controlled = [asked.common_users && among("owner_email"), asked.common_repos && among("repo")].filter(Boolean);
+    const controlled = controlsOf(asked, "sized", "size");
     const counted = await db.query<{ size: unknown; n: unknown }>(
       `WITH sized AS (
          SELECT source, owner_email, repo, CASE WHEN lines_added < ${low} THEN 0 WHEN lines_added < ${high} THEN 1 ELSE 2 END AS size
