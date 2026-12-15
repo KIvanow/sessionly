@@ -140,7 +140,10 @@ turns down (its person stopped the repository there, or was removed) is skipped.
 
 Pull requests are not copied: report them to the second organisation with a second step of
 the [Action](pull-requests.md) and a `ci` token of that organisation (`comment: false`, so
-the pull request gets one comment). The server keeps such a report without the files under
+the pull request gets one comment). Put that step before the one that writes the comment:
+the commenting step [waits](pull-requests.md#when-the-comment-is-written) when a pull request
+is opened, and a step after it would report the pull request as opened three minutes late,
+with whatever was pushed meanwhile. The server keeps such a report without the files under
 `SESSIONLY_DEMO_HIDE`, and without where a comment on one of them is. When that setting
 changes, what it hides now is taken out of the pull requests already kept there at the next
 import: their files as first and

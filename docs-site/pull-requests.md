@@ -630,6 +630,9 @@ that way:
   brought up to date by the first run that may write. `comment: false` on that job leaves
   them alone.
 
+The comment carries, unseen, the time its figures were the server's. A run that finds one
+written from later figures than its own (a push reported while it waited) leaves it as it is.
+
 The dashboard needs neither: it has the lines as soon as they arrive.
 
 ## The Pull requests page

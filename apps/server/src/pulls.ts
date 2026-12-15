@@ -2300,7 +2300,10 @@ export interface StalePull {
 
 /**
  * The pull requests of a repository whose comment no longer says what the
- * server has, the ones matched last first: open ones, and those merged or
+ * server has: those whose figures changed since first, then the ones whose
+ * comment is oldest, so that reports that write none (several each night,
+ * which put every comment behind) keep no pull request from its turn. Open
+ * ones, and those merged or
  * closed in the last week (an agent that merges in the turn that wrote the
  * lines is reported for the last time before they arrive). `comment_at` is
  * when the figures the comment was written from were the server's
@@ -2318,7 +2321,7 @@ export async function pullsStale(db: OrgDb, repo: string): Promise<StalePull[]> 
      WHERE p.org_id = $1 AND p.repo = $2 AND p.comment_at IS NOT NULL AND p.attribution IS NOT NULL
        AND (p.state = 'open' OR coalesce(p.merged_at, p.closed_at) >= now() - make_interval(days => ${STALE_DAYS_CLOSED}))
        AND (p.updated_at > p.comment_at OR p.attribution_at > p.comment_at)
-     ORDER BY p.matched_at DESC NULLS LAST, p.number DESC LIMIT ${STALE_AT_ONCE}`,
+     ORDER BY (p.attribution_at > p.comment_at) IS TRUE DESC, p.comment_at, p.number LIMIT ${STALE_AT_ONCE}`,
     [db.orgId, repo],
   );
   return rows.map((row) => ({
@@ -2344,8 +2347,9 @@ export async function pullReportedAt(db: OrgDb, repo: string, number: number): P
  * figures as of `asOf` (a report's `reported_at`, or the `as_of` of
  * `pullsStale`; the latest report without it), or not there to be brought up
  * to date (`written` false), which a scheduled run finds where one was
- * deleted. An older run that writes after a later one says an earlier time,
- * and the comment is then behind, as it is. False for a pull request that
+ * deleted. The Action leaves a comment from later figures as it is; a run
+ * that says an earlier time than the last all the same puts the comment
+ * behind, and it is named again. False for a pull request that
  * was never reported.
  */
 export async function pullCommented(db: OrgDb, repo: string, number: number, written: boolean, asOf: string | null): Promise<boolean> {

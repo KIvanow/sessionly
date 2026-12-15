@@ -206,39 +206,35 @@ export async function readPull(api, repo, number) {
   return { pull, files, reviews, comments, commits, conversation };
 }
 
+// A time as the server gives one with its figures, to the microsecond: of one length, so the later sorts after.
+const AS_OF = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/;
+const STAMP = /\n<!-- sessionly-as-of (\S+) -->$/;
+
 /**
- * Create the Action's comment on a pull request, or bring it up to date.
- * `comments` are the pull request's, if they were read already. They may be
- * from before another run wrote the comment, so one that is not among them is
- * looked for again before a second is written.
+ * Write the Action's comment on a pull request, or bring it up to date. The
+ * comments are read afresh, so that one another run wrote meanwhile is the
+ * one found. `asOf` is when the figures in `body` were the server's, as it
+ * said with them: it is kept in the comment, unseen, and a comment that has
+ * a later one is from later figures, and is left as it is. GitHub's own time
+ * for a comment cannot tell that: it is when it was written, which is always
+ * after its figures, and by another clock. With `create` false, no comment
+ * is written where there is none.
+ *
+ * Answers what became of it: `none` there, `later` (with the comment's own
+ * `asOf`), `same` for one that said this already, else `written`.
  */
-export async function upsertComment(api, repo, number, marker, body, comments) {
-  const find = (list) => list?.find((c) => c.body?.includes(marker));
-  const mine = find(comments) ?? find(await all(api, `/repos/${repo}/issues/${number}/comments`));
-  if (mine) {
-    if (mine.body !== body) await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
-  } else {
-    await api.request("POST", `/repos/${repo}/issues/${number}/comments`, { body });
+export async function writeComment(api, repo, number, marker, body, { asOf, create = true } = {}) {
+  const at = AS_OF.test(asOf ?? "") ? asOf : null;
+  const whole = at ? `${body}\n<!-- sessionly-as-of ${at} -->` : body;
+  const mine = (await all(api, `/repos/${repo}/issues/${number}/comments`)).find((c) => c.body?.includes(marker));
+  if (!mine) {
+    if (!create) return { did: "none" };
+    await api.request("POST", `/repos/${repo}/issues/${number}/comments`, { body: whole });
+    return { did: "written" };
   }
-}
-
-/**
- * Bring the Action's comment up to date where there is one among `comments`,
- * and write none where there is not. What became of it: `none` there, `same`
- * for one that said this already, `later` for one written after `asOf` (by
- * another run, from figures later than these: it is left as it is), else
- * `written`.
- */
-export async function rewriteComment(api, repo, marker, body, comments, asOf) {
-  const mine = comments?.find((c) => c.body?.includes(marker));
-  if (!mine) return "none";
-  if (Date.parse(mine.updated_at ?? "") > Date.parse(asOf ?? "")) return "later";
-  if (mine.body === body) return "same";
-  await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body });
-  return "written";
-}
-
-/** Whether the Action's comment is on a pull request now, read afresh. */
-export async function hasComment(api, repo, number, marker) {
-  return (await all(api, `/repos/${repo}/issues/${number}/comments`)).some((c) => c.body?.includes(marker));
+  const theirs = mine.body.match(STAMP)?.[1];
+  if (at && AS_OF.test(theirs ?? "") && theirs > at) return { did: "later", asOf: theirs };
+  if (mine.body.replace(STAMP, "") === body) return { did: "same" };
+  await api.request("PATCH", `/repos/${repo}/issues/comments/${mine.id}`, { body: whole });
+  return { did: "written" };
 }

@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { all, branchFor, filesAt, github, hasComment, listPulls, readPull, rewriteComment, upsertComment } from "./github.mjs";
+import { branchFor, filesAt, github, listPulls, readPull, writeComment } from "./github.mjs";
 import { fileHashes, ignoring } from "./lines.mjs";
 import { gitIn } from "./history.mjs";
 import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs";
@@ -248,11 +248,10 @@ async function runRefresh(env, { api, server, repo, host, log, url }) {
   for (const pull of stale.slice(0, MOST_REFRESHED)) {
     const number = pull?.number;
     if (!Number.isSafeInteger(number) || !pull.attribution?.now) continue;
-    let written;
+    let comment;
     try {
-      const comments = await all(api, `/repos/${repo}/issues/${number}/comments`);
       const text = render({ event: pull.event, files_without_diff: pull.files_without_diff ?? 0 }, pull.attribution, url);
-      written = await rewriteComment(api, repo, MARKER, text, comments, pull.as_of);
+      comment = await writeComment(api, repo, number, MARKER, text, { asOf: pull.as_of, create: false });
     } catch (err) {
       if (outOfRequests(err)) throw new Error(`GitHub allows this run no more requests for now (${oneLine(err)}): the comment of #${number} and of the ones after it were not brought up to date`);
       if (err.status === 403) {
@@ -267,10 +266,9 @@ async function runRefresh(env, { api, server, repo, host, log, url }) {
       log(`::warning title=Sessionly::The comment of #${number} could not be brought up to date (${oneLine(err)}).`);
       continue;
     }
-    // One another run wrote since these figures is not this run's to speak for: that run says when it was.
-    if (written === "later") continue;
-    await commented(server, log, name, number, written !== "none", pull.as_of);
-    if (written === "written") refreshed.push(number);
+    // One written from later figures than these says itself when they were: the server was not told, or not yet.
+    await commented(server, log, name, number, comment.did !== "none", comment.did === "later" ? comment.asOf : pull.as_of);
+    if (comment.did === "written") refreshed.push(number);
   }
   if (refreshed.length > 0) {
     log(`Brought the ${refreshed.length === 1 ? "comment" : "comments"} of ${refreshed.length} pull ${refreshed.length === 1 ? "request" : "requests"} of ${repo} up to date, whose figures changed since: ${refreshed.map((n) => `#${n}`).join(", ")}.`);
@@ -442,8 +440,6 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   // Not where waiting can change nothing: no line to match, or every line matched already.
   const unmatched = attribution.now.lines - attribution.now.agent_lines;
   const settle = on(env.SESSIONLY_COMMENT ?? "true") && event === "opened" && unmatched > 0 ? settleFor : 0;
-  // Whether the figures are older than the comment may be: the report after the wait failed.
-  let early = false;
   if (settle > 0) {
     log(`Waiting ${settle / 1000} seconds before the figures are written: lines an agent wrote reach Sessionly when its turn ends (settle-seconds).`);
     await (wait ?? ((ms) => new Promise((done) => setTimeout(done, ms))))(settle);
@@ -453,7 +449,6 @@ export async function run(env, { api, deliver = send, server, log = console.log,
       const now = (read) => (read.pull.state !== "open" ? "closed" : read.pull.head?.sha !== head ? "synchronize" : "settled");
       ({ data, report, attribution, answer } = await reportOne(number, now, { again: true }));
     } catch (err) {
-      early = true;
       log(`::warning title=Sessionly::The pull request could not be reported again after waiting (${oneLine(err)}): the figures are as they were when it was opened.`);
     }
   }
@@ -483,13 +478,10 @@ export async function run(env, { api, deliver = send, server, log = console.log,
   // and takes nothing back.
   if (on(env.SESSIONLY_COMMENT ?? "true")) {
     try {
-      // Figures from before the wait are not written over a comment another run wrote during it (a push): that one is later.
-      if (early && (await hasComment(api, repo, number, MARKER))) {
-        log("The comment another run wrote while this one waited is left as it is.");
-      } else {
-        await upsertComment(api, repo, number, MARKER, text, data.conversation);
-        await commented(server, log, report.repo, number, true, answer.reported_at);
-      }
+      // Not over a comment another run wrote from later figures (a push while this one waited): that run says so itself.
+      const comment = await writeComment(api, repo, number, MARKER, text, { asOf: answer.reported_at });
+      if (comment.did === "later") log("The comment another run wrote from later figures is left as it is.");
+      else await commented(server, log, report.repo, number, true, answer.reported_at);
     } catch (err) {
       const why = oneLine(err);
       log(

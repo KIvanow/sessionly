@@ -396,12 +396,10 @@ test("the figures are posted as one comment, kept up to date rather than repeate
     await run(environment({ SESSIONLY_COMMENT: off }), { api: quiet, deliver, log() {} });
     assert.ok(quiet.calls.every(([method]) => method === "GET"), `"${off}"`);
   }
-  // The comments under the pull request are read once, for the report and for finding the Action's own.
+  // The comments under the pull request are read for the report, and again before the Action's own is
+  // written: another run may have written it since, and one from later figures is not written over.
   const reads = (api) => api.calls.filter(([method, path]) => method === "GET" && path.includes("/issues/")).length;
-  assert.equal(reads(stale), 1);
-  // When the Action's own is not among them they are read again before one is
-  // written: another run may have written it since.
-  assert.equal(reads(fresh), 2);
+  assert.deepEqual([reads(stale), reads(fresh)], [2, 2]);
   const raced = fakeGithub();
   const answer = raced.request;
   let read = 0;
@@ -1073,17 +1071,27 @@ test("a pull request just opened is reported at once and again after a wait, and
   assert.equal(first.attribution, ATTRIBUTION);
   assert.equal(writes(failing.api).length, 1);
   assert.ok(said.some((line) => /^::warning.*could not be reported again after waiting \(the Sessionly server answered 503: busy\)/.test(line)));
-  // Unless another run wrote the comment while this one waited (a push): its figures are later, and stay.
-  failing.sent.length = 0;
-  let listed = 0;
-  const pushed = fakeGithub();
-  const before = pushed.request;
-  // None when the pull request was read, one when the comment comes to be written.
-  pushed.request = async (method, path, body) =>
-    method === "GET" && /\/issues\/7\/comments/.test(path) && ++listed > 1 ? [{ id: 42, body: `${MARKER}\nlater figures` }] : before(method, path, body);
-  const kept = [];
-  await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...failing, api: pushed, server: async (method, path) => (kept.push(path), {}), log() {} });
-  assert.deepEqual([writes(pushed), kept], [[], []]);
+  // Unless another run wrote the comment from later figures while this one waited (a push): those stay, and that
+  // run tells the server. The comment says when its figures were the server's; one from earlier ones is written over.
+  const stamped = (at) => `${MARKER}\nother figures\n<!-- sessionly-as-of ${at} -->`;
+  for (const [at, kept] of [["2026-11-10T10:00:09.000000Z", true], ["2026-11-10T10:00:01.000000Z", false], ["soon", false]]) {
+    const raced = world();
+    raced.deliver = async (url, token, report) => {
+      raced.sent.push(report.event);
+      if (raced.sent.length > 1) throw Object.assign(new Error("the Sessionly server answered 503: busy"), { status: 503 });
+      return { ...ANSWER, reported_at: "2026-11-10T10:00:05.000000Z" };
+    };
+    let listed = 0;
+    const pushed = fakeGithub();
+    const before = pushed.request;
+    // None when the pull request was read, one when the comment comes to be written.
+    pushed.request = async (method, path, body) =>
+      method === "GET" && /\/issues\/7\/comments/.test(path) && ++listed > 1 ? [{ id: 42, body: stamped(at) }] : before(method, path, body);
+    const told = [];
+    await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...raced, api: pushed, server: async (method, path, body) => (told.push(body.as_of), {}), log() {} });
+    assert.deepEqual([writes(pushed).length, told], kept ? [0, []] : [1, ["2026-11-10T10:00:05.000000Z"]], at);
+    if (!kept) assert.ok(pushed.calls.find(([method]) => method === "PATCH")[2].body.endsWith("\n<!-- sessionly-as-of 2026-11-10T10:00:05.000000Z -->"));
+  }
 });
 
 test("a scheduled run brings up to date the comments that are behind, from the figures the server has, and reports nothing again", async () => {
@@ -1146,12 +1154,20 @@ test("a scheduled run brings up to date the comments that are behind, from the f
   const unsaid = [];
   assert.deepEqual((await run(scheduled(), { ...same, log: (line) => unsaid.push(line) })).refreshed, []);
   assert.deepEqual([writes(same.api), same.told.length, unsaid.some((line) => /^Brought/.test(line))], [[], 1, false]);
-  // One another run wrote after these figures were the server's (a push, meanwhile) is later than them: left as it is,
-  // and that run's to tell the server of. One written before them is rewritten.
-  for (const [at, kept] of [["2026-11-10T10:00:08Z", true], ["2026-11-10T10:00:06Z", false]]) {
-    const since = world([behind(7)], { comments: [{ id: 42, body: `${MARKER}\nfigures`, updated_at: at }] });
+  // One written from figures later than these (a push, meanwhile) is left as it is, and the server is told when
+  // its own were, as the comment says: that run's word may not have reached it. One from before them is rewritten,
+  // whenever GitHub says it was written, which is always after its figures.
+  for (const [at, kept] of [["2026-11-10T10:00:08.000000Z", true], ["2026-11-10T10:00:06.000000Z", false]]) {
+    const body = `${MARKER}\nfigures\n<!-- sessionly-as-of ${at} -->`;
+    const since = world([behind(7)], { comments: [{ id: 42, body, updated_at: "2026-11-10T10:03:00Z" }] });
     await run(scheduled(), { ...since, log() {} });
-    assert.deepEqual([writes(since.api).length, since.told.length], kept ? [0, 0] : [1, 1], at);
+    assert.deepEqual([writes(since.api).length, since.told], kept ? [0, [[7, true, at]]] : [1, [[7, true, "2026-11-10T10:00:07.123456Z"]]], at);
+  }
+  // And one that says no time, or none that can be one, is from before any: rewritten.
+  for (const body of [`${MARKER}\nfigures`, `${MARKER}\nfigures\n<!-- sessionly-as-of 9999 -->`]) {
+    const unsaid = world([behind(7)], { comments: [{ id: 42, body }] });
+    await run(scheduled(), { ...unsaid, log() {} });
+    assert.equal(writes(unsaid.api).length, 1);
   }
 
   // None behind: nothing is read or written. Nor is the server asked when no comment is kept.
