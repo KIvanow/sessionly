@@ -1156,6 +1156,38 @@ const MIGRATIONS: string[] = [
   // handed them out), null with no comment that is known of. `attribution_at` is when the figures
   // were last changed, by matching again or by a report. A comment is behind when that is later than it.
   `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz, ADD COLUMN attribution_at timestamptz`,
+  // What a session spent on each day, UTC (the upload's `session.cost.by_day`), as `{"2026-11-20": 1.5}`,
+  // beside the payload so that a summary by day does not open it (`SPENT_ON` in sessions.ts). Kept by the
+  // database itself whenever a payload is stored, as `agent_version` is and for the same reason. Null: not
+  // read yet, of a session already here, which is read after the server has started (`readCostByDay`).
+  // '{}': read, and the session names no days, or names something that is not a list of days and amounts:
+  // all of its cost is then of the day it started.
+  `ALTER TABLE sessions ADD COLUMN cost_by_day jsonb`,
+  `CREATE INDEX sessions_unread_days ON sessions (org_id, machine_id, source, session_id) WHERE cost_by_day IS NULL`,
+  // An amount is read as numeric, which no number in JSON is too large for, and one of a dollar trillion or
+  // more is not taken: what is kept is read as double precision.
+  `CREATE FUNCTION session_cost_by_day(p jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
+     WITH days AS (
+       SELECT d->>'day' AS day,
+              CASE WHEN jsonb_typeof(d->'day') = 'string'
+                        AND d->>'day' ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+                        AND jsonb_typeof(d->'usd') = 'number'
+                   THEN CASE WHEN (d->>'usd')::numeric >= 0 AND (d->>'usd')::numeric < 1e12 THEN (d->>'usd')::numeric END
+              END AS usd
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p #> '{session,cost,by_day}') = 'array'
+                                      THEN p #> '{session,cost,by_day}' ELSE '[]'::jsonb END) AS e(d)
+     )
+     SELECT CASE WHEN (SELECT bool_and(usd IS NOT NULL) FROM days)
+                 THEN (SELECT jsonb_object_agg(day, usd) FROM (SELECT day, sum(usd) AS usd FROM days GROUP BY day) AS summed)
+                 ELSE '{}'::jsonb END
+   $f$`,
+  `CREATE FUNCTION sessions_cost_by_day() RETURNS trigger LANGUAGE plpgsql AS $f$
+   BEGIN
+     NEW.cost_by_day := session_cost_by_day(NEW.payload);
+     RETURN NEW;
+   END $f$`,
+  `CREATE TRIGGER sessions_cost_by_day BEFORE INSERT OR UPDATE OF payload ON sessions
+   FOR EACH ROW EXECUTE FUNCTION sessions_cost_by_day()`,
 ];
 
 /**
@@ -1517,6 +1549,22 @@ function rolesRace(err: unknown): boolean {
     (e.code === "23505" && /^pg_(authid|auth_members)$/.test(e.table ?? "")) ||
     /tuple concurrently updated/.test(e.message ?? "")
   );
+}
+
+/**
+ * Read what the sessions stored before it was kept beside the payload spent
+ * on each day, some at a time (`readFromPayloads`). Run after the server has
+ * started, and again while any are left. Until then a session's cost is all
+ * of the day it started. What it keeps is what the database keeps as a
+ * payload is stored (the `sessions_cost_by_day` trigger).
+ */
+export function readCostByDay(db: Db, atOnce = 50): Promise<{ read: number; failed: number }> {
+  return readFromPayloads(db, atOnce, {
+    column: "cost_by_day",
+    value: "session_cost_by_day(s.payload)",
+    first: [""],
+    unread: (id) => `What session ${id} spent on each day could not be read:`,
+  });
 }
 
 // An empty MCP object marks a processed session even when starting context is unknown.

@@ -16,7 +16,8 @@ function column(x: number, y: number, width: number, height: number): string {
 }
 
 /**
- * Cost over time: one column per day, or per week for long ranges. One
+ * Cost over time: one column per day, or per week for long ranges, of what
+ * was spent on it, with the sessions that started on it. One
  * series, so no legend; the heading names it. Every value is also in the
  * table view. Clicking a column narrows the rest of the page to it; clicking
  * it again goes back to the whole period.
@@ -94,7 +95,7 @@ export function CostChart({
               <tr>
                 <th scope="col">{span === "week" ? "Week starting" : "Day"}</th>
                 <th scope="col" className="num">Cost</th>
-                <th scope="col" className="num">Sessions</th>
+                <th scope="col" className="num">Sessions started</th>
               </tr>
             </thead>
             <tbody>
@@ -150,7 +151,7 @@ export function CostChart({
                     tabIndex={0}
                     role={b.sessions > 0 ? "button" : "img"}
                     aria-pressed={b.sessions > 0 ? isPicked(b) : undefined}
-                    aria-label={`${label(b)}: ${unpriced(b) ? "no cost figure" : usd(b.cost_usd)}, ${counted(b.sessions, "session")}`}
+                    aria-label={`${label(b)}: ${unpriced(b) ? "no cost figure" : usd(b.cost_usd)}, ${counted(b.sessions, "session")} started`}
                     style={b.sessions > 0 ? { cursor: "pointer" } : undefined}
                     onClick={() => pick(b)}
                     onKeyDown={(e) => {
@@ -183,7 +184,7 @@ export function CostChart({
               <strong>{groupCost(shown)}</strong>
               <span>{label(shown)}</span>
               <span>
-                {counted(shown.sessions, "session")}
+                {counted(shown.sessions, "session")} started
               </span>
             </div>
           )}

@@ -748,6 +748,68 @@ const TOTAL_COLUMNS = `
   sum(${n("lines_reworked")}) AS oc_${age}_lines_reworked`;
   }).join(",\n  ")}`;
 
+/**
+ * The days a session spent its cost on, as rows `(day, part)` joined to
+ * `sessions`: the share of its cost of each day it names (`cost_by_day`).
+ * Its days are taken only where they can be right: from the day it is seen
+ * on (`SEEN_AT`) to the day it was last stored, as a machine's clock that
+ * lost its time or is ahead would else put them years away. Else, as for a
+ * session that names none or spent nothing it names, all of it is of the
+ * day it is seen on.
+ */
+const SPENT_ON = `CROSS JOIN LATERAL (
+    SELECT coalesce(sum((v #>> '{}')::double precision) > 0
+                    AND min(k) >= ${GROUP_KEY.day}
+                    AND max(k) <= to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), false) AS named,
+           sum((v #>> '{}')::double precision) AS usd
+    FROM jsonb_each(coalesce(cost_by_day, '{}'::jsonb)) AS named_days(k, v)
+  ) spent_days
+  CROSS JOIN LATERAL (
+    SELECT k AS day, (v #>> '{}')::double precision / spent_days.usd AS part
+    FROM jsonb_each(cost_by_day) AS named_days(k, v) WHERE spent_days.named
+    UNION ALL
+    SELECT ${GROUP_KEY.day}, 1 WHERE NOT spent_days.named
+  ) spent_on`;
+
+/** The figures of a group that are money: in a summary by day, each day has its part of them. */
+const MONEY = ["cost_usd", "in_pr_usd", "closed_unmerged_usd", "cost_usd_active"] as const;
+
+/** Those figures, as `TOTAL_COLUMNS` has them, for a session's part of them on a day. */
+const MONEY_COLUMNS = `
+  coalesce(sum(greatest(cost_usd, 0) * spent_on.part), 0) AS cost_usd,
+  coalesce(sum(${IN_LIVE} * spent_on.part), 0) AS in_pr_usd,
+  coalesce(sum(least(charged.in_closed, greatest(coalesce(cost_usd, 0), 0) - ${IN_LIVE}) * spent_on.part), 0) AS closed_unmerged_usd,
+  coalesce(sum(greatest(cost_usd, 0) * spent_on.part) FILTER (WHERE active_ms > 0), 0) AS cost_usd_active`;
+
+/**
+ * Groups by day, from `groups` (by the day each session is seen on), with
+ * each day's money what was spent on it: a session that went on for days
+ * has its part of it on each, and counts as a session, with its other
+ * figures, on the day it started. A day spent on that no session started
+ * on is a group of its own. The days still add up to the total.
+ */
+async function spreadByDay(
+  db: OrgDb,
+  groups: Record<string, unknown>[],
+  where: { sql: string; params: unknown[] },
+): Promise<Record<string, unknown>[]> {
+  const spent = await db.query<Record<string, unknown>>(
+    `SELECT spent_on.day AS key, ${MONEY_COLUMNS} FROM sessions ${CHARGED} ${SPENT_ON} ${where.sql} GROUP BY 1`,
+    where.params,
+  );
+  const byDay = new Map(groups.map((g) => [String(g.key), g]));
+  for (const g of groups) for (const f of MONEY) g[f] = 0;
+  for (const row of spent) {
+    let day = byDay.get(String(row.key));
+    if (!day) {
+      day = { key: row.key };
+      byDay.set(String(row.key), day);
+    }
+    for (const f of MONEY) day[f] = row[f];
+  }
+  return [...byDay.values()].sort((a, b) => String(a.key).localeCompare(String(b.key)));
+}
+
 /** To a millionth of a dollar, as a pull request's cost is. */
 const money = (usd: number): number => Math.round(usd * 1e6) / 1e6;
 
@@ -824,10 +886,11 @@ export async function summarize(
 ): Promise<{ groups: Totals[]; total: Totals }> {
   const { sql, params } = where(viewer, filters);
   const order = by === "day" ? "1" : "cost_usd DESC, 1";
-  const groups = await db.query(
+  let groups = await db.query(
     `SELECT ${GROUP_KEY[by]} AS key, ${TOTAL_COLUMNS} FROM sessions ${CHARGED} ${sql} GROUP BY 1 ORDER BY ${order}`,
     params,
   );
+  if (by === "day") groups = await spreadByDay(db, groups, { sql, params });
   const [total] = await db.query(`SELECT 'total' AS key, ${TOTAL_COLUMNS} FROM sessions ${CHARGED} ${sql}`, params);
   const out = { groups: groups.map(totals), total: totals(total ?? { key: "total" }) };
   // What other agents' sessions did to each group's: the groups are of the same sessions as the total, apart.

@@ -237,6 +237,51 @@ test("summary totals per group and overall", async () => {
   assert.equal(none.body.total.cost_usd, 0);
 });
 
+test("a summary by day puts a session's cost on each day it was spent on, and the session on the day it started", async () => {
+  const cost = (total_usd: number, by_day?: unknown) => ({
+    cost: { total_usd, source: "estimated", transcript_estimate_usd: total_usd, unpriced_requests: 0, ...(by_day ? { by_day } : {}) },
+  });
+  const at = (day: string, hour: string) => ({ started_at: `${day}T${hour}:00:00Z`, ended_at: `${day}T${hour}:30:00Z` });
+  // ten dollars over three days, shared out as the days' own figures are (a half of what it came to)
+  assert.equal((await put(tokens.ann, upload("byday-long", { ...at("2026-11-20", "22"), ...cost(10, [
+    { day: "2026-11-20", usd: 1.5 }, { day: "2026-11-21", usd: 3 }, { day: "2026-11-22", usd: 0.5 },
+  ]) }))).status, 200);
+  // one that says no days, one with no cost, and some whose days cannot be right: all on the day each started
+  await put(tokens.ann, upload("byday-one", { ...at("2026-11-21", "09"), ...cost(2) }));
+  await put(tokens.ann, upload("byday-none", { ...at("2026-11-23", "09"), cost: null }));
+  await put(tokens.ann, upload("byday-lost", { ...at("2026-11-24", "09"), ...cost(4, [{ day: "1970-01-01", usd: 1 }, { day: "2026-11-24", usd: 1 }]) }));
+  await put(tokens.ann, upload("byday-ahead", { ...at("2026-11-24", "10"), ...cost(1, [{ day: "2099-01-01", usd: 1 }]) }));
+
+  const byDay = async (more = "") => (await get(tokens.admin, `/summary?by=day&q=byday-${more}`)).body;
+  const { groups, total } = await byDay();
+  assert.deepEqual(
+    groups.map((g: any) => [g.key, g.cost_usd, g.not_in_pr_usd, g.sessions, g.sessions_without_cost]),
+    [
+      ["2026-11-20", 3, 3, 1, 0],
+      ["2026-11-21", 8, 8, 1, 0],
+      // spent on, by a session that started the day before
+      ["2026-11-22", 1, 1, 0, 0],
+      ["2026-11-23", 0, 0, 1, 1],
+      ["2026-11-24", 5, 5, 2, 0],
+    ],
+  );
+  // between them, the total: every dollar once, and every session
+  assert.deepEqual([total.cost_usd, total.sessions], [17, 5]);
+  assert.equal(groups.reduce((n: number, g: any) => n + g.cost_usd, 0), total.cost_usd);
+  assert.equal(groups.reduce((n: number, g: any) => n + g.sessions, 0), total.sessions);
+  // its other figures stay on the day it started
+  assert.deepEqual(groups.map((g: any) => g.prompts), [2, 2, 0, 2, 4]);
+
+  // a period is of the sessions that started in it, as everywhere: one that began before is not in it, whatever it spent since
+  const since = await byDay("&since=2026-11-21");
+  assert.deepEqual(since.groups.map((g: any) => [g.key, g.cost_usd]), [["2026-11-21", 2], ["2026-11-23", 0], ["2026-11-24", 5]]);
+  assert.equal(since.total.cost_usd, 7);
+  // and one that began in it is in it whole, whatever it spent after
+  const until = await byDay("&until=2026-11-21");
+  assert.deepEqual(until.groups.map((g: any) => [g.key, g.cost_usd]), [["2026-11-20", 3], ["2026-11-21", 6], ["2026-11-22", 1]]);
+  assert.equal(until.total.cost_usd, 10);
+});
+
 test("files agents changed, per repository", async () => {
   const withFiles = (id: string, files: unknown[], rewriteFiles: unknown[]) => {
     const u = upload(id, { files });

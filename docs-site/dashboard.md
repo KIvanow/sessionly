@@ -27,7 +27,14 @@ light or dark as the system is, and serves the same two typefaces itself, from
   prompts, tokens, tool calls and failure rate, files changed, the share of files rewritten
   since and of agent lines kept at 7 days (see [Rewrite rate](rewrite-rate.md#at-1-7-and-30-days));
   cost per day (per week for long ranges, with a table
-  view; choosing a column narrows the page to that day or week); and the same totals by tool (with
+  view; choosing a column narrows the page to that day or week). A day's cost is what was
+  spent on it: a Claude Code or Codex session that went on for days has its part on each day
+  it spent money on (see [how cost is calculated](cost.md#how-cost-is-calculated)), and any other session all of it on the day it
+  started. A session counts on the day it started, as do its other figures, and choosing a
+  column narrows the page to the sessions that started in it: a column can have a cost with no
+  session started on it, and the figures of a column chosen are of its sessions, all they cost
+  whenever it was spent. The period is of the sessions that started in it too, so one that
+  started before it is not in the chart, whatever it spent since; and the same totals by tool (with
   **Compare agents**, to the Compare page), person, repository and model. A repository's row names the agents and models that worked in
   it, and opens to compare those agents within it and to list the files they changed: which
   agents touched each file, sessions, lines added and removed, how many of the agents' lines
