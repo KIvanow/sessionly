@@ -20,7 +20,7 @@ import {
   type Size,
 } from "./comparison.ts";
 import { COLUMNS, type ColumnDef } from "./comparisonColumns.tsx";
-import { count, counted, toolName } from "./format.ts";
+import { count, counted, repoName, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -103,7 +103,9 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
         <select value={settings.repo} onChange={(e) => set({ repo: e.target.value })}>
           <option value="">All repositories</option>
           {repoChoices.map((r) => (
-            <option key={r}>{r}</option>
+            <option key={r} value={r} title={r}>
+              {repoName(r)}
+            </option>
           ))}
         </select>
       </label>

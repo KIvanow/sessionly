@@ -22,6 +22,7 @@ import type { OrgDb } from "./db.ts";
 import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 import { SEEN_AT } from "./seen-at.ts";
+import { OUTSIDE_REPO, withinRepository } from "./within-repo.ts";
 
 export const UNKNOWN = "(unknown)";
 
@@ -243,13 +244,16 @@ function costOf(s: NonNullable<Upload["session"]>): number | null {
 
 const isPullNumber = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 2_147_483_647;
 
-export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal, { copy = false }: { copy?: boolean } = {}): Promise<StoreResult> {
+export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, { copy = false }: { copy?: boolean } = {}): Promise<StoreResult> {
+  // Of the files it names, the repository's: an older collector sent the others too.
+  const upload = withinRepository(sent);
   const s: Session = upload.session ?? {};
   const owner = { email: ownerOf(upload, uploader) };
   const cloud = s.runtime?.kind === "cloud";
   const counts = s.counts ?? {};
   const key = [db.orgId, s.machine_id, s.source, s.session_id];
-  const repoName = s.repo?.remote ?? s.repo?.root ?? s.cwd ?? null;
+  // A session in no repository is filed under none: where it ran is no repository.
+  const repoName = s.repo?.remote ?? s.repo?.root ?? null;
   const place: SessionPlace = { repo: repoName, root: s.repo?.root ?? null, cwd: s.cwd ?? null };
   // A row filed under the environment's own address is this person's too:
   // storing this would have moved it to them.
@@ -976,11 +980,14 @@ export async function listFiles(
   filters: Filters,
   limit: number,
 ): Promise<{ files: FileRow[]; total: number }> {
-  const { sql, params } = where(viewer, filters);
+  const { sql, params: asked } = where(viewer, filters);
+  // A file outside the repository is none of its files, of a session an older collector sent too.
+  const params = [...asked, OUTSIDE_REPO];
+  const outside = `$${params.length}`;
   const and = `${sql} AND`;
   const changed = `sessions CROSS JOIN LATERAL
     jsonb_array_elements(coalesce(payload->'session'->'files', '[]'::jsonb)) AS f
-    ${and} coalesce((f->>'writes')::double precision, 0) > 0`;
+    ${and} coalesce((f->>'writes')::double precision, 0) > 0 AND f->>'path' !~ ${outside}`;
   const rows = await db.query(
     `SELECT f->>'path' AS path,
             count(DISTINCT machine_id || '/' || source || '/' || session_id) AS sessions,
@@ -1004,7 +1011,7 @@ export async function listFiles(
             bool_and(coalesce((r->>'exists')::boolean, true)) AS exists_now
      FROM sessions CROSS JOIN LATERAL
        jsonb_array_elements(coalesce(payload->'rewrite'->'files', '[]'::jsonb)) AS r
-     ${sql} GROUP BY 1`,
+     ${and} r->>'path' !~ ${outside} GROUP BY 1`,
     params,
   );
   const rewrite = new Map(measured.map((r) => [String(r.path), r]));

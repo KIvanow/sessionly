@@ -278,6 +278,72 @@ test("files agents changed, per repository", async () => {
   assert.equal(api.body.files[0].path, "src/app.ts");
 });
 
+test("a file outside the repository is no file of it, from an older collector too", async () => {
+  const scratch = "/tmp/claude-1000/-home-ann-src-web/s1/scratchpad/review-837.md";
+  const old = upload("outside-1", {
+    counts: { prompts: 2, tool_calls: 3, files_read: 2, files_changed: 3, lines_added: 2894, lines_removed: 2 },
+    tool_calls: [
+      { tool_use_id: "t1", tool: "Edit", status: "ok", file_path: "src/outside.ts" },
+      { tool_use_id: "t2", tool: "Write", status: "ok", file_path: scratch },
+    ],
+    files: [
+      { path: "src/outside.ts", reads: 1, writes: 1, lines_added: 10, lines_removed: 2 },
+      { path: "/tmp/attr.kggm/github.diff", writes: 1, lines_added: 2844, lines_removed: 0, created: true },
+      { path: scratch, reads: 1, writes: 1, lines_added: 40, lines_removed: 0 },
+      { path: "C:\\Users\\ann\\notes.md", reads: 1, writes: 0 },
+    ],
+    instruction_files: ["CLAUDE.md", "~/.claude/CLAUDE.md"],
+  });
+  old.rewrite = {
+    measured_at: "2026-11-12T00:00:00Z",
+    files_measured: 2,
+    files_rewritten: 1,
+    lines_added: 2854,
+    lines_surviving: 8,
+    files: [
+      { path: "src/outside.ts", lines_added: 10, lines_surviving: 8, exists: true },
+      { path: "/tmp/attr.kggm/github.diff", lines_added: 2844, lines_surviving: 0, exists: false },
+    ],
+  };
+  assert.equal((await put(tokens.ann, old)).status, 200);
+
+  const stored = await get(tokens.ann, "/sessions/machine-1/claude-code/outside-1");
+  const text = JSON.stringify(stored.body.upload);
+  assert.ok(!["/tmp", "-home-ann", "~/scratch", "~/.claude", "Users"].some((part) => text.includes(part)), text);
+  const s = stored.body.upload.session;
+  assert.deepEqual(s.files.map((f: any) => f.path), ["src/outside.ts"]);
+  assert.deepEqual(
+    [s.counts.files_read, s.counts.files_changed, s.counts.lines_added, s.counts.lines_removed],
+    [1, 1, 10, 2],
+  );
+  assert.deepEqual(s.tool_calls.map((t: any) => t.file_path), ["src/outside.ts", null]);
+  assert.deepEqual(s.instruction_files, ["CLAUDE.md"]);
+
+  const listed = (await get(tokens.ann, "/sessions?q=outside-1")).body.sessions[0];
+  assert.deepEqual(
+    [listed.files_changed, listed.lines_added, listed.lines_removed],
+    [1, 10, 2],
+  );
+  assert.deepEqual(listed.rewrite, { files_measured: 1, files_rewritten: 0, lines_added: 10, lines_surviving: 8 });
+
+  // and the repository's files are its files only, of any session already here
+  const files = await get(tokens.admin, "/files?repo_is=github.com/acme/web");
+  assert.ok(files.body.files.every((f: any) => !/^([/\\~]|[A-Za-z]:)/.test(f.path)), JSON.stringify(files.body));
+});
+
+test("a session in no repository is filed under none", async () => {
+  await put(tokens.bob, upload("loose-1", {
+    repo: null,
+    cwd: "~/Downloads/x",
+    files: [{ path: "~/Downloads/x/a.txt", writes: 1, lines_added: 3 }],
+    counts: { prompts: 1, files_changed: 1, lines_added: 3 },
+  }));
+  const listed = (await get(tokens.bob, "/sessions?q=loose-1")).body.sessions[0];
+  assert.deepEqual([listed.repo, listed.files_changed, listed.lines_added], [null, 0, 0]);
+  assert.ok(!(await get(tokens.admin, "/filters")).body.repos.includes("~/Downloads/x"));
+  assert.equal((await get(tokens.bob, "/files?repo_is=~/Downloads/x")).body.total, 0);
+});
+
 test("sessions from several agents are told apart", async () => {
   const before = (await get(tokens.admin, "/summary?by=tool")).body;
   assert.deepEqual(before.groups.map((g: any) => g.key), ["claude-code"]);

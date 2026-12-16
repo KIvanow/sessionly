@@ -124,7 +124,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
               value={`the cloud${s.runtime.id ? ` (${s.runtime.id})` : ""}${s.entrypoint ? `, started from ${s.entrypoint}` : ""}`}
             />
           )}
-          <Fact label="Repository" value={`${repoName(s.repo?.remote ?? s.repo?.root ?? s.cwd ?? null)}${s.repo?.branch ? ` (${s.repo.branch})` : ""}`} />
+          <Fact label="Repository" value={`${repoName(s.repo?.remote ?? s.repo?.root ?? null)}${s.repo?.branch ? ` (${s.repo.branch})` : ""}`} />
           <Fact label="Started" value={dateTime(s.started_at)} />
           <Fact label="Time" value={`${(s.active_ms ?? 0) > 0 ? `${duration(s.active_ms ?? 0)} active, ` : ""}${duration(s.duration_ms ?? 0)} from first to last activity`} />
           <Fact

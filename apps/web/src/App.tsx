@@ -27,7 +27,7 @@ import { Sessions } from "./Sessions.tsx";
 import { Team } from "./Team.tsx";
 import { Versions } from "./Versions.tsx";
 import { Mcp } from "./Mcp.tsx";
-import { dayLabel, modelName, toolName } from "./format.ts";
+import { dayLabel, modelName, repoName, toolName } from "./format.ts";
 import { useApi } from "./useApi.ts";
 
 /** How long before asking a server that did not answer again. */
@@ -592,7 +592,9 @@ function Shell({
               <select value={scope.repo} onChange={(e) => setScope({ ...scope, repo: e.target.value })}>
                 <option value="">All repositories</option>
                 {repoChoices.map((r) => (
-                  <option key={r}>{r}</option>
+                  <option key={r} value={r} title={r}>
+                    {repoName(r)}
+                  </option>
                 ))}
               </select>
             </label>
