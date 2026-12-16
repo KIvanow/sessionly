@@ -77,6 +77,8 @@ test("repository names", () => {
   assert.equal(f.repoName("solo"), "solo");
   assert.equal(f.repoName("~"), "home directory");
   assert.equal(f.repoName(null), "–");
+  // the group of the sessions in no repository
+  assert.equal(f.repoName("(unknown)"), "no repository");
 });
 
 test("the cost series is continuous and switches to weeks for long ranges", () => {

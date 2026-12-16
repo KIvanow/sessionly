@@ -88,7 +88,11 @@ export function Pulls({ token, scope, setScope, repos, readOnly = false, onSignO
           Repository
           <select value={scope.repo} disabled={busy} onChange={(e) => setScope({ ...scope, repo: e.target.value })}>
             <option value="">All repositories</option>
-            {repos.map((r) => <option key={r}>{r}</option>)}
+            {repos.map((r) => (
+              <option key={r} value={r} title={r}>
+                {repoName(r)}
+              </option>
+            ))}
           </select>
         </label>
         <label>

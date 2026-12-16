@@ -284,6 +284,8 @@ export function keptAges(checkpoints: readonly RewriteCheckpoint[] | null | unde
 export function repoName(repo: string | null): string {
   if (!repo) return "–";
   if (repo === "~") return "home directory";
+  // What sessions in no repository are grouped under (`UNKNOWN` in the server's sessions.ts).
+  if (repo === "(unknown)") return "no repository";
   const parts = repo.split("/").filter((p) => p && p !== "~");
   return parts.slice(-2).join("/") || repo;
 }
