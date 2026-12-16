@@ -41,7 +41,14 @@ final token counts, even when it appears in several transcript files. A request 
 mode costs twice the usual, and a write to the cache 1.25 times the input price (kept five
 minutes) or twice (kept an hour). Requests to a model that isn't in the price table are left
 out of an estimate and counted in `unpriced_requests`, so an incomplete total is visible as
-such. (Inside a recorded run they need no estimate: Claude Code's total covers them.)
+such. (Inside a recorded run they need no estimate: Claude Code's total covers them.) A session
+none of whose requests could be priced has no cost figure, not a cost of $0.00. A response that
+used no tokens is not counted either way.
+
+The dashboard shows a cost that leaves requests out as a floor: "at least ~$6.52". The
+session's page names the models without a price. A total, a group or an average that includes
+such a session reads "at least" too. A server keeps no cost for a partial estimate that priced
+nothing, which older collectors sent as $0.00, and clears it from the sessions it already holds.
 
 **By branch.** Claude Code writes the branch that was checked out on every row of the
 transcript, so the record also says how much of the cost was spent on each branch
