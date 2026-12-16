@@ -186,8 +186,11 @@ export function mergeOutcomes(kept: unknown, upload: Upload): Record<string, Out
       revert_commits: count(o.revert_commits),
       lines_reverted: count(o.lines_reverted),
     };
+    const lines_tracked = count(o.lines_tracked);
     out[name as string] = {
-      lines_tracked: count(o.lines_tracked),
+      lines_tracked,
+      // None from a sessionly that does not say.
+      lines_landed: typeof o.lines_landed === "number" ? Math.min(count(o.lines_landed), lines_tracked) : null,
       ...counts,
       relanded: o.relanded === true,
       computed_at: new Date(at).toISOString(),

@@ -205,7 +205,12 @@ export function fixesBy(o: { fix_commits?: number; by_agent?: readonly { source?
   return parts.join(", ");
 }
 
-/** What later commits did to a session's lines by one age, in a few words. */
+/**
+ * What later commits did to a session's lines by one age, in a few words.
+ * Where no commit read had its lines, none could change them: that is said,
+ * not "nothing". A collector that does not say how many landed is taken at
+ * its counts.
+ */
 export function laterWords(o: OutcomeCheckpoint): string {
   const parts: string[] = [];
   if ((o.revert_commits ?? 0) > 0) parts.push(o.relanded ? "reverted, relanded" : "reverted");
@@ -214,7 +219,8 @@ export function laterWords(o: OutcomeCheckpoint): string {
   if (fixes > 0) parts.push(`${count(fixes)} ${fixes === 1 ? "fix" : "fixes"}${by ? ` (${by})` : ""}`);
   const rework = o.rework_commits ?? 0;
   if (rework > 0) parts.push(`${count(rework)} rework`);
-  return parts.length ? parts.join(", ") : "nothing";
+  if (parts.length) return parts.join(", ");
+  return o.lines_landed === 0 ? "its lines were not found in the history read" : "nothing";
 }
 
 /** A count as a server sent it, or 0 for one that is no number. */
@@ -227,6 +233,8 @@ const sentCount = (n: unknown): number => (typeof n === "number" && Number.isFin
 function laterCounts(o: OutcomeCheckpoint): OutcomeCheckpoint {
   return {
     checkpoint: o.checkpoint,
+    // A number, or not said.
+    lines_landed: typeof o.lines_landed === "number" ? o.lines_landed : null,
     fix_commits: sentCount(o.fix_commits),
     rework_commits: sentCount(o.rework_commits),
     revert_commits: sentCount(o.revert_commits),

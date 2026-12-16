@@ -208,6 +208,15 @@ test("what later commits did: of the sessions counted at an age, and per session
     ],
   );
   assert.deepEqual(f.laterAges(undefined).map((a) => a.later), ["–", "–", "–"]);
+  // its lines in no commit read: nothing could change them, which is not that nothing did
+  const unlanded = f.laterAges([
+    { checkpoint: "1d", lines_tracked: 40, lines_landed: 0, age_seconds: day },
+    { checkpoint: "7d", lines_tracked: 40, lines_landed: 12, age_seconds: 7 * day },
+    // a collector that did not say
+    { checkpoint: "30d", lines_tracked: 40, lines_landed: null, age_seconds: 30 * day },
+  ]);
+  assert.deepEqual(unlanded.map((a) => a.later), ["its lines were not found in the history read", "nothing", "nothing"]);
+  assert.equal(f.laterWords({ checkpoint: "7d", lines_landed: "0" } as any), "nothing");
   // an agent named with anything but a string is none, and no failure
   const unnamed = f.laterAges([{ checkpoint: "7d", fix_commits: 1, by_agent: [{ source: { toString: 1 }, fix_commits: 1 }, { source: ["cursor"], fix_commits: 1 }] }] as any);
   assert.deepEqual(unnamed.map((a) => a.later), ["–", "1 fix", "–"]);

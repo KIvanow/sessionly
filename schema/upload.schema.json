@@ -1502,6 +1502,16 @@
           "minimum": 0,
           "default": 0
         },
+        "lines_landed": {
+          "description": "Of those, the most that a commit in the history read had landed: 0\nwhen none did (never committed, or not on the branches read), so\nthat no later commit could change them. Null from a build that did\nnot note it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "default": null
+        },
         "fix_commits": {
           "description": "Commits whose subject says they fix something and that changed the\nagent's lines: \"changed by a fix\". Most such fixes are of something\nelse; this does not say the agent's lines were wrong.",
           "type": "integer",

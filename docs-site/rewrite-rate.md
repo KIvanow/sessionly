@@ -226,7 +226,9 @@ count and **too few**, or a dash when none was); under the first, which agents m
 agent known"), and in its hover, from 10 sessions, the lines changed by fixes per 1,000 tracked. Each says how many sessions it is
 out of, as **Kept** does; that number also counts sessions with later commits counted and no
 rewrite measurement, so it can be larger than Kept's. A session's page has **Later commits**
-with `1d / 7d / 30d`.
+with `1d / 7d / 30d`. Where none of the session's lines were in a commit read (never committed,
+or only on a branch that was not read), it says so rather than **nothing**: no later commit
+could have changed them. An older sessionly does not say how many landed.
 
 Where a repository has the GitHub Action, merged pull requests get the same counts from the
 branch they were merged into, from the day each was merged (the merge clock): see [Later

@@ -611,6 +611,11 @@ pub struct OutcomeCheckpoint {
     /// Lines the agent added that are tracked, in the repositories whose
     /// history was read.
     pub lines_tracked: u64,
+    /// Of those, the most that a commit in the history read had landed: 0
+    /// when none did (never committed, or not on the branches read), so
+    /// that no later commit could change them. Null from a build that did
+    /// not note it.
+    pub lines_landed: Option<u64>,
     /// Commits whose subject says they fix something and that changed the
     /// agent's lines: "changed by a fix". Most such fixes are of something
     /// else; this does not say the agent's lines were wrong.
