@@ -1946,3 +1946,82 @@ export interface McpUsage {
   servers: McpServerRow[];
   pending_sessions: number;
 }
+
+/**
+ * What needs a look in the sessions asked about (`GET /attention`): models
+ * that have no price, and spending far above the usual. Each list empty when
+ * there is nothing to say.
+ */
+export interface Attention {
+  /** Most requests first. */
+  unpriced_models: UnpricedModel[];
+  sessions: SpendOutliers<CostlySession>;
+  days: SpendOutliers<CostlyDay>;
+}
+
+/**
+ * A model with requests that have no price: their cost is in no figure. A
+ * price is added to the collector's table once its maker publishes one.
+ */
+export interface UnpricedModel {
+  model: string;
+  /** Requests with no price. */
+  requests: number;
+  sessions: number;
+  /** The people whose sessions these are. Null for a member, who sees their own only. */
+  people: number | null;
+  /** When the last session with the model was last going. */
+  last_seen: string;
+}
+
+/**
+ * Sessions, or days, whose cost is far above the usual one: at least
+ * `floor_usd`, and at least `times_median` times the median cost of the
+ * sessions, or days, with a cost figure. A session with no cost figure is in
+ * neither. With one session, or one day, the median is that one and nothing
+ * is far above it.
+ */
+export interface SpendOutliers<T> {
+  floor_usd: number;
+  times_median: number;
+  /** Null when no session has a cost figure. */
+  median_usd: number | null;
+  /** The larger of `floor_usd` and `times_median` times the median. Null with no median. */
+  threshold_usd: number | null;
+  /** How many are at the threshold or above it. */
+  over: number;
+  /** The costliest of them, at most five. */
+  top: T[];
+}
+
+export interface CostlySession {
+  machine_id: string;
+  source: string;
+  session_id: string;
+  owner_email: string;
+  title: string | null;
+  repo: string | null;
+  /** The UTC day it is counted on, as the cost chart has it. */
+  day: string;
+  cost_usd: number;
+  /** The cost is an estimate, or includes one. */
+  estimated: boolean;
+  /** Some of its requests have no price, so it cost more than this. */
+  partial: boolean;
+  files_changed: number;
+  /** The cost over the median. */
+  times_median: number;
+}
+
+export interface CostlyDay {
+  /** The UTC day, `2026-11-09`. */
+  day: string;
+  cost_usd: number;
+  /** The sessions with a cost figure that day. */
+  sessions: number;
+  /** Some of the day's cost is an estimate. */
+  estimated: boolean;
+  /** Some of the day's sessions have requests with no price. */
+  partial: boolean;
+  times_median: number;
+}

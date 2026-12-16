@@ -13,6 +13,7 @@ import {
   type Role,
 } from "./auth.ts";
 import type { Db, OrgDb } from "./db.ts";
+import { attention } from "./attention.ts";
 import { compare, COMPARE_BY, type Age } from "./compare/index.ts";
 import { exportLines } from "./export.ts";
 import { EVENTS, GRACE_DAYS, INACTIVE_DAYS, inventory, versionTimeline } from "./inventory.ts";
@@ -777,6 +778,9 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     }
     return c.json(await summarize(c.get("db"), c.get("principal"), by, filtersFrom(query)));
   });
+
+  // What needs a look: models with no price, and spending far above the usual. A member's are their own.
+  api.get("/attention", async (c) => c.json(await attention(c.get("db"), c.get("principal"), filtersFrom(c.req.query()))));
 
   // For anyone who may read sessions: a member's are their own.
   api.get("/mcp", async (c) => {

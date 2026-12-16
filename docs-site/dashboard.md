@@ -39,7 +39,8 @@ light or dark as the system is, and serves the same two typefaces itself, from
   no repository (in `~/Downloads`, say) are one row, **no repository**, with no files. A repository's row names the agents and models that worked in
   it, and opens to compare those agents within it and to list the files they changed: which
   agents touched each file, sessions, lines added and removed, how many of the agents' lines
-  are still there, and when it was last changed.
+  are still there, and when it was last changed. Under the cost per day,
+  [Needs attention](#needs-attention) shows when there is something in it.
 - **Sessions:** a searchable, paged list, 50 to a page. A Reviews column appears when a
   session on the page has [review runs](session-record.md#review-runs); `?` is a session
   whose review runs are not known: captured by an older Sessionly, which did not count them,
@@ -82,6 +83,33 @@ to choose:
   what you can see has both.
 
 Someone signed in to more than one organisation in the same browser gets a switch between them.
+
+## Needs attention
+
+On the Overview, under the cost per day. It is of the whole period with the filters as they
+are, as the cost chart is, and of the sessions you may see: an admin's of everyone's, a
+member's of their own. When there is nothing in it, it is not shown.
+
+- **Models with no price:** each model with requests that have no price, with how many
+  requests, in how many sessions, of how many people (for an admin), and when it was last
+  used. Those requests are in no cost figure, so the cost shown is lower than what was spent.
+  A price is added to the table in
+  [`pricing.rs`](https://github.com/KIvanow/sessionly/blob/main/crates/sessionly/src/pricing.rs)
+  once the model's maker publishes one (see Prices in
+  [CONTRIBUTING](https://github.com/KIvanow/sessionly/blob/main/CONTRIBUTING.md#prices)); it
+  is never guessed.
+- **Costly sessions:** a session is listed when it cost at least 10 times the median session
+  here, and at least $25. In a team whose sessions cost $3.50 at the median, that is $35 and
+  more. The five costliest are shown, each with its files changed and how many times the
+  median it is, and a link to the session.
+- **Costly days:** a day (UTC) is listed when it cost at least 3 times the median day here, of
+  the days with a cost, and at least $100. A day's link narrows the page to it, as choosing it
+  on the chart does.
+
+A session with no cost figure is in neither the medians nor the lists. A cost that is an
+estimate is marked `~`, and one with requests that have no price says so: it cost more than
+that. With a single session, or a single day, the median is that one, and nothing is listed.
+The same is `GET /attention` in the [API](api.md).
 
 ## Stop submitting a repository
 

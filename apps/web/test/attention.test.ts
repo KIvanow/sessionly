@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Attention, SpendOutliers } from "@sessionly/schema";
+import { costMark, hasAttention, notListed, spendRule, timesMedian } from "../src/attention.ts";
+
+const none = <T,>(floor: number, times: number): SpendOutliers<T> => ({
+  floor_usd: floor, times_median: times, median_usd: 3.5, threshold_usd: 35, over: 0, top: [],
+});
+const quiet: Attention = { unpriced_models: [], sessions: none(25, 10), days: none(100, 3) };
+
+test("nothing needs attention: the section is not shown", () => {
+  assert.equal(hasAttention(quiet), false);
+  assert.equal(hasAttention({ ...quiet, sessions: { ...quiet.sessions, over: 1 } }), true);
+  assert.equal(hasAttention({ ...quiet, days: { ...quiet.days, over: 1 } }), true);
+  const model = { model: "claude-fable-5-2", requests: 1324, sessions: 1, people: 1, last_seen: "2026-10-06T10:30:00.000Z" };
+  assert.equal(hasAttention({ ...quiet, unpriced_models: [model] }), true);
+});
+
+test("the rule, said as it is applied", () => {
+  assert.equal(
+    spendRule({ ...quiet.sessions, median_usd: 3.5, threshold_usd: 35 }, "session"),
+    "A session is listed when it cost at least 10 times the median session here ($3.50), and at least $25.00: from $35.00.",
+  );
+  assert.equal(
+    spendRule({ ...quiet.days, median_usd: 3.5, threshold_usd: 100 }, "day"),
+    "A day is listed when it cost at least 3 times the median day here ($3.50), and at least $100.00: from $100.00.",
+  );
+});
+
+test("how far above the median", () => {
+  assert.equal(timesMedian(263.71), "264× the median");
+  assert.equal(timesMedian(14.62), "15× the median");
+  assert.equal(timesMedian(3.25), "3.3× the median");
+  assert.equal(timesMedian(0), "");
+});
+
+test("an estimate, and a cost some requests are missing from, are marked", () => {
+  assert.deepEqual(costMark({ cost_usd: 923, estimated: false, partial: false }), { cost: "$923.00", note: "" });
+  assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: false }), { cost: "~$923.00", note: "estimate" });
+  assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: true }), { cost: "~$923.00", note: "estimate; some requests have no price" });
+  assert.deepEqual(costMark({ cost_usd: 64, estimated: false, partial: true }), { cost: "$64.00", note: "some requests have no price" });
+});
+
+test("how many more there are than are listed", () => {
+  assert.equal(notListed(5, 5, "session"), "");
+  assert.equal(notListed(6, 5, "session"), "1 more session is over it.");
+  assert.equal(notListed(8, 5, "day"), "3 more days are over it.");
+});

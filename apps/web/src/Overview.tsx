@@ -6,6 +6,7 @@ import { DEFAULTS, settingsQuery } from "./comparison.ts";
 import { CostChart } from "./CostChart.tsx";
 import { activeTime, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, MIN_SESSIONS, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
 import { Loader } from "./Loader.tsx";
+import { NeedsAttention } from "./NeedsAttention.tsx";
 import { useApi } from "./useApi.ts";
 
 interface Props {
@@ -70,6 +71,7 @@ export function Overview({ token, scope, showUsers, onPick, onSignOut }: Props) 
     <>
       {headline}
       <CostChart days={byDay.data.groups} picked={scope.pick} onPick={onPick} />
+      <NeedsAttention token={token} scope={scope} showUsers={showUsers} onPick={onPick} onSignOut={onSignOut} />
       {/* Worth a table only once there is more than one agent to compare. */}
       {(byTool.data?.groups.length ?? 0) > 1 && (
         <Breakdown

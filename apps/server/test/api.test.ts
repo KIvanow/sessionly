@@ -1127,3 +1127,82 @@ test("a partial estimate that priced nothing, kept before, is no cost after the 
     [["free", 0], ["none", null], ["part", 6.52], ["zero", null]],
   );
 });
+
+test("what needs attention: models with no price, and sessions and days far above the usual, of what each may see", async () => {
+  const repo = { root: "~/src/attention", remote: "github.com/acme/attention", branch: "main" };
+  const on = (day: number) => `2026-10-0${day}T10:00:00Z`;
+  const priced = { model: "claude-opus-5-5", requests: 3, input_tokens: 10, output_tokens: 500, estimated_cost_usd: 1 };
+  // A few dollars a day, then a session of $923 with 1,324 requests on a model with no price.
+  for (const [day, cost] of [[1, 2], [2, 3], [3, 3], [4, 4], [5, 5]] as const) {
+    const one = upload(`att-${day}`, { repo, started_at: on(day), ended_at: on(day), cost: { total_usd: cost, source: "recorded" }, usage: [priced] });
+    assert.equal((await put(tokens.ann, one)).status, 200);
+  }
+  const big = upload("att-big", {
+    repo,
+    started_at: on(6),
+    ended_at: "2026-10-06T10:30:00Z",
+    cost: { total_usd: 923, source: "partial_estimate", unpriced_requests: 1324 },
+    counts: { prompts: 2, tool_calls: 10, tool_failures: 1, files_changed: 1, lines_added: 30, lines_removed: 5 },
+    usage: [
+      priced,
+      { model: "claude-fable-5-2", requests: 1324, input_tokens: 10, output_tokens: 500, estimated_cost_usd: null },
+      // No requests, or a price not said to be missing: nothing to tell.
+      { model: "no-requests", requests: 0, estimated_cost_usd: null },
+      { model: "not-said", requests: 4 },
+    ],
+  });
+  assert.equal((await put(tokens.ann, big)).status, 200);
+  // Bob's: nothing priced, so no cost figure, and never far above anything.
+  const bobs = upload("att-bob", {
+    repo,
+    machine_id: "machine-2",
+    started_at: on(7),
+    ended_at: on(7),
+    cost: null,
+    usage: [{ model: "gpt-6.3-astra", requests: 7, estimated_cost_usd: null }],
+  });
+  assert.equal((await put(tokens.bob, bobs)).status, 200);
+
+  const ask = (token: string, more = "") => get(token, `/attention?repo_is=github.com/acme/attention${more}`);
+  const admin = await ask(tokens.admin);
+  assert.equal(admin.status, 200);
+  assert.deepEqual(admin.body.unpriced_models, [
+    { model: "claude-fable-5-2", requests: 1324, sessions: 1, people: 1, last_seen: "2026-10-06T10:30:00.000Z" },
+    { model: "gpt-6.3-astra", requests: 7, sessions: 1, people: 1, last_seen: "2026-10-07T10:00:00.000Z" },
+  ]);
+  // Sessions 2 3 3 4 5 923: the median is 3.5, so the threshold is max(25, 35).
+  assert.deepEqual(admin.body.sessions, {
+    floor_usd: 25,
+    times_median: 10,
+    median_usd: 3.5,
+    threshold_usd: 35,
+    over: 1,
+    top: [{
+      machine_id: "machine-1", source: "claude-code", session_id: "att-big", owner_email: "ann@example.com",
+      title: null, repo: "github.com/acme/attention", day: "2026-10-06", cost_usd: 923,
+      estimated: true, partial: true, files_changed: 1, times_median: 263.71,
+    }],
+  });
+  // So are the days, one session each: the threshold is the floor, $100.
+  assert.deepEqual(admin.body.days, {
+    floor_usd: 100,
+    times_median: 3,
+    median_usd: 3.5,
+    threshold_usd: 100,
+    over: 1,
+    top: [{ day: "2026-10-06", cost_usd: 923, sessions: 1, estimated: true, partial: true, times_median: 263.71 }],
+  });
+
+  // A member sees their own: Ann does not see Bob's model, and how many people is not hers to count.
+  const ann = await ask(tokens.ann);
+  assert.deepEqual(ann.body.unpriced_models.map((m: any) => [m.model, m.people]), [["claude-fable-5-2", null]]);
+  assert.equal(ann.body.sessions.over, 1);
+  const bob = await ask(tokens.bob);
+  assert.deepEqual(bob.body.unpriced_models.map((m: any) => m.model), ["gpt-6.3-astra"]);
+  assert.deepEqual([bob.body.sessions.median_usd, bob.body.sessions.over, bob.body.days.over], [null, 0, 0]);
+
+  // The filters narrow it: before the big session there is nothing to say.
+  const before = await ask(tokens.admin, "&until=2026-10-06T00:00:00Z");
+  assert.deepEqual([before.body.unpriced_models, before.body.sessions.over, before.body.days.over], [[], 0, 0]);
+  assert.equal((await ask(tokens.admin, "&since=soon")).status, 400);
+});
