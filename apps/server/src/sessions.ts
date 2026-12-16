@@ -789,7 +789,7 @@ const TOTAL_COLUMNS = `
  * session that names none or spent nothing it names, all of it is of the
  * day it is seen on.
  */
-const SPENT_ON = `CROSS JOIN LATERAL (
+export const SPENT_ON = `CROSS JOIN LATERAL (
     SELECT coalesce(sum((v #>> '{}')::double precision) > 0
                     AND min(k) >= ${GROUP_KEY.day}
                     AND max(k) <= to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), false) AS named,

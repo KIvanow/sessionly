@@ -2019,8 +2019,9 @@ export interface CostlySession {
 export interface CostlyDay {
   /** The UTC day, `2026-11-09`. */
   day: string;
+  /** What was spent on it, as the cost per day has it: a session that went on for days has its part on each. */
   cost_usd: number;
-  /** The sessions with a cost figure that day. */
+  /** The sessions with a cost figure that spent on it. */
   sessions: number;
   /** Some of the day's cost is an estimate. */
   estimated: boolean;

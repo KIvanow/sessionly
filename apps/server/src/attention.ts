@@ -6,7 +6,7 @@ import type { Principal } from "./auth.ts";
 import type { OrgDb } from "./db.ts";
 import { iso } from "./pulls.ts";
 import { ENDED_AT } from "./seen-at.ts";
-import { GROUP_KEY, seesAll, UNKNOWN, where, type Filters } from "./sessions.ts";
+import { GROUP_KEY, seesAll, SPENT_ON, UNKNOWN, where, type Filters } from "./sessions.ts";
 
 /** A session is far above the usual at this many times the median session, */
 export const SESSION_TIMES_MEDIAN = 10;
@@ -29,6 +29,11 @@ export interface CostRow {
   repo: string | null;
   /** The UTC day it is counted on. */
   day: string;
+  /**
+   * The days its cost was spent on, and each one's part of it, as the cost
+   * chart has them (`SPENT_ON` in sessions.ts). None: all of it on `day`.
+   */
+  spent?: { day: string; part: number }[];
   cost_usd: number | null;
   cost_source: string | null;
   unpriced_requests: number;
@@ -69,31 +74,33 @@ const timesOf = (cost: number, middle: number | null) => (middle !== null && mid
 
 export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRow[] }): Attention {
   // A session with no cost figure has none to compare; a cost below nothing counts as none.
-  const priced: CostlySession[] = rows.sessions
-    .filter((s) => s.cost_usd !== null)
-    .map((s) => ({
-      machine_id: s.machine_id,
-      source: s.source,
-      session_id: s.session_id,
-      owner_email: s.owner_email,
-      title: s.title,
-      repo: s.repo,
-      day: s.day,
-      cost_usd: Math.max(0, s.cost_usd!),
-      estimated: s.cost_source !== "recorded",
-      partial: costIsFloor({ source: s.cost_source, unpriced_requests: s.unpriced_requests }),
-      files_changed: s.files_changed,
-      times_median: 0,
-    }));
+  const withCost = rows.sessions.filter((s) => s.cost_usd !== null);
+  const priced: CostlySession[] = withCost.map((s) => ({
+    machine_id: s.machine_id,
+    source: s.source,
+    session_id: s.session_id,
+    owner_email: s.owner_email,
+    title: s.title,
+    repo: s.repo,
+    day: s.day,
+    cost_usd: Math.max(0, s.cost_usd!),
+    estimated: s.cost_source !== "recorded",
+    partial: costIsFloor({ source: s.cost_source, unpriced_requests: s.unpriced_requests }),
+    files_changed: s.files_changed,
+    times_median: 0,
+  }));
+  // A day's cost is what was spent on it, as the cost chart has it, and its sessions are those that spent on it.
   const byDay = new Map<string, CostlyDay>();
-  for (const s of priced) {
-    const day = byDay.get(s.day) ?? { day: s.day, cost_usd: 0, sessions: 0, estimated: false, partial: false, times_median: 0 };
-    day.cost_usd += s.cost_usd;
-    day.sessions += 1;
-    day.estimated ||= s.estimated;
-    day.partial ||= s.partial;
-    byDay.set(s.day, day);
-  }
+  priced.forEach((s, i) => {
+    for (const { day: on, part } of withCost[i]!.spent ?? [{ day: s.day, part: 1 }]) {
+      const day = byDay.get(on) ?? { day: on, cost_usd: 0, sessions: 0, estimated: false, partial: false, times_median: 0 };
+      day.cost_usd += s.cost_usd * part;
+      day.sessions += 1;
+      day.estimated ||= s.estimated;
+      day.partial ||= s.partial;
+      byDay.set(on, day);
+    }
+  });
   return {
     unpriced_models: [...rows.models].sort((a, b) => b.requests - a.requests || a.model.localeCompare(b.model)),
     sessions: outliers(priced, SESSION_FLOOR_USD, SESSION_TIMES_MEDIAN, (s, m) => ({ ...s, times_median: timesOf(s.cost_usd, m) })),
@@ -138,8 +145,10 @@ export async function attention(db: OrgDb, viewer: Principal, filters: Filters):
   const { sql, params } = where(viewer, filters);
   const sessions = await db.query<Record<string, unknown>>(
     `SELECT machine_id, source, session_id, owner_email, title, repo, ${GROUP_KEY.day} AS day,
-            cost_usd, cost_source, unpriced_requests, files_changed
-     FROM sessions ${sql} AND cost_usd IS NOT NULL`,
+            cost_usd, cost_source, unpriced_requests, files_changed,
+            jsonb_agg(jsonb_build_object('day', spent_on.day, 'part', spent_on.part)) AS spent
+     FROM sessions ${SPENT_ON} ${sql} AND cost_usd IS NOT NULL
+     GROUP BY org_id, machine_id, source, session_id`,
     params,
   );
   return needsAttention({
@@ -152,6 +161,7 @@ export async function attention(db: OrgDb, viewer: Principal, filters: Filters):
       title: (r.title as string) ?? null,
       repo: (r.repo as string) ?? null,
       day: String(r.day),
+      spent: (typeof r.spent === "string" ? JSON.parse(r.spent) : r.spent) as { day: string; part: number }[],
       cost_usd: Number(r.cost_usd),
       cost_source: (r.cost_source as string) ?? null,
       unpriced_requests: Number(r.unpriced_requests ?? 0),

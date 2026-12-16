@@ -103,8 +103,10 @@ member's of their own. When there is nothing in it, it is not shown.
   more. The five costliest are shown, each with its files changed and how many times the
   median it is, and a link to the session.
 - **Costly days:** a day (UTC) is listed when it cost at least 3 times the median day here, of
-  the days with a cost, and at least $100. A day's link narrows the page to it, as choosing it
-  on the chart does.
+  the days with a cost, and at least $100. A day's cost is what was spent on it, as the cost
+  per day has it: a session that went on for several days counts its part on each, and is
+  among the sessions of each. A day's link narrows the page to it, as choosing it on the chart
+  does.
 
 A session with no cost figure is in neither the medians nor the lists. A cost that is an
 estimate is marked `~`, and one with requests that have no price reads "at least" and says

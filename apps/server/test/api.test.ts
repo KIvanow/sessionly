@@ -1231,3 +1231,25 @@ test("what needs attention: models with no price, and sessions and days far abov
   assert.deepEqual([before.body.unpriced_models, before.body.sessions.over, before.body.days.over], [[], 0, 0]);
   assert.equal((await ask(tokens.admin, "&since=soon")).status, 400);
 });
+
+test("a costly day is what the cost chart has spent on it, not all of a long session on the day it started", async () => {
+  const repo = { root: "~/src/spread", remote: "github.com/acme/spread", branch: "main" };
+  const cost = (total_usd: number, by_day?: unknown) => ({ cost: { total_usd, source: "recorded", ...(by_day ? { by_day } : {}) } });
+  for (const day of [1, 2, 3, 4]) {
+    const at = `2026-08-0${day}T10:00:00Z`;
+    assert.equal((await put(tokens.ann, upload(`spread-${day}`, { repo, started_at: at, ended_at: at, ...cost(40) }))).status, 200);
+  }
+  // $300 over three days, started on the 5th.
+  const long = upload("spread-long", { repo, started_at: "2026-08-05T22:00:00Z", ended_at: "2026-08-07T09:00:00Z", ...cost(300, [
+    { day: "2026-08-05", usd: 100 }, { day: "2026-08-06", usd: 100 }, { day: "2026-08-07", usd: 100 },
+  ]) });
+  assert.equal((await put(tokens.ann, long)).status, 200);
+
+  const chart = (await get(tokens.admin, "/summary?by=day&repo_is=github.com/acme/spread")).body.groups;
+  assert.deepEqual(chart.map((g: any) => [g.key, g.cost_usd]), [
+    ["2026-08-01", 40], ["2026-08-02", 40], ["2026-08-03", 40], ["2026-08-04", 40], ["2026-08-05", 100], ["2026-08-06", 100], ["2026-08-07", 100],
+  ]);
+  // Days 40 40 40 40 100 100 100: the median is 40, the threshold max(100, 120), and no day is over it.
+  const { days } = (await get(tokens.admin, "/attention?repo_is=github.com/acme/spread")).body;
+  assert.deepEqual([days.median_usd, days.threshold_usd, days.over], [40, 120, 0]);
+});

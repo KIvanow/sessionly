@@ -128,6 +128,40 @@ test("a day is far above the usual at 3 times the median day, and at $100 at lea
   assert.equal(found.sessions.over, 0);
 });
 
+test("a day's cost is what was spent on it, as the cost chart has it: a session that went on for days is not all of the day it started", () => {
+  const on = (day: string, cost: number) => session(cost, { day: `2026-11-0${day}` });
+  const found = needsAttention({
+    models: [],
+    sessions: [
+      on("1", 40),
+      on("2", 40),
+      on("3", 40),
+      on("4", 40),
+      // $300 over three days, started on the 5th
+      session(300, {
+        session_id: "long",
+        day: "2026-11-05",
+        spent: [
+          { day: "2026-11-05", part: 1 / 3 },
+          { day: "2026-11-06", part: 1 / 3 },
+          { day: "2026-11-07", part: 1 / 3 },
+        ],
+      }),
+    ],
+  });
+  // Days 40 40 40 40 100 100 100: the median is 40, the threshold max(100, 120) = 120, and no day is over it.
+  assert.equal(found.days.median_usd, 40);
+  assert.equal(found.days.threshold_usd, 120);
+  assert.equal(found.days.over, 0);
+
+  // A day it spent on is a day of its own, and how many sessions spent on it.
+  const heavy = needsAttention({
+    models: [],
+    sessions: [on("1", 10), on("2", 10), on("3", 10), session(400, { day: "2026-11-04", spent: [{ day: "2026-11-04", part: 0.2 }, { day: "2026-11-05", part: 0.8 }] }), on("5", 10)],
+  });
+  assert.deepEqual(heavy.days.top, [{ day: "2026-11-05", cost_usd: 330, sessions: 2, estimated: false, partial: false, times_median: 33 }]);
+});
+
 test("a day with an estimate or an unpriced request is marked so", () => {
   const found = needsAttention({
     models: [],
