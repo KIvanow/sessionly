@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MIN_N } from "@sessionly/schema";
 import * as f from "../src/format.ts";
+import { MIN_PULLS } from "../src/pull.ts";
 
 test("numbers and money", () => {
   assert.equal(f.count(1284.4), "1,284");
@@ -116,12 +118,26 @@ test("what was kept at a fixed age, and of how many sessions", () => {
   assert.equal(f.keptOf(none), "0 of 1 session");
   assert.equal(f.keptAt(undefined), "–");
   assert.equal(f.keptOf(null), "");
+  // below 10 sessions reached, as the comparison has it: too few for a share
+  const few = { lines_added: 200, lines_surviving: 178, sessions_reached: 3, sessions_total: 40 };
+  assert.equal(f.keptAt(few), "too few");
+  assert.equal(f.keptAt({ ...few, sessions_reached: 10 }), "89%");
+  assert.equal(f.keptOf(few), "3 of 40 sessions");
+  // no session at all: nothing to say it is of
+  assert.equal(f.keptOf({ sessions_reached: 0, sessions_total: 0 }), "");
+});
+
+test("the dashboard's least number of sessions and pull requests for a share is the comparison's", () => {
+  assert.deepEqual([f.MIN_SESSIONS, MIN_PULLS], [MIN_N, MIN_N]);
 });
 
 test("what later commits did: of the sessions counted at an age, and per session in a few words", () => {
   const at = { sessions_reached: 8, sessions_total: 20, lines_tracked: 400, sessions_with_fix: 2, fix_commits: 3, likely_fix_commits: 1, lines_fixed: 6, sessions_reverted: 1, revert_commits: 1, lines_reverted: 40, rework_commits: 4, lines_reworked: 9, by_agent: [] };
-  // below 10 sessions counted, a count and "too few"
+  // below 10 sessions counted, a count and "too few"; none of them a dash
   assert.equal(f.fixedAt(at), "2 (too few)");
+  assert.equal(f.fixedAt({ ...at, sessions_with_fix: 0 }), "–");
+  assert.equal(f.revertedAt({ ...at, sessions_reverted: 0 }), "–");
+  assert.equal(f.fixedAt({ ...at, sessions_with_fix: 0, sessions_reached: 10 }), "0%");
   assert.equal(f.fixedAt({ ...at, sessions_reached: 10 }), "20%");
   // per 1,000 too, only from 10 sessions
   assert.equal(f.fixedPerThousand(at), "");

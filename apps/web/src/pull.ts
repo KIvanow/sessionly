@@ -1,6 +1,6 @@
 // A pull request's page: where it is, how current its figures are, and its
 // reviews and comments counted by whose they are.
-import type { CiState, LocalReviewRun, LocalReviews, OutcomeAge, OutcomeKind, PullCi, PullCost, PullDetail, PullFeedback, PullHead, PullMatches, PullOutcomeCommit, PullOutcomes, PullOutcomesAt, PullOutcomesCi, PullOutcomeWindow, PullReviewer, PullRow, PullSession, ReviewSplit } from "@sessionly/schema";
+import { MIN_N, type CiState, type LocalReviewRun, type LocalReviews, type OutcomeAge, type OutcomeKind, type PullCi, type PullCost, type PullDetail, type PullFeedback, type PullHead, type PullMatches, type PullOutcomeCommit, type PullOutcomes, type PullOutcomesAt, type PullOutcomesCi, type PullOutcomeWindow, type PullReviewer, type PullRow, type PullSession, type ReviewSplit } from "@sessionly/schema";
 import { count, dateTime, usd, usdEach } from "./format.ts";
 
 /** Whether a cost is a floor: a session of it has no cost figure, or one that leaves requests out. */
@@ -468,8 +468,8 @@ export function afterMergeTile(
   return { value: "–", part: null, note: "not counted: a scheduled run of the Action does it, for lines whose sessions are kept" };
 }
 
-/** Below this many pull requests reached, no rate is shown beside another's: too few to compare. */
-export const MIN_PULLS = 10;
+/** Below this many pull requests reached, no rate is shown beside another's: too few to compare. The comparison's least number. */
+export const MIN_PULLS = MIN_N;
 
 const SIGNALS: Record<string, string> = {
   revert_sha: "names the merge commit",

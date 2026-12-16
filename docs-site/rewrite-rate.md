@@ -61,7 +61,7 @@ away, and one of a session that has another end now drops them.
 On the dashboard, **By tool** and **By model** have **Kept @7d** and **Kept @30d** beside
 **Lines kept**. Each counts only the sessions measured at that age and says how many that is,
 as `12 of 40 sessions`: 12 were measured at 7 days, of the 40 with measured lines. A dash means
-none has been yet. The overview's own figure is the one at 7 days once any session has one. A
+none has been yet, and below 10 (as on the Compare page) it says **too few** rather than a share. The overview's own figure is the one at 7 days once any session has one. A
 session's page has the row `1d / 7d / 30d / now`.
 
 ## Later commits: reverts and fixes
@@ -222,7 +222,7 @@ within 7 days, of those 7 days old) and **REVERTED@30D**, once a session has tho
 
 On the dashboard, **By tool** and **By model** have **Changed by a fix @7d** and
 **Reverted @30d**, each of the sessions counted at that age, once any is (below 10 sessions, a
-count and **too few**); under the first, which agents made the fixes ("2 by Cursor, 1 by no
+count and **too few**, or a dash when none was); under the first, which agents made the fixes ("2 by Cursor, 1 by no
 agent known"), and in its hover, from 10 sessions, the lines changed by fixes per 1,000 tracked. Each says how many sessions it is
 out of, as **Kept** does; that number also counts sessions with later commits counted and no
 rewrite measurement, so it can be larger than Kept's. A session's page has **Later commits**

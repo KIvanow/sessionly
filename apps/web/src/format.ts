@@ -1,5 +1,5 @@
 // How numbers, times and names are shown. Pure functions, tested in test/.
-import type { KeptAt, OutcomeCheckpoint, OutcomesAt, RewriteCheckpoint, RewriteTotals } from "@sessionly/schema";
+import { MIN_N, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RewriteCheckpoint, type RewriteTotals } from "@sessionly/schema";
 
 const whole = new Intl.NumberFormat("en-US");
 
@@ -138,26 +138,33 @@ export function linesKept(r: RewriteTotals | null | undefined): number | null {
 }
 
 /**
+ * Below this many sessions counted at an age, a share of them says little:
+ * shown as "too few". The comparison's least number (`MIN_N`), so that the
+ * two never disagree on whether there are enough.
+ */
+export const MIN_SESSIONS = MIN_N;
+
+/**
  * Share of the agent's lines that were still there at a fixed age, over the
- * sessions measured at that age: "91%", or a dash when none was.
+ * sessions measured at that age: "91%"; "too few" below `MIN_SESSIONS`; a
+ * dash when none was.
  */
 export function keptAt(k: KeptAt | null | undefined): string {
-  return k && k.sessions_reached > 0 ? percent(share(k.lines_surviving, k.lines_added)) : "–";
+  if (!k || k.sessions_reached <= 0) return "–";
+  if (k.sessions_reached < MIN_SESSIONS) return "too few";
+  return percent(share(k.lines_surviving, k.lines_added));
 }
 
-/** How many sessions that figure is of: "12 of 40 sessions". */
+/** How many sessions that figure is of: "12 of 40 sessions"; nothing where there is no session. */
 export function keptOf(k: Pick<KeptAt, "sessions_reached" | "sessions_total"> | null | undefined): string {
-  if (!k) return "";
+  if (!k || k.sessions_total <= 0) return "";
   return `${count(k.sessions_reached)} of ${count(k.sessions_total)} ${k.sessions_total === 1 ? "session" : "sessions"}`;
 }
 
-/** Below this many sessions counted at an age, a share of them says little: shown as a count, "too few". */
-export const MIN_SESSIONS = 10;
-
-/** Of the sessions counted at an age, k of them as a share; below `MIN_SESSIONS`, the count and "too few"; a dash with none. */
+/** Of the sessions counted at an age, k of them as a share; below `MIN_SESSIONS`, the count and "too few", or a dash for none; a dash with none counted. */
 function ofSessions(k: number, o: OutcomesAt | null | undefined): string {
   if (!o || o.sessions_reached <= 0) return "–";
-  if (o.sessions_reached < MIN_SESSIONS) return `${count(k)} (too few)`;
+  if (o.sessions_reached < MIN_SESSIONS) return k > 0 ? `${count(k)} (too few)` : "–";
   return percent(share(k, o.sessions_reached));
 }
 
