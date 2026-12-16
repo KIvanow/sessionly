@@ -2,6 +2,11 @@
 // above the usual. Worked out from rows by `needsAttention`, which has no
 // database to it; `attention` reads the rows.
 import type { Attention, CostlyDay, CostlySession, SpendOutliers, UnpricedModel } from "@sessionly/schema";
+import type { Principal } from "./auth.ts";
+import type { OrgDb } from "./db.ts";
+import { iso } from "./pulls.ts";
+import { ENDED_AT } from "./seen-at.ts";
+import { GROUP_KEY, seesAll, UNKNOWN, where, type Filters } from "./sessions.ts";
 
 /** A session is far above the usual at this many times the median session, */
 export const SESSION_TIMES_MEDIAN = 10;
@@ -98,4 +103,59 @@ export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRo
       times_median: timesOf(d.cost_usd, m),
     })),
   };
+}
+
+/**
+ * Each model's requests with no price, in the sessions the viewer may see:
+ * the usage rows of the sessions as uploaded whose price is said to be
+ * missing (`estimated_cost_usd` null). A row that says nothing of a price
+ * is not taken to have none.
+ */
+async function unpricedModels(db: OrgDb, viewer: Principal, filters: Filters): Promise<UnpricedModel[]> {
+  const { sql, params } = where(viewer, filters);
+  const usage = `CASE jsonb_typeof(payload->'session'->'usage') WHEN 'array' THEN payload->'session'->'usage' ELSE '[]'::jsonb END`;
+  const requests = `CASE jsonb_typeof(u->'requests') WHEN 'number' THEN (u->>'requests')::float8 ELSE 0 END`;
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT coalesce(nullif(u->>'model', ''), '${UNKNOWN}') AS model, sum(${requests}) AS requests,
+            count(DISTINCT machine_id || '/' || source || '/' || session_id) AS sessions,
+            ${seesAll(viewer) ? "count(DISTINCT owner_email)" : "NULL"} AS people, max(${ENDED_AT}) AS last_seen
+     FROM sessions CROSS JOIN LATERAL jsonb_array_elements(${usage}) AS usage(u)
+     ${sql} AND u->'estimated_cost_usd' = 'null'::jsonb AND ${requests} > 0
+     GROUP BY 1`,
+    params,
+  );
+  return rows.map((r) => ({
+    model: String(r.model),
+    requests: Number(r.requests),
+    sessions: Number(r.sessions),
+    people: r.people == null ? null : Number(r.people),
+    last_seen: iso(r.last_seen)!,
+  }));
+}
+
+/** What needs attention in the sessions the viewer may see, narrowed by `filters`. */
+export async function attention(db: OrgDb, viewer: Principal, filters: Filters): Promise<Attention> {
+  const { sql, params } = where(viewer, filters);
+  const sessions = await db.query<Record<string, unknown>>(
+    `SELECT machine_id, source, session_id, owner_email, title, repo, ${GROUP_KEY.day} AS day,
+            cost_usd, cost_source, unpriced_requests, files_changed
+     FROM sessions ${sql} AND cost_usd IS NOT NULL`,
+    params,
+  );
+  return needsAttention({
+    models: await unpricedModels(db, viewer, filters),
+    sessions: sessions.map((r) => ({
+      machine_id: String(r.machine_id),
+      source: String(r.source),
+      session_id: String(r.session_id),
+      owner_email: String(r.owner_email),
+      title: (r.title as string) ?? null,
+      repo: (r.repo as string) ?? null,
+      day: String(r.day),
+      cost_usd: Number(r.cost_usd),
+      cost_source: (r.cost_source as string) ?? null,
+      unpriced_requests: Number(r.unpriced_requests ?? 0),
+      files_changed: Number(r.files_changed ?? 0),
+    })),
+  });
 }

@@ -677,7 +677,7 @@ export function where(viewer: Principal, filters: Filters): { sql: string; param
 }
 
 /** What a summary can be grouped by, and what a group's key is then, as SQL of a session. */
-const GROUP_KEY: Record<GroupBy, string> = {
+export const GROUP_KEY: Record<GroupBy, string> = {
   user: `owner_email`,
   repo: `coalesce(repo, '${UNKNOWN}')`,
   model: `coalesce(primary_model, '${UNKNOWN}')`,
