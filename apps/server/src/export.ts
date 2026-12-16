@@ -167,6 +167,16 @@ const EXPORTED: TableExport[] = [
     cursorOf: (row) => [text(row.owner_email), text(row.repo)],
   },
   {
+    // Which token each of a person's machines uploaded with, and when it last did.
+    type: "machine_token",
+    table: "machine_tokens",
+    columns: "*",
+    order: "owner_email, machine_id, token_id",
+    afterSql: "$2::text IS NULL OR (owner_email, machine_id, token_id) > ($2, $3, $4)",
+    blank: [null, null, null],
+    cursorOf: (row) => [text(row.owner_email), text(row.machine_id), text(row.token_id)],
+  },
+  {
     type: "token",
     table: "tokens",
     columns: TOKENS,

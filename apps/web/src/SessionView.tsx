@@ -1,5 +1,5 @@
 import type { SessionDetail } from "@sessionly/schema";
-import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, sessionCost, share, toolName, usd } from "./format.ts";
+import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, sessionCost, share, toolName, toolRows, usd } from "./format.ts";
 import { reviewTarget } from "./pull.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
@@ -30,15 +30,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
       ? ""
       : `; covers ${count(s.cost.prompts_covered)} of ${counted(counts.prompts ?? 0, "prompt")}: only what the hooks saw`;
 
-  const tools = new Map<string, { calls: number; notOk: number; ms: number }>();
-  for (const call of s.tool_calls ?? []) {
-    const row = tools.get(call.tool ?? "?") ?? { calls: 0, notOk: 0, ms: 0 };
-    row.calls += 1;
-    row.notOk += call.status === "ok" ? 0 : 1;
-    row.ms += call.duration_ms ?? 0;
-    tools.set(call.tool ?? "?", row);
-  }
-  const toolRows = [...tools.entries()].sort((a, b) => b[1].calls - a[1].calls);
+  const tools = toolRows(s.tool_calls);
   const changed = (s.files ?? []).filter((f) => (f.writes ?? 0) > 0);
   const kept = new Map((rewrite?.files ?? []).map((f) => [f.path, f]));
 
@@ -301,7 +293,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
         </section>
       )}
 
-      {toolRows.length > 0 && (
+      {tools.length > 0 && (
         <section className="card">
           <h2>Tools</h2>
           <div className="scroll">
@@ -310,16 +302,20 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                 <tr>
                   <th scope="col">Tool</th>
                   <th scope="col" className="num">Calls</th>
-                  <th scope="col" className="num">Without a successful result</th>
+                  <th scope="col" className="num">Failed</th>
+                  <th scope="col" className="num" title="Denied, rejected, interrupted, or with no result recorded">
+                    No result
+                  </th>
                   <th scope="col" className="num">Total time</th>
                 </tr>
               </thead>
               <tbody>
-                {toolRows.map(([tool, row]) => (
-                  <tr key={tool}>
-                    <th scope="row">{tool}</th>
+                {tools.map((row) => (
+                  <tr key={row.tool}>
+                    <th scope="row">{row.tool}</th>
                     <td className="num">{count(row.calls)}</td>
-                    <td className="num">{count(row.notOk)}</td>
+                    <td className="num">{count(row.failed)}</td>
+                    <td className="num">{count(row.unfinished)}</td>
                     <td className="num">{duration(row.ms)}</td>
                   </tr>
                 ))}

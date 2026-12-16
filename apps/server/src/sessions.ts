@@ -187,8 +187,11 @@ export function mergeOutcomes(kept: unknown, upload: Upload): Record<string, Out
       revert_commits: count(o.revert_commits),
       lines_reverted: count(o.lines_reverted),
     };
+    const lines_tracked = count(o.lines_tracked);
     out[name as string] = {
-      lines_tracked: count(o.lines_tracked),
+      lines_tracked,
+      // None from a sessionly that does not say.
+      lines_landed: typeof o.lines_landed === "number" ? Math.min(count(o.lines_landed), lines_tracked) : null,
       ...counts,
       relanded: o.relanded === true,
       computed_at: new Date(at).toISOString(),
@@ -408,9 +411,19 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     [...Object.values(columns), mayRefile],
   );
   if (stored.length === 0) throw new Conflict("this session was uploaded by someone else");
+  if (uploader.tokenId && !cloud && !copy) await noteMachineToken(db, owner.email, s.machine_id!, uploader.tokenId);
   const after = await matchedBy(db, { machine_id: s.machine_id!, source: s.source!, session_id: s.session_id! });
   const spentAfter = await spentBy(db, { machine_id: s.machine_id!, source: s.source!, session_id: s.session_id! });
   return { stored: true, changed: after !== before, spent: spentAfter !== spentBefore };
+}
+
+/** That a person's machine uploaded with this token just now: what names the machine (inventory.ts). */
+async function noteMachineToken(db: OrgDb, email: string, machineId: string, tokenId: string): Promise<void> {
+  await db.query(
+    `INSERT INTO machine_tokens (org_id, owner_email, machine_id, token_id) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (org_id, owner_email, machine_id, token_id) DO UPDATE SET last_seen_at = clock_timestamp()`,
+    [db.orgId, email, machineId, tokenId],
+  );
 }
 
 /**

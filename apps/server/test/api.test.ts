@@ -670,6 +670,10 @@ test("what later commits did 1, 7 and 30 days after a session ended is kept as c
   assert.equal(week.by_agent.reduce((n: number, b: any) => n + b.fix_commits, 0), 2);
   assert.ok(week.by_agent.every((b: any) => b.lines_fixed === 0));
   assert.equal((await get(tokens.admin, `/summary?by=tool&repo_is=${encodeURIComponent(repo)}`)).status, 200);
+  // How many of its lines a commit landed, as a newer sessionly says: no more than it tracked, and none where it does not say.
+  await send(tokens.ann, "o6", [at("1d", { lines_landed: 0 }, 1), at("7d", { lines_landed: 99 }, 8), at("30d", {}, 31)]);
+  const landed = async (id: string) => ((await get(tokens.admin, `/sessions/machine-1/claude-code/${id}`)).body.upload.outcomes ?? []).map((o: any) => o.lines_landed);
+  assert.deepEqual(await landed("o6"), [0, 40, null]);
   // A session with outcomes and no rewrite measurement is of those they are out of.
   const before = (await byTool()).total.outcomes_7d;
   const bare = { ...upload("o5", { repo: { root: "~/src/later", remote: repo } }), rewrite: null, outcomes: [at("7d", {}, 8)] } as Upload;

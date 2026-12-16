@@ -1,5 +1,5 @@
 // How numbers, times and names are shown. Pure functions, tested in test/.
-import type { KeptAt, OutcomeCheckpoint, OutcomesAt, RewriteCheckpoint, RewriteTotals } from "@sessionly/schema";
+import { MIN_N, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RewriteCheckpoint, type RewriteTotals, type ToolCall } from "@sessionly/schema";
 
 const whole = new Intl.NumberFormat("en-US");
 
@@ -174,26 +174,33 @@ export function linesKept(r: RewriteTotals | null | undefined): number | null {
 }
 
 /**
+ * Below this many sessions counted at an age, a share of them says little:
+ * shown as "too few". The comparison's least number (`MIN_N`), so that the
+ * two never disagree on whether there are enough.
+ */
+export const MIN_SESSIONS = MIN_N;
+
+/**
  * Share of the agent's lines that were still there at a fixed age, over the
- * sessions measured at that age: "91%", or a dash when none was.
+ * sessions measured at that age: "91%"; "too few" below `MIN_SESSIONS`; a
+ * dash when none was.
  */
 export function keptAt(k: KeptAt | null | undefined): string {
-  return k && k.sessions_reached > 0 ? percent(share(k.lines_surviving, k.lines_added)) : "–";
+  if (!k || k.sessions_reached <= 0) return "–";
+  if (k.sessions_reached < MIN_SESSIONS) return "too few";
+  return percent(share(k.lines_surviving, k.lines_added));
 }
 
-/** How many sessions that figure is of: "12 of 40 sessions". */
+/** How many sessions that figure is of: "12 of 40 sessions"; nothing where there is no session. */
 export function keptOf(k: Pick<KeptAt, "sessions_reached" | "sessions_total"> | null | undefined): string {
-  if (!k) return "";
+  if (!k || k.sessions_total <= 0) return "";
   return `${count(k.sessions_reached)} of ${count(k.sessions_total)} ${k.sessions_total === 1 ? "session" : "sessions"}`;
 }
 
-/** Below this many sessions counted at an age, a share of them says little: shown as a count, "too few". */
-export const MIN_SESSIONS = 10;
-
-/** Of the sessions counted at an age, k of them as a share; below `MIN_SESSIONS`, the count and "too few"; a dash with none. */
+/** Of the sessions counted at an age, k of them as a share; below `MIN_SESSIONS`, the count and "too few", or a dash for none; a dash with none counted. */
 function ofSessions(k: number, o: OutcomesAt | null | undefined): string {
   if (!o || o.sessions_reached <= 0) return "–";
-  if (o.sessions_reached < MIN_SESSIONS) return `${count(k)} (too few)`;
+  if (o.sessions_reached < MIN_SESSIONS) return k > 0 ? `${count(k)} (too few)` : "–";
   return percent(share(k, o.sessions_reached));
 }
 
@@ -234,7 +241,12 @@ export function fixesBy(o: { fix_commits?: number; by_agent?: readonly { source?
   return parts.join(", ");
 }
 
-/** What later commits did to a session's lines by one age, in a few words. */
+/**
+ * What later commits did to a session's lines by one age, in a few words.
+ * Where no commit read had its lines, none could change them: that is said,
+ * not "nothing". A collector that does not say how many landed is taken at
+ * its counts.
+ */
 export function laterWords(o: OutcomeCheckpoint): string {
   const parts: string[] = [];
   if ((o.revert_commits ?? 0) > 0) parts.push(o.relanded ? "reverted, relanded" : "reverted");
@@ -243,7 +255,8 @@ export function laterWords(o: OutcomeCheckpoint): string {
   if (fixes > 0) parts.push(`${count(fixes)} ${fixes === 1 ? "fix" : "fixes"}${by ? ` (${by})` : ""}`);
   const rework = o.rework_commits ?? 0;
   if (rework > 0) parts.push(`${count(rework)} rework`);
-  return parts.length ? parts.join(", ") : "nothing";
+  if (parts.length) return parts.join(", ");
+  return o.lines_landed === 0 ? "its lines were not found in the history read" : "nothing";
 }
 
 /** A count as a server sent it, or 0 for one that is no number. */
@@ -256,6 +269,8 @@ const sentCount = (n: unknown): number => (typeof n === "number" && Number.isFin
 function laterCounts(o: OutcomeCheckpoint): OutcomeCheckpoint {
   return {
     checkpoint: o.checkpoint,
+    // A number, or not said.
+    lines_landed: typeof o.lines_landed === "number" ? o.lines_landed : null,
     fix_commits: sentCount(o.fix_commits),
     rework_commits: sentCount(o.rework_commits),
     revert_commits: sentCount(o.revert_commits),
@@ -317,6 +332,28 @@ export function keptAges(checkpoints: readonly RewriteCheckpoint[] | null | unde
 }
 
 /** "github.com/acme/web" -> "acme/web"; "~/src/thing" -> "src/thing" */
+/**
+ * A session's calls by tool, the most called first: `failed` those that
+ * failed, which add up to the session's own count of failures; `unfinished`
+ * those that came to no result of either kind (denied, rejected, interrupted,
+ * no result, or not known), counted apart.
+ */
+export function toolRows(
+  calls: readonly Pick<ToolCall, "tool" | "status" | "duration_ms">[] | null | undefined,
+): { tool: string; calls: number; failed: number; unfinished: number; ms: number }[] {
+  const rows = new Map<string, { tool: string; calls: number; failed: number; unfinished: number; ms: number }>();
+  for (const call of calls ?? []) {
+    const tool = call.tool ?? "?";
+    const row = rows.get(tool) ?? { tool, calls: 0, failed: 0, unfinished: 0, ms: 0 };
+    row.calls += 1;
+    if (call.status === "failed") row.failed += 1;
+    else if (call.status !== "ok") row.unfinished += 1;
+    row.ms += call.duration_ms ?? 0;
+    rows.set(tool, row);
+  }
+  return [...rows.values()].sort((a, b) => b.calls - a.calls);
+}
+
 export function repoName(repo: string | null): string {
   if (!repo) return "–";
   if (repo === "~") return "home directory";

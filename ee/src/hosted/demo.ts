@@ -371,6 +371,7 @@ export function shown(upload: Upload, rules: Rules, key?: string): Upload {
     outcomes: (Array.isArray(upload.outcomes) ? upload.outcomes : []).filter((o) => o && typeof o === "object").map((o) => ({
       checkpoint: o.checkpoint,
       lines_tracked: o.lines_tracked,
+      lines_landed: o.lines_landed,
       fix_commits: o.fix_commits,
       likely_fix_commits: o.likely_fix_commits,
       lines_fixed: o.lines_fixed,

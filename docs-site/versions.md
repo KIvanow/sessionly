@@ -18,23 +18,24 @@ sees their own machines, measured against their own sessions only.
 
 - **Summary:** agents in use, people, machines, how many agents on machines are behind, and how
   many sessions recorded no version.
-- **Versions by agent:** the newest version seen for each agent, when it was first seen and on
-  how many people's machines, then every version seen with its sessions and people, newest
+- **Versions by agent:** the newest version seen for each agent, when it was first seen and by
+  how many people, then every version seen with its sessions and people, newest
   first. Choosing a version narrows the machines below to those on it now.
 - **Machines:** a row for each person's machine and one for all of a person's cloud sessions,
   with a cell for each agent: the version it is on, how it stands, how many sessions it had on
   that version, and the version before it. Those behind come first. A machine is named by the
-  first eight characters of its id, which `sessionly` made up on that machine: it is no
-  hostname.
+  name of the token it last uploaded with, given when the token was made, or where that has
+  none by the first eight characters of its id, which `sessionly` made up on
+  that machine: it is no hostname.
 - **People or sessions on each version over time:** one agent at a time, a column per week (per
-  day for the last 30 days), stacked by version: the newest four apart, and the rest as **other versions** counting
+  day for the last 7 or 30 days), stacked by version: the newest four apart, and the rest as **other versions** counting
   sessions, or left out counting people, so that nobody is counted twice in one layer. The
   table view has every version. Someone who
   ran two versions in one week is counted in both.
 - **Version changes:** where an agent on a machine went from one version to another, newest
   first, with a step back to an older version marked.
 
-Its own period filter (30 days, 90 days by default, or all time) and filters by agent and, for
+Its own period filter (7 days, 30 days by default, 90 days, or all time) and filters by agent and, for
 admins and viewers, by person apply to all of it.
 
 ## How an agent on a machine stands
@@ -51,8 +52,9 @@ admins and viewers, by person apply to all of it.
 How to read it:
 
 - **Newest means newest seen here.** Sessionly asks nobody which versions exist: the newest is
-  the newest one a session of your team ran on, on a person's machine. If nobody has updated,
-  nobody is behind. A version only cloud sessions ran is listed and not measured against.
+  the newest one a session of your team ran on, on a person's machine or in the cloud. If
+  nobody has updated, nobody is behind. A cloud session's version is the platform's choice, so
+  the cloud is never behind, but a newer version it ran puts people's machines behind it.
 - **The version is the one a session started on**, and a machine is on the version of its last
   session that names one.
 - **A filter changes the answer, not only the list.** Standings are worked out from the sessions

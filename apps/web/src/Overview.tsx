@@ -4,7 +4,7 @@ import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
 import { DEFAULTS, settingsQuery } from "./comparison.ts";
 import { CostChart } from "./CostChart.tsx";
-import { activeTime, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
+import { activeTime, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, MIN_SESSIONS, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -192,7 +192,7 @@ function Headline({ total }: { total: Totals }) {
           <Tile
             label="Agent lines kept at 7 days"
             value={keptAt(total.kept_7d)}
-            part={share(total.kept_7d.lines_surviving, total.kept_7d.lines_added)}
+            part={total.kept_7d.sessions_reached < MIN_SESSIONS ? null : share(total.kept_7d.lines_surviving, total.kept_7d.lines_added)}
             note={`${keptOf(total.kept_7d)} measured then; ${percent(linesKept(total.rewrite))} as last measured`}
           />
         ) : (

@@ -1244,6 +1244,19 @@ const MIGRATIONS: string[] = [
   // Last, as its files were taken out by it: a home directory kept in git is no repository.
   `UPDATE sessions SET repo = NULL, repo_root = NULL, payload = jsonb_set(payload, '{session,repo}', 'null')
    WHERE repo_root = '~'`,
+  // Which token each of a person's machines uploaded with, and when it last
+  // did: a machine is named by its token's name, its id being no name of it.
+  // Written as a session is stored; gone with the token.
+  `CREATE TABLE machine_tokens (
+     org_id       text NOT NULL REFERENCES orgs ON DELETE CASCADE,
+     owner_email  text NOT NULL,
+     machine_id   text NOT NULL,
+     token_id     text NOT NULL REFERENCES tokens ON DELETE CASCADE,
+     last_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+     PRIMARY KEY (org_id, owner_email, machine_id, token_id)
+   )`,
+  toApp(`SELECT, INSERT, UPDATE, DELETE ON machine_tokens`),
+  ...rowLevelSecurity("machine_tokens"),
 ];
 
 /**

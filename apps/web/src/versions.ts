@@ -1,12 +1,17 @@
 // What the Versions page shows of an inventory, worked out apart from the
 // page so that it can be tested: no React here.
-import type { Inventory, InventoryInstall, InventoryMachine, VersionTimeline } from "@sessionly/schema";
+import type { Inventory, InventoryInstall, InventoryMachine, VersionEvent, VersionTimeline } from "@sessionly/schema";
 
 const DAY_MS = 86_400_000;
 
-/** The periods the page offers. Longer than the Overview's by default: what is newest should not shrink with a week. */
-export const PERIODS = ["30", "90", "all"] as const;
+/** The periods the page offers. */
+export const PERIODS = ["7", "30", "90", "all"] as const;
 export type Period = (typeof PERIODS)[number];
+/** Longer than the Overview's: what is newest should not shrink with a week. */
+export const DEFAULT_PERIOD: Period = "30";
+
+/** Whether the timeline of a period has a column a day, not a week. */
+export const byDay = (period: Period): boolean => period === "7" || period === "30";
 
 /** `since` for a period, rounded to the hour so that the same period gives the same request. */
 export function periodSince(period: string, now = Date.now()): string | undefined {
@@ -15,9 +20,15 @@ export function periodSince(period: string, now = Date.now()): string | undefine
   return new Date(Math.floor(now / 3_600_000) * 3_600_000 - days * DAY_MS).toISOString();
 }
 
-/** A machine as it is named on the page: the start of its id, which is no name of it, or `Cloud`. */
-export function shortMachine(machine: Pick<InventoryMachine, "machine_id" | "runtime">): string {
-  return machine.runtime === "cloud" ? "Cloud" : machine.machine_id.slice(0, 8);
+/** A machine as it is named on the page: its token's name, else the start of its id, which is no name of it, or `Cloud`. */
+export function shortMachine(machine: Pick<InventoryMachine, "machine_id" | "runtime" | "name">): string {
+  return machine.runtime === "cloud" ? "Cloud" : (machine.name ?? machine.machine_id.slice(0, 8));
+}
+
+/** The machine a version change was on, named as the machines table names it. Changes are of people's machines alone. */
+export function changeMachine(event: Pick<VersionEvent, "owner_email" | "machine_id">, machines: InventoryMachine[]): string {
+  const machine = machines.find((m) => m.runtime !== "cloud" && m.owner_email === event.owner_email && m.machine_id === event.machine_id);
+  return shortMachine(machine ?? { machine_id: event.machine_id, runtime: null, name: null });
 }
 
 /** How long ago, in days: `today`, `yesterday`, `3 days ago`. A time ahead of now is today. */

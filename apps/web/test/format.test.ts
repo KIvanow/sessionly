@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MIN_N } from "@sessionly/schema";
 import * as f from "../src/format.ts";
+import { MIN_PULLS } from "../src/pull.ts";
 
 test("numbers and money", () => {
   assert.equal(f.count(1284.4), "1,284");
@@ -134,6 +136,26 @@ test("the cost series is continuous and switches to weeks for long ranges", () =
   assert.equal(weeks.reduce((sum, b) => sum + b.cost_usd, 0), 15);
 });
 
+test("a session's calls by tool: failed as the header counts them, and apart those that came to no result", () => {
+  const calls = [
+    { tool: "Bash", status: "ok", duration_ms: 1000 },
+    { tool: "Bash", status: "failed", duration_ms: 500 },
+    { tool: "Bash", status: "interrupted" },
+    { tool: "Edit", status: "denied", duration_ms: 20 },
+    { tool: "Edit", status: "failed" },
+    { tool: "Bash", status: "no_result" },
+    { status: "rejected" },
+  ] as const;
+  assert.deepEqual(f.toolRows(calls), [
+    { tool: "Bash", calls: 4, failed: 1, unfinished: 2, ms: 1500 },
+    { tool: "Edit", calls: 2, failed: 1, unfinished: 1, ms: 20 },
+    { tool: "?", calls: 1, failed: 0, unfinished: 1, ms: 0 },
+  ]);
+  // the failed add up to what the session counts as failed
+  assert.equal(f.toolRows(calls).reduce((n, r) => n + r.failed, 0), 2);
+  assert.deepEqual(f.toolRows(undefined), []);
+});
+
 test("axis ticks are round and cover the maximum", () => {
   assert.deepEqual(f.ticks(140), [0, 50, 100, 150]);
   assert.deepEqual(f.ticks(1), [0, 0.25, 0.5, 0.75, 1]);
@@ -152,12 +174,26 @@ test("what was kept at a fixed age, and of how many sessions", () => {
   assert.equal(f.keptOf(none), "0 of 1 session");
   assert.equal(f.keptAt(undefined), "–");
   assert.equal(f.keptOf(null), "");
+  // below 10 sessions reached, as the comparison has it: too few for a share
+  const few = { lines_added: 200, lines_surviving: 178, sessions_reached: 3, sessions_total: 40 };
+  assert.equal(f.keptAt(few), "too few");
+  assert.equal(f.keptAt({ ...few, sessions_reached: 10 }), "89%");
+  assert.equal(f.keptOf(few), "3 of 40 sessions");
+  // no session at all: nothing to say it is of
+  assert.equal(f.keptOf({ sessions_reached: 0, sessions_total: 0 }), "");
+});
+
+test("the dashboard's least number of sessions and pull requests for a share is the comparison's", () => {
+  assert.deepEqual([f.MIN_SESSIONS, MIN_PULLS], [MIN_N, MIN_N]);
 });
 
 test("what later commits did: of the sessions counted at an age, and per session in a few words", () => {
   const at = { sessions_reached: 8, sessions_total: 20, lines_tracked: 400, sessions_with_fix: 2, fix_commits: 3, likely_fix_commits: 1, lines_fixed: 6, sessions_reverted: 1, revert_commits: 1, lines_reverted: 40, rework_commits: 4, lines_reworked: 9, by_agent: [] };
-  // below 10 sessions counted, a count and "too few"
+  // below 10 sessions counted, a count and "too few"; none of them a dash
   assert.equal(f.fixedAt(at), "2 (too few)");
+  assert.equal(f.fixedAt({ ...at, sessions_with_fix: 0 }), "–");
+  assert.equal(f.revertedAt({ ...at, sessions_reverted: 0 }), "–");
+  assert.equal(f.fixedAt({ ...at, sessions_with_fix: 0, sessions_reached: 10 }), "0%");
   assert.equal(f.fixedAt({ ...at, sessions_reached: 10 }), "20%");
   // per 1,000 too, only from 10 sessions
   assert.equal(f.fixedPerThousand(at), "");
@@ -208,6 +244,15 @@ test("what later commits did: of the sessions counted at an age, and per session
     ],
   );
   assert.deepEqual(f.laterAges(undefined).map((a) => a.later), ["–", "–", "–"]);
+  // its lines in no commit read: nothing could change them, which is not that nothing did
+  const unlanded = f.laterAges([
+    { checkpoint: "1d", lines_tracked: 40, lines_landed: 0, age_seconds: day },
+    { checkpoint: "7d", lines_tracked: 40, lines_landed: 12, age_seconds: 7 * day },
+    // a collector that did not say
+    { checkpoint: "30d", lines_tracked: 40, lines_landed: null, age_seconds: 30 * day },
+  ]);
+  assert.deepEqual(unlanded.map((a) => a.later), ["its lines were not found in the history read", "nothing", "nothing"]);
+  assert.equal(f.laterWords({ checkpoint: "7d", lines_landed: "0" } as any), "nothing");
   // an agent named with anything but a string is none, and no failure
   const unnamed = f.laterAges([{ checkpoint: "7d", fix_commits: 1, by_agent: [{ source: { toString: 1 }, fix_commits: 1 }, { source: ["cursor"], fix_commits: 1 }] }] as any);
   assert.deepEqual(unnamed.map((a) => a.later), ["–", "1 fix", "–"]);

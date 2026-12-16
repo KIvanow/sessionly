@@ -135,6 +135,14 @@ export async function inventory(
      ORDER BY owner_email, machine_id, source, seen_at DESC, session_id DESC`,
     params,
   );
+  // What each machine is called: the name of the token it last uploaded with that has one, other than a sign-in's.
+  const named = await db.query<{ owner_email: string; machine_id: string; name: string }>(
+    `SELECT DISTINCT ON (m.owner_email, m.machine_id) m.owner_email, m.machine_id, t.name
+     FROM machine_tokens m JOIN tokens t ON t.id = m.token_id
+     WHERE m.org_id = $1 AND t.sign_in IS NULL AND btrim(coalesce(t.name, '')) <> ''
+     ORDER BY m.owner_email, m.machine_id, m.last_seen_at DESC, t.created_at DESC`,
+    [db.orgId],
+  );
   const seen: Seen[] = rows.map((row) => ({
     agent: String(row.source),
     owner_email: String(row.owner_email),
@@ -155,6 +163,7 @@ export async function inventory(
     ...inventoryOf(seen, {
       ...options,
       now,
+      names: new Map(named.map((r) => [JSON.stringify([r.owner_email, r.machine_id]), r.name])),
       current: new Map(current.map((r) => [installKey(r.owner_email, r.machine_id, r.source, r.cloud === true), String(r.version)])),
       previous: new Map(last.map((r) => [installKey(r.owner_email, r.machine_id, r.source, false), change(r)])),
     }),
@@ -172,7 +181,7 @@ function direction(from: string, to: string): VersionEvent["direction"] {
 }
 
 /**
- * The versions of an agent seen on people's machines that can be put in
+ * The versions of an agent seen, on people's machines and in the cloud, that can be put in
  * order, each once (however it is written) with the sessions on it and
  * when the first of them was seen, in no order. What an agent on a machine
  * is measured against is from these.
@@ -203,11 +212,19 @@ const into = <T>(groups: Map<string, T[]>, key: string, one: T) => {
 /**
  * The agents and machines of an inventory, from what was seen. `current` is
  * the version each agent on each machine is on, and `previous` the last
- * change of each on a person's machine, both by `installKey`.
+ * change of each on a person's machine, both by `installKey`. `names` is
+ * what each person's machine is called, by `[owner_email, machine_id]`.
  */
 function inventoryOf(
   seen: Seen[],
-  options: { graceDays: number; inactiveDays: number; now: Date; current: Map<string, string>; previous: Map<string, Change> },
+  options: {
+    graceDays: number;
+    inactiveDays: number;
+    now: Date;
+    names: Map<string, string>;
+    current: Map<string, string>;
+    previous: Map<string, Change>;
+  },
 ): Pick<Inventory, "agents" | "machines"> {
   const read = new Map<string, Parsed | null>();
   const parsed = (version: string): Parsed | null => {
@@ -221,15 +238,14 @@ function inventoryOf(
   const agents: InventoryAgent[] = [...byAgent].sort(([a], [b]) => (a < b ? -1 : 1)).map(([agent, of]) => {
     const byVersion = new Map<string, Seen[]>();
     for (const s of of) if (s.version !== "") into(byVersion, s.version, s);
-    // On people's machines only: a platform's version may be one nobody can install.
+    // Of cloud sessions too: a version a platform ran is one there is.
     const rungs: Ladder = [];
     for (const [text, on] of byVersion) {
       const version = parsed(text);
-      const local = on.filter((s) => !s.cloud);
-      if (!version || !local.length) continue;
+      if (!version) continue;
       const same = rungs.find((rung) => compareVersions(rung.version, version) === 0);
-      if (same) same.on.push(...local);
-      else rungs.push({ version, on: local, first_seen: "" });
+      if (same) same.on.push(...on);
+      else rungs.push({ version, on: [...on], first_seen: "" });
     }
     for (const rung of rungs) rung.first_seen = earliest(rung.on.map((s) => s.first_seen));
     ladders.set(agent, rungs);
@@ -292,6 +308,7 @@ function inventoryOf(
     return {
       owner_email,
       machine_id,
+      name: cloud ? null : (options.names.get(JSON.stringify([owner_email, machine_id])) ?? null),
       runtime: cloud ? "cloud" : null,
       last_active: latest(of.map((s) => s.last_active)),
       agents: installs,
