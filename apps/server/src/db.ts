@@ -1156,6 +1156,17 @@ const MIGRATIONS: string[] = [
   // handed them out), null with no comment that is known of. `attribution_at` is when the figures
   // were last changed, by matching again or by a report. A comment is behind when that is later than it.
   `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz, ADD COLUMN attribution_at timestamptz`,
+  // A partial estimate that priced nothing is no cost: an older collector sent
+  // one, as $0.00, for a session all on models without a known price (see
+  // `costOf` in sessions.ts, which does the same to an upload). Only those
+  // sessions are written again.
+  `UPDATE sessions SET cost_usd = NULL
+   WHERE cost_source = 'partial_estimate' AND cost_usd <= 0
+     AND NOT EXISTS (
+       SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload #> '{session,usage}') = 'array'
+                                               THEN payload #> '{session,usage}' ELSE '[]'::jsonb END) u
+       WHERE jsonb_typeof(u->'estimated_cost_usd') = 'number' AND (u->>'estimated_cost_usd')::double precision > 0
+     )`,
 ];
 
 /**
