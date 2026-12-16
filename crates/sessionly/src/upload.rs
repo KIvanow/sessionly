@@ -161,6 +161,21 @@ impl<'a> Paths<'a> {
         relative_path(path, self.root, self.home)
     }
 
+    /// Whether `path` is a file of the session's repository: in its checkout
+    /// or in a worktree of it kept for the session.
+    pub fn inside(&self, path: &str) -> bool {
+        !outside(&self.of(path))
+    }
+
+    /// The top of the kept worktree `path` is in, if it is in one.
+    pub fn top_of(&self, path: &str) -> Option<&std::path::Path> {
+        let lexical = crate::worktrees::absolute(path)?;
+        let tops = self.tops.iter().map(|top| (top.as_path(), ()));
+        crate::worktrees::nearest(tops, &lexical)
+            .first()
+            .map(|(top, _)| *top)
+    }
+
     /// Whether any path may be one of another worktree's, and files of two
     /// worktrees one file.
     fn mapped(&self) -> bool {

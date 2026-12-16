@@ -375,6 +375,9 @@ pub struct RewriteTarget {
     pub session_id: String,
     /// Repository root, or the session's working directory.
     pub base: Option<String>,
+    /// The session's repository root, and where it ran.
+    pub repo_root: Option<String>,
+    pub cwd: Option<String>,
     pub path: String,
     pub hashes: Vec<u64>,
 }
@@ -1066,7 +1069,8 @@ impl Ledger {
     /// Every changed file with tracked added lines.
     pub fn rewrite_targets(&self) -> Result<Vec<RewriteTarget>> {
         let mut query = self.conn.prepare(
-            "SELECT f.session_id, coalesce(s.repo_root, s.cwd), f.path, f.added_hashes
+            "SELECT f.session_id, coalesce(s.repo_root, s.cwd), f.path, f.added_hashes,
+                    s.repo_root, s.cwd
              FROM session_files f JOIN sessions s ON s.session_id = f.session_id
              WHERE f.added_hashes IS NOT NULL ORDER BY f.session_id, f.path",
         )?;
@@ -1076,6 +1080,8 @@ impl Ledger {
                 Ok(RewriteTarget {
                     session_id: r.get(0)?,
                     base: r.get(1)?,
+                    repo_root: r.get(4)?,
+                    cwd: r.get(5)?,
                     path: r.get(2)?,
                     hashes: blob
                         .as_chunks::<8>()
