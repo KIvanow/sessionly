@@ -141,7 +141,8 @@ fn add_local_context(
         cost.by_branch.clear();
     }
     if let Some(cwd) = session.cwd.as_deref().map(Path::new) {
-        if let Some(root) = crate::git::repo_root(cwd) {
+        let home = crate::paths::home_dir();
+        if let Some(root) = repo_of(cwd, home.as_deref(), runtime.is_some()) {
             let recorded = facts.and_then(|f| f.git_branch.clone());
             session.repo = Some(Repo {
                 remote: crate::git::origin_remote(&root),
@@ -164,6 +165,16 @@ fn add_local_context(
     if let Some(runtime) = runtime {
         apply_runtime(session, runtime);
     }
+}
+
+/// The repository a session that ran in `cwd` ran in. Some keep their home
+/// directory (`home`) in git: that is no repository an agent is at work in,
+/// it is everything, and a session in `~/Downloads` is in none. In a sandbox
+/// (`sandbox`) the home directory may well be the checkout.
+fn repo_of(cwd: &Path, home: Option<&Path>, sandbox: bool) -> Option<PathBuf> {
+    let real = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    crate::git::repo_root(cwd)
+        .filter(|root| sandbox || home.is_none_or(|home| real(home) != real(root)))
 }
 
 /// Mark a session as having run in the cloud. Git there is set up as the
@@ -686,6 +697,34 @@ fn sha256_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_home_directory_kept_in_git_is_no_repository() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        std::fs::create_dir_all(home.join(".git")).unwrap();
+        let project = home.join("projects").join("web");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let downloads = home.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+
+        assert_eq!(repo_of(&downloads, Some(home), false), None);
+        assert_eq!(repo_of(home, Some(home), false), None);
+        assert_eq!(
+            repo_of(&project.join("src"), Some(home), false),
+            Some(project.clone())
+        );
+        // In a sandbox the home directory may well be the checkout.
+        assert_eq!(
+            repo_of(&downloads, Some(home), true),
+            Some(home.to_path_buf())
+        );
+        assert_eq!(
+            repo_of(&downloads, None, false),
+            Some(home.to_path_buf())
+        );
+    }
 
     fn event(second: u32, hook: &str, mut payload: Value) -> Value {
         payload["session_id"] = json!("s1");
