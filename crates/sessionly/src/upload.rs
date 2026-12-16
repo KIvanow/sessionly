@@ -278,8 +278,11 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
         .collect();
     let home = paths.home;
     // The repository root and working directory are only shortened to `~/…`:
-    // relative to the repository they would both be ".".
-    s.cwd = s.cwd.as_deref().map(|p| relative_path(p, None, home));
+    // relative to the repository they would both be ".". Where it ran is sent
+    // only in the repository's checkout or under the home directory: anywhere
+    // else (a scratch directory in `/tmp`, whose name may hold the user's
+    // name and the repository's folder) it is no place of the repository's.
+    s.cwd = s.cwd.as_deref().and_then(|p| ran_in(p, paths.root, home));
     if let Some(repo) = &mut s.repo {
         repo.root = relative_path(&repo.root, None, home);
     }
@@ -301,6 +304,15 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
         }
     }
     s
+}
+
+/// The directory a session ran in as it is sent: shortened to `~/…` under
+/// the home directory, and as it is in the repository's checkout elsewhere;
+/// anywhere else, none.
+fn ran_in(cwd: &str, root: Option<&str>, home: Option<&str>) -> Option<String> {
+    let short = relative_path(cwd, None, home);
+    let in_checkout = root.is_some_and(|root| !outside(&relative_path(cwd, Some(root), None)));
+    (in_checkout || short == "~" || short.starts_with("~/")).then_some(short)
 }
 
 /// The latest rewrite measurement of a session, with paths as in the
@@ -718,6 +730,53 @@ mod tests {
     }
 
     #[test]
+    fn the_working_directory_is_sent_only_in_the_repository_or_the_home_directory() {
+        let ran = |cwd: &str, root: Option<&str>| {
+            let s = Session {
+                cwd: Some(cwd.into()),
+                repo: root.map(|root| Repo {
+                    root: root.into(),
+                    ..Default::default()
+                }),
+                ..local_record()
+            };
+            redact_at_home(&s, Content::Metadata).cwd
+        };
+        // A scratch directory names the person, and the repository's folder, in its own name.
+        let scratch = "/tmp/claude-1000/-home-ann-src-web/s1/scratchpad";
+        assert_eq!(ran(scratch, Some("/home/ann/src/web")), None);
+        assert_eq!(ran("/tmp/x", None), None);
+        assert_eq!(ran(r"D:\scratch", None), None);
+        assert_eq!(ran("/srv/web-old", Some("/srv/web")), None);
+        // In the repository's checkout, as its folder is sent; under the home directory, as `~/…`.
+        assert_eq!(
+            ran("/srv/web/sub", Some("/srv/web")).as_deref(),
+            Some("/srv/web/sub")
+        );
+        assert_eq!(
+            ran("/srv/web", Some("/srv/web")).as_deref(),
+            Some("/srv/web")
+        );
+        assert_eq!(
+            ran("/home/ann/Downloads", None).as_deref(),
+            Some("~/Downloads")
+        );
+        assert_eq!(
+            ran("/home/ann/src/other", Some("/srv/web")).as_deref(),
+            Some("~/src/other")
+        );
+        // Kept on the machine: as it was.
+        let s = Session {
+            cwd: Some(scratch.into()),
+            ..local_record()
+        };
+        assert_eq!(
+            redact_at_home(&s, Content::Local).cwd.as_deref(),
+            Some(scratch)
+        );
+    }
+
+    #[test]
     fn starting_context_survives_redaction() {
         let mut s = local_record();
         s.starting_context = Some(crate::session::StartingContext::first(42, 10));
@@ -779,14 +838,16 @@ pub fn repo_covered(repo: &str, rule: &str) -> bool {
 }
 
 /// Whether one session is stopped by one of `rules`. A path also stops a
-/// session that ran inside it and is filed under something else: a clone
-/// with a remote, in a stopped folder.
-pub fn session_excluded(session: &Session, rules: &[String]) -> bool {
+/// session that ran inside it (`ran_in`) and is filed under something else:
+/// a clone with a remote, in a stopped folder. Where it ran is given apart
+/// from the record: one as sent names no working directory outside its
+/// repository and the home directory, and a rule may name one all the same.
+pub fn session_excluded(session: &Session, ran_in: Option<&str>, rules: &[String]) -> bool {
     let filed = submitted_repo(session);
     let root = session.repo.as_ref().map(|repo| repo.root.as_str());
     rules.iter().any(|rule| {
         let places = if is_path(&written(rule)) {
-            [filed.as_deref(), root, session.cwd.as_deref()]
+            [filed.as_deref(), root, ran_in]
         } else {
             [filed.as_deref(), None, None]
         };
@@ -1380,6 +1441,8 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
             }
         }
     }
+    // Where each session ran, as a rule names it: as sent, but also where nothing of it is sent.
+    let home = crate::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
     // The sessions the server has as they are now.
     let mut there: HashSet<String> = HashSet::new();
     for id in ledger.session_ids()? {
@@ -1396,7 +1459,11 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
             )?,
             config.outcomes,
         );
-        if session_excluded(&payload.session, &rules) {
+        let ran_in = session
+            .cwd
+            .as_deref()
+            .map(|cwd| relative_path(cwd, None, home.as_deref()));
+        if session_excluded(&payload.session, ran_in.as_deref(), &rules) {
             report.excluded += 1;
             continue;
         }
@@ -2151,11 +2218,27 @@ mod repo_rules {
             }),
             ..Default::default()
         };
-        assert!(session_excluded(&clone, &rules("~/Documents")));
-        assert!(session_excluded(&clone, &rules("~/Documents/client-x/app")));
-        assert!(session_excluded(&clone, &rules("github.com/acme/client-x")));
-        assert!(!session_excluded(&clone, &rules("~/Docs")));
-        assert!(!session_excluded(&clone, &[]));
+        assert!(session_excluded(
+            &clone,
+            clone.cwd.as_deref(),
+            &rules("~/Documents")
+        ));
+        assert!(session_excluded(
+            &clone,
+            clone.cwd.as_deref(),
+            &rules("~/Documents/client-x/app")
+        ));
+        assert!(session_excluded(
+            &clone,
+            clone.cwd.as_deref(),
+            &rules("github.com/acme/client-x")
+        ));
+        assert!(!session_excluded(
+            &clone,
+            clone.cwd.as_deref(),
+            &rules("~/Docs")
+        ));
+        assert!(!session_excluded(&clone, clone.cwd.as_deref(), &[]));
         // A remote is only the name a session is filed under.
         let odd = Session {
             repo: Some(crate::session::Repo {
@@ -2165,15 +2248,36 @@ mod repo_rules {
             }),
             ..Default::default()
         };
-        assert!(!session_excluded(&odd, &rules("github.com/acme/other")));
+        assert!(!session_excluded(
+            &odd,
+            odd.cwd.as_deref(),
+            &rules("github.com/acme/other")
+        ));
         let loose = Session {
             cwd: Some("~/Downloads/notes".into()),
             ..Default::default()
         };
         // In no repository: filed under none, and stopped by where it ran.
         assert_eq!(submitted_repo(&loose), None);
-        assert!(session_excluded(&loose, &rules("~/Downloads")));
-        assert!(!session_excluded(&Session::default(), &rules("~")));
+        assert!(session_excluded(
+            &loose,
+            loose.cwd.as_deref(),
+            &rules("~/Downloads")
+        ));
+        assert!(!session_excluded(&Session::default(), None, &rules("~")));
+        // Where it ran is not sent outside the home directory and its repository, and a rule names it all the same.
+        let in_tmp = Session::default();
+        assert!(session_excluded(
+            &in_tmp,
+            Some("/tmp/scratch/x"),
+            &rules("/tmp/scratch")
+        ));
+        assert!(!session_excluded(
+            &in_tmp,
+            Some("/tmp/other"),
+            &rules("/tmp/scratch")
+        ));
+        assert!(!session_excluded(&in_tmp, None, &rules("/tmp/scratch")));
     }
 
     #[test]
