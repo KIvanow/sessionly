@@ -225,6 +225,11 @@ fn read_file(
     // finish is the only sign the turn ended.
     let mut open_turn: Option<Value> = None;
     let mut answered_at: Option<String> = None;
+    // The prompt the person sent last, and whether the model went on after
+    // its turn ended (a background task finished): that is the same turn
+    // taken up again, not a prompt.
+    let mut asked: Option<Value> = None;
+    let mut taken_up = false;
     let with_agent = |mut payload: Value| {
         if let Some((id, kind)) = agent {
             payload["agent_id"] = json!(id);
@@ -260,6 +265,8 @@ fn read_file(
                     out.push(&done, "Stop", json!({ "prompt_id": id }));
                 }
                 open_turn = Some(row["promptId"].clone());
+                asked = open_turn.clone();
+                taken_up = false;
                 answered_at = None;
                 let mut payload = json!({
                     "prompt_id": row["promptId"],
@@ -330,6 +337,12 @@ fn read_file(
                 if agent.is_none() && row["message"]["stop_reason"] == "end_turn" {
                     answered_at = Some(at.to_string());
                 }
+                if let Some(id) = asked.as_ref().filter(|_| agent.is_none()) {
+                    if open_turn.is_none() && !taken_up {
+                        taken_up = true;
+                        out.push(at, "TurnResumed", json!({ "prompt_id": id }));
+                    }
+                }
                 let blocks = row["message"]["content"].as_array();
                 for block in blocks
                     .into_iter()
@@ -364,9 +377,15 @@ fn read_file(
                         out.push(at, "UserPromptExpansion", command);
                     }
                 }
+                // The turn is the prompt's, whatever came in it since (a
+                // background task's notification has an id of its own).
                 Some("turn_duration") => {
-                    open_turn = None;
-                    out.push(at, "Stop", json!({ "prompt_id": prompt_id }));
+                    let id = open_turn
+                        .take()
+                        .or_else(|| asked.clone().filter(|_| taken_up))
+                        .unwrap_or_else(|| json!(prompt_id));
+                    taken_up = false;
+                    out.push(at, "Stop", json!({ "prompt_id": id }));
                 }
                 Some("compact_boundary") => out.push(at, "PostCompact", json!({})),
                 _ => {}
@@ -1706,6 +1725,82 @@ mod tests {
             Some(crate::session::Outcome::Completed)
         );
         assert_eq!(s.prompts[1].outcome, None);
+    }
+
+    #[test]
+    fn a_turn_ends_for_its_prompt_when_a_background_task_reported_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/notified.jsonl");
+        let notified = |second: u32, content: Value| {
+            user(
+                second,
+                "n1",
+                content,
+                json!({ "turnOrigin": "task_notification" }),
+            )
+        };
+        write_rows(
+            &path,
+            &[
+                user(1, "p1", json!("go"), json!({ "turnOrigin": "human" })),
+                tool_use(2, "t1", "Bash", json!({ "command": "make &" })),
+                result(3, "t1", json!({}), json!({})),
+                notified(4, json!("<task-notification>done</task-notification>")),
+                tool_use(5, "t2", "Bash", json!({ "command": "make test" })),
+                notified(
+                    6,
+                    json!([{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]),
+                ),
+                json!({ "type": "system", "subtype": "turn_duration", "timestamp": ts(8) }),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let stops: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["hook"] == "Stop")
+            .map(|e| &e["payload"]["prompt_id"])
+            .collect();
+        assert_eq!(stops, [&json!("p1")]);
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(
+            s.prompts[0].outcome,
+            Some(crate::session::Outcome::Completed)
+        );
+        assert_eq!(s.prompts[0].ended_at.unwrap().timestamp() % 60, 8);
+    }
+
+    #[test]
+    fn work_a_background_task_starts_after_the_turn_counts_and_the_wait_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/later.jsonl");
+        let duration = |second: u32| json!({ "type": "system", "subtype": "turn_duration", "timestamp": ts(second) });
+        write_rows(
+            &path,
+            &[
+                user(1, "p1", json!("go"), json!({ "turnOrigin": "human" })),
+                tool_use(2, "t1", "Bash", json!({ "command": "make &" })),
+                result(3, "t1", json!({}), json!({})),
+                duration(5),
+                user(
+                    30,
+                    "n1",
+                    json!("<task-notification>done</task-notification>"),
+                    json!({ "turnOrigin": "task_notification" }),
+                ),
+                tool_use(31, "t2", "Bash", json!({ "command": "make test" })),
+                user(
+                    32,
+                    "n1",
+                    json!([{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]),
+                    json!({}),
+                ),
+                duration(35),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.prompts.len(), 1);
+        assert_eq!(s.active_ms, 4_000 + 4_000);
     }
 
     #[test]
