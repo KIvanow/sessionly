@@ -9,6 +9,7 @@ import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
 import { mergeOutcomes } from "./sessions.ts";
+import { OUTSIDE_REPO } from "./within-repo.ts";
 
 /** Anything a statement can be sent to. */
 export interface Queryable {
@@ -429,6 +430,12 @@ function agentVersionOf(payload: string): string {
 
 // Each entry runs once, in order. Add to the end; never edit an entry that
 // has shipped.
+/** A JSON number as SQL, and anything else 0: `n` in within-repo.ts. */
+const NUM = (value: string) => `(CASE WHEN jsonb_typeof(${value}) = 'number' THEN (${value})::numeric ELSE 0 END)`;
+
+/** Whether a path (SQL text) a session `u` names is its repository's: `withinRepository` in within-repo.ts. */
+const IN_REPO = (path: string) => `(u.repo_root IS DISTINCT FROM '~' AND coalesce(${path} !~ '${OUTSIDE_REPO}', true))`;
+
 const MIGRATIONS: string[] = [
   `CREATE TABLE tokens (
      id           text PRIMARY KEY,
@@ -1156,6 +1163,76 @@ const MIGRATIONS: string[] = [
   // handed them out), null with no comment that is known of. `attribution_at` is when the figures
   // were last changed, by matching again or by a report. A comment is behind when that is later than it.
   `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz, ADD COLUMN attribution_at timestamptz`,
+  // Sessions stored before a file outside a session's repository was none of
+  // its files, made what they would be stored as now (`withinRepository` in
+  // within-repo.ts). A session in no repository was filed under where it ran,
+  // and is filed under none.
+  `UPDATE sessions SET repo = NULL WHERE repo_root IS NULL AND repo = cwd`,
+  // Its files: those outside it taken out, and what is counted of them counted again.
+  `UPDATE sessions s SET
+     files_changed = k.changed, lines_added = k.added, lines_removed = k.removed,
+     payload = jsonb_set(jsonb_set(s.payload, '{session,files}', k.files), '{session,counts}',
+       CASE WHEN jsonb_typeof(s.payload #> '{session,counts}') = 'object' THEN s.payload #> '{session,counts}' ELSE '{}'::jsonb END
+       || jsonb_build_object('files_read', k.read, 'files_changed', k.changed, 'lines_added', k.added, 'lines_removed', k.removed))
+   FROM (
+     SELECT u.org_id, u.machine_id, u.source, u.session_id,
+            coalesce(jsonb_agg(e.f ORDER BY e.i) FILTER (WHERE w.keep), '[]'::jsonb) AS files,
+            count(*) FILTER (WHERE w.keep AND ${NUM("e.f->'reads'")} > 0) AS read,
+            count(*) FILTER (WHERE w.keep AND ${NUM("e.f->'writes'")} > 0) AS changed,
+            coalesce(sum(${NUM("e.f->'lines_added'")}) FILTER (WHERE w.keep), 0) AS added,
+            coalesce(sum(${NUM("e.f->'lines_removed'")}) FILTER (WHERE w.keep), 0) AS removed
+     FROM sessions u
+     CROSS JOIN LATERAL jsonb_array_elements(u.payload #> '{session,files}') WITH ORDINALITY AS e(f, i)
+     CROSS JOIN LATERAL (SELECT ${IN_REPO("e.f->>'path'")} AS keep) w
+     WHERE jsonb_typeof(u.payload #> '{session,files}') = 'array'
+     GROUP BY u.org_id, u.machine_id, u.source, u.session_id
+     HAVING bool_or(NOT w.keep)
+   ) k
+   WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id`,
+  // The files its tool calls name: none.
+  `UPDATE sessions u SET payload = jsonb_set(u.payload, '{session,tool_calls}', (
+     SELECT jsonb_agg(CASE WHEN c->>'file_path' IS NOT NULL AND NOT ${IN_REPO("c->>'file_path'")}
+                           THEN jsonb_set(c, '{file_path}', 'null') ELSE c END ORDER BY i)
+     FROM jsonb_array_elements(u.payload #> '{session,tool_calls}') WITH ORDINALITY AS e(c, i)))
+   WHERE jsonb_typeof(u.payload #> '{session,tool_calls}') = 'array'
+     AND EXISTS (SELECT 1 FROM jsonb_array_elements(u.payload #> '{session,tool_calls}') AS c
+                 WHERE c->>'file_path' IS NOT NULL AND NOT ${IN_REPO("c->>'file_path'")})`,
+  // Its instruction files. (Its line hashes stay: a worktree's copy of a file is matched by them, see `withinRepository`.)
+  `UPDATE sessions u SET payload = jsonb_set(u.payload, '{session,instruction_files}', (
+     SELECT coalesce(jsonb_agg(e.x ORDER BY e.i), '[]'::jsonb)
+     FROM jsonb_array_elements(u.payload #> '{session,instruction_files}') WITH ORDINALITY AS e(x, i)
+     WHERE ${IN_REPO("e.x #>> '{}'")}))
+   WHERE jsonb_typeof(u.payload #> '{session,instruction_files}') = 'array'
+     AND EXISTS (SELECT 1 FROM jsonb_array_elements(u.payload #> '{session,instruction_files}') AS e(x)
+                 WHERE NOT ${IN_REPO("e.x #>> '{}'")})`,
+  // Its rewrite measurement, of the files left. The checkpoints it kept are
+  // totals of every file measured, the others too, and what they were of the
+  // repository's alone is not known: they go, from the payload too. Its
+  // machine keeps them again of the repository's files at the next age.
+  `UPDATE sessions s SET
+     rw_files_measured = k.measured, rw_files_rewritten = k.rewritten, rw_lines_added = k.added, rw_lines_surviving = k.surviving,
+     checkpoints = '{}'::jsonb,
+     payload = jsonb_set(s.payload - 'checkpoints', '{rewrite}', (s.payload->'rewrite')
+       || jsonb_build_object('files', k.files, 'files_measured', k.measured, 'files_rewritten', k.rewritten,
+                             'lines_added', k.added, 'lines_surviving', k.surviving))
+   FROM (
+     SELECT u.org_id, u.machine_id, u.source, u.session_id,
+            coalesce(jsonb_agg(e.f ORDER BY e.i) FILTER (WHERE w.keep), '[]'::jsonb) AS files,
+            count(*) FILTER (WHERE w.keep) AS measured,
+            count(*) FILTER (WHERE w.keep AND ${NUM("e.f->'lines_surviving'")} < 0.5 * ${NUM("e.f->'lines_added'")}) AS rewritten,
+            coalesce(sum(${NUM("e.f->'lines_added'")}) FILTER (WHERE w.keep), 0) AS added,
+            coalesce(sum(${NUM("e.f->'lines_surviving'")}) FILTER (WHERE w.keep), 0) AS surviving
+     FROM sessions u
+     CROSS JOIN LATERAL jsonb_array_elements(u.payload #> '{rewrite,files}') WITH ORDINALITY AS e(f, i)
+     CROSS JOIN LATERAL (SELECT ${IN_REPO("e.f->>'path'")} AS keep) w
+     WHERE jsonb_typeof(u.payload #> '{rewrite,files}') = 'array'
+     GROUP BY u.org_id, u.machine_id, u.source, u.session_id
+     HAVING bool_or(NOT w.keep)
+   ) k
+   WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id`,
+  // Last, as its files were taken out by it: a home directory kept in git is no repository.
+  `UPDATE sessions SET repo = NULL, repo_root = NULL, payload = jsonb_set(payload, '{session,repo}', 'null')
+   WHERE repo_root = '~'`,
 ];
 
 /**
