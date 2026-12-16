@@ -9,7 +9,7 @@ import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
 import { mergeOutcomes } from "./sessions.ts";
-import { OUTSIDE_REPO } from "./within-repo.ts";
+import { withinRepository } from "./within-repo.ts";
 
 /** Anything a statement can be sent to. */
 export interface Queryable {
@@ -430,12 +430,6 @@ function agentVersionOf(payload: string): string {
 
 // Each entry runs once, in order. Add to the end; never edit an entry that
 // has shipped.
-/** A JSON number as SQL, and anything else 0: `n` in within-repo.ts. */
-const NUM = (value: string) => `(CASE WHEN jsonb_typeof(${value}) = 'number' THEN (${value})::numeric ELSE 0 END)`;
-
-/** Whether a path (SQL text) a session `u` names is its repository's: `withinRepository` in within-repo.ts. */
-const IN_REPO = (path: string) => `(u.repo_root IS DISTINCT FROM '~' AND coalesce(${path} !~ '${OUTSIDE_REPO}', true))`;
-
 const MIGRATIONS: string[] = [
   `CREATE TABLE tokens (
      id           text PRIMARY KEY,
@@ -1175,75 +1169,21 @@ const MIGRATIONS: string[] = [
        WHERE jsonb_typeof(u->'estimated_cost_usd') = 'number' AND (u->>'estimated_cost_usd')::double precision > 0
      )`,
   // Sessions stored before a file outside a session's repository was none of
-  // its files, made what they would be stored as now (`withinRepository` in
-  // within-repo.ts). A session in no repository was filed under where it ran,
-  // and is filed under none.
+  // its files. A session in no repository was filed under where it ran, and is
+  // filed under none; a home directory kept in git (an older collector sent it
+  // as a repository at `~`) is no repository either. Only these columns here:
+  // what the payloads hold of files outside the repository is taken out after
+  // the server has started (`keepWithinRepository`), which tells a home
+  // directory by the payload's `session.repo.root`, left as it was.
   `UPDATE sessions SET repo = NULL WHERE repo_root IS NULL AND repo = cwd`,
-  // Its files: those outside it taken out, and what is counted of them counted again.
-  `UPDATE sessions s SET
-     files_changed = k.changed, lines_added = k.added, lines_removed = k.removed,
-     payload = jsonb_set(jsonb_set(s.payload, '{session,files}', k.files), '{session,counts}',
-       CASE WHEN jsonb_typeof(s.payload #> '{session,counts}') = 'object' THEN s.payload #> '{session,counts}' ELSE '{}'::jsonb END
-       || jsonb_build_object('files_read', k.read, 'files_changed', k.changed, 'lines_added', k.added, 'lines_removed', k.removed))
-   FROM (
-     SELECT u.org_id, u.machine_id, u.source, u.session_id,
-            coalesce(jsonb_agg(e.f ORDER BY e.i) FILTER (WHERE w.keep), '[]'::jsonb) AS files,
-            count(*) FILTER (WHERE w.keep AND ${NUM("e.f->'reads'")} > 0) AS read,
-            count(*) FILTER (WHERE w.keep AND ${NUM("e.f->'writes'")} > 0) AS changed,
-            coalesce(sum(${NUM("e.f->'lines_added'")}) FILTER (WHERE w.keep), 0) AS added,
-            coalesce(sum(${NUM("e.f->'lines_removed'")}) FILTER (WHERE w.keep), 0) AS removed
-     FROM sessions u
-     CROSS JOIN LATERAL jsonb_array_elements(u.payload #> '{session,files}') WITH ORDINALITY AS e(f, i)
-     CROSS JOIN LATERAL (SELECT ${IN_REPO("e.f->>'path'")} AS keep) w
-     WHERE jsonb_typeof(u.payload #> '{session,files}') = 'array'
-     GROUP BY u.org_id, u.machine_id, u.source, u.session_id
-     HAVING bool_or(NOT w.keep)
-   ) k
-   WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id`,
-  // The files its tool calls name: none.
-  `UPDATE sessions u SET payload = jsonb_set(u.payload, '{session,tool_calls}', (
-     SELECT jsonb_agg(CASE WHEN c->>'file_path' IS NOT NULL AND NOT ${IN_REPO("c->>'file_path'")}
-                           THEN jsonb_set(c, '{file_path}', 'null') ELSE c END ORDER BY i)
-     FROM jsonb_array_elements(u.payload #> '{session,tool_calls}') WITH ORDINALITY AS e(c, i)))
-   WHERE jsonb_typeof(u.payload #> '{session,tool_calls}') = 'array'
-     AND EXISTS (SELECT 1 FROM jsonb_array_elements(u.payload #> '{session,tool_calls}') AS c
-                 WHERE c->>'file_path' IS NOT NULL AND NOT ${IN_REPO("c->>'file_path'")})`,
-  // Its instruction files. (Its line hashes stay: a worktree's copy of a file is matched by them, see `withinRepository`.)
-  `UPDATE sessions u SET payload = jsonb_set(u.payload, '{session,instruction_files}', (
-     SELECT coalesce(jsonb_agg(e.x ORDER BY e.i), '[]'::jsonb)
-     FROM jsonb_array_elements(u.payload #> '{session,instruction_files}') WITH ORDINALITY AS e(x, i)
-     WHERE ${IN_REPO("e.x #>> '{}'")}))
-   WHERE jsonb_typeof(u.payload #> '{session,instruction_files}') = 'array'
-     AND EXISTS (SELECT 1 FROM jsonb_array_elements(u.payload #> '{session,instruction_files}') AS e(x)
-                 WHERE NOT ${IN_REPO("e.x #>> '{}'")})`,
-  // Its rewrite measurement, of the files left. The checkpoints it kept are
-  // totals of every file measured, the others too, and what they were of the
-  // repository's alone is not known: they go, from the payload too. Its
-  // machine keeps them again of the repository's files at the next age.
-  `UPDATE sessions s SET
-     rw_files_measured = k.measured, rw_files_rewritten = k.rewritten, rw_lines_added = k.added, rw_lines_surviving = k.surviving,
-     checkpoints = '{}'::jsonb,
-     payload = jsonb_set(s.payload - 'checkpoints', '{rewrite}', (s.payload->'rewrite')
-       || jsonb_build_object('files', k.files, 'files_measured', k.measured, 'files_rewritten', k.rewritten,
-                             'lines_added', k.added, 'lines_surviving', k.surviving))
-   FROM (
-     SELECT u.org_id, u.machine_id, u.source, u.session_id,
-            coalesce(jsonb_agg(e.f ORDER BY e.i) FILTER (WHERE w.keep), '[]'::jsonb) AS files,
-            count(*) FILTER (WHERE w.keep) AS measured,
-            count(*) FILTER (WHERE w.keep AND ${NUM("e.f->'lines_surviving'")} < 0.5 * ${NUM("e.f->'lines_added'")}) AS rewritten,
-            coalesce(sum(${NUM("e.f->'lines_added'")}) FILTER (WHERE w.keep), 0) AS added,
-            coalesce(sum(${NUM("e.f->'lines_surviving'")}) FILTER (WHERE w.keep), 0) AS surviving
-     FROM sessions u
-     CROSS JOIN LATERAL jsonb_array_elements(u.payload #> '{rewrite,files}') WITH ORDINALITY AS e(f, i)
-     CROSS JOIN LATERAL (SELECT ${IN_REPO("e.f->>'path'")} AS keep) w
-     WHERE jsonb_typeof(u.payload #> '{rewrite,files}') = 'array'
-     GROUP BY u.org_id, u.machine_id, u.source, u.session_id
-     HAVING bool_or(NOT w.keep)
-   ) k
-   WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id`,
-  // Last, as its files were taken out by it: a home directory kept in git is no repository.
-  `UPDATE sessions SET repo = NULL, repo_root = NULL, payload = jsonb_set(payload, '{session,repo}', 'null')
-   WHERE repo_root = '~'`,
+  `UPDATE sessions SET repo = NULL, repo_root = NULL WHERE repo_root = '~'`,
+  // Whether a session holds only what is stored of one now (`withinRepository`
+  // in within-repo.ts): true for one stored since, which this server makes so
+  // as it stores it. Null: stored before, and made so by `keepWithinRepository`
+  // after the server has started; until then what is read of it leaves out
+  // what that would take out.
+  `ALTER TABLE sessions ADD COLUMN paths_checked boolean`,
+  `CREATE INDEX sessions_unchecked_paths ON sessions (org_id, machine_id, source, session_id) WHERE paths_checked IS NULL`,
   // Which token each of a person's machines uploaded with, and when it last
   // did: a machine is named by its token's name, its id being no name of it.
   // Written as a session is stored; gone with the token.
@@ -1402,12 +1342,40 @@ export function readAgentVersions(db: Db, atOnce = 50): Promise<{ read: number; 
  * repository), and the two could each wait for the other. A session held is
  * passed over and is among the `failed` too.
  */
-async function readFromPayloads(
+function readFromPayloads(
   db: Db,
   atOnce: number,
   of: { column: string; value: string; also?: string; first: string[]; unread: (sessionId: string) => string },
 ): Promise<{ read: number; failed: number }> {
-  type Key = { org_id: string; machine_id: string; source: string; session_id: string };
+  return inBatches(db, atOnce, of, async (tx, free) => {
+    const rows = await tx.query(
+      `UPDATE sessions s SET ${of.column} = ${of.value}${of.also ?? ""}
+       FROM jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
+       WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source
+         AND s.session_id = k.session_id AND s.${of.column} IS NULL
+       RETURNING 1`,
+      [JSON.stringify(free)],
+    );
+    return rows.length;
+  });
+}
+
+/** A session's key. */
+type SessionKey = { org_id: string; machine_id: string; source: string; session_id: string };
+
+/**
+ * Go through the sessions whose `column` is null, some at a time, as
+ * `readFromPayloads` says. `write` is given those of a batch no other
+ * transaction holds, held now, and sets `column` of each it does; it
+ * answers how many it did.
+ */
+async function inBatches(
+  db: Db,
+  atOnce: number,
+  of: { column: string; first: string[]; unread: (sessionId: string) => string },
+  write: (tx: Queryable, free: SessionKey[]) => Promise<number>,
+): Promise<{ read: number; failed: number }> {
+  type Key = SessionKey;
   let read = 0;
   let failed = 0;
   for (const which of of.first) {
@@ -1425,9 +1393,9 @@ async function readFromPayloads(
       );
       if (keys.length === 0) break;
       try {
-        const { rows, held } = await db.transaction(async (tx) => {
+        const { done, held } = await db.transaction(async (tx) => {
           // The ones no other transaction holds, held now, in the order they were chosen in.
-          const free = await tx.query(
+          const free = await tx.query<Key>(
             `SELECT s.org_id, s.machine_id, s.source, s.session_id FROM sessions s
              JOIN jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
                ON s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id
@@ -1435,18 +1403,11 @@ async function readFromPayloads(
              FOR UPDATE OF s SKIP LOCKED`,
             [JSON.stringify(keys)],
           );
-          const rows = await tx.query(
-            `UPDATE sessions s SET ${of.column} = ${of.value}${of.also ?? ""}
-             FROM jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
-             WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source
-               AND s.session_id = k.session_id AND s.${of.column} IS NULL
-             RETURNING 1`,
-            [JSON.stringify(free)],
-          );
+          const done = await write(tx, free);
           // One deleted meanwhile is counted with them: the next time, it is not there to try.
-          return { rows, held: keys.length - free.length };
+          return { done, held: keys.length - free.length };
         }, PATIENT);
-        read += rows.length;
+        read += done;
         failed += held;
         last = keys[keys.length - 1];
         some = Math.min(atOnce, some * 2);
@@ -1666,6 +1627,78 @@ export function readCostByDay(db: Db, atOnce = 50): Promise<{ read: number; fail
     first: [""],
     unread: (id) => `What session ${id} spent on each day could not be read:`,
   });
+}
+
+/**
+ * Make the sessions stored before what they would be stored as now: of the
+ * files they name, their repository's only (`withinRepository` in
+ * within-repo.ts, as an upload is stored), some at a time
+ * (`inBatches`). Run after the server has started, and again while any are
+ * left: a migration that opened every payload at once would hold the
+ * server's start, and every session, for as long as that takes. Each
+ * session is looked at once (`paths_checked`), and written again only where
+ * something is taken out: the payload, and the columns counted from what
+ * was. Until then, what is read of one leaves out what this would take out.
+ */
+export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: number; failed: number }> {
+  return inBatches(
+    db,
+    atOnce,
+    { column: "paths_checked", first: [""], unread: (id) => `The files outside the repository of session ${id} could not be taken out:` },
+    async (tx, free) => {
+      const rows = await tx.query<SessionKey & { payload: unknown }>(
+        `SELECT s.org_id, s.machine_id, s.source, s.session_id, s.payload FROM sessions s
+         JOIN jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
+           ON s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id
+         WHERE s.paths_checked IS NULL`,
+        [JSON.stringify(free)],
+      );
+      for (const { payload: stored, ...key } of rows) {
+        const before = ((typeof stored === "string" ? JSON.parse(stored) : stored) ?? {}) as Upload;
+        const set = keptColumns(before, withinRepository(before));
+        const names = Object.keys(set);
+        await tx.query(
+          `UPDATE sessions SET paths_checked = true${names.map((name, i) => `, ${name} = $${i + 5}${name === "payload" || name === "checkpoints" ? "::jsonb" : ""}`).join("")}
+           WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
+          [key.org_id, key.machine_id, key.source, key.session_id, ...Object.values(set)],
+        );
+      }
+      return rows.length;
+    },
+  );
+}
+
+/**
+ * What changes of a session's columns as its payload `before` is made
+ * `after` by `withinRepository`: nothing where nothing was taken out, and
+ * else the payload and the columns `storeUpload` (sessions.ts) counts from
+ * what was, each as it does.
+ */
+function keptColumns(before: Upload, after: Upload): Record<string, unknown> {
+  const same = (of: (u: Upload) => unknown) => JSON.stringify(of(before) ?? null) === JSON.stringify(of(after) ?? null);
+  if (same((u) => u)) return {};
+  const set: Record<string, unknown> = { payload: JSON.stringify(after) };
+  const s = after.session ?? {};
+  if (!same((u) => u.session?.repo)) Object.assign(set, { repo: null, repo_root: null });
+  if (!same((u) => u.session?.counts)) {
+    Object.assign(set, {
+      files_changed: s.counts?.files_changed ?? 0,
+      lines_added: s.counts?.lines_added ?? 0,
+      lines_removed: s.counts?.lines_removed ?? 0,
+    });
+  }
+  if (!same((u) => u.rewrite)) {
+    const r = after.rewrite ?? null;
+    Object.assign(set, {
+      rw_files_measured: r?.files_measured ?? null,
+      rw_files_rewritten: r?.files_rewritten ?? null,
+      rw_lines_added: r?.lines_added ?? null,
+      rw_lines_surviving: r?.lines_surviving ?? null,
+    });
+  }
+  // What it kept at an age was of every file measured, and is not known of the repository's alone.
+  if (!same((u) => u.checkpoints)) set.checkpoints = "{}";
+  return set;
 }
 
 // An empty MCP object marks a processed session even when starting context is unknown.

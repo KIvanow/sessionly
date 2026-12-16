@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { REWRITTEN_BELOW } from "@sessionly/schema";
-import { migrationAt, openDb } from "../src/db.ts";
+import { createApp } from "../src/app.ts";
+import { keepWithinRepository, migrationAt, openDb } from "../src/db.ts";
 import { outsideRepo, withinRepository } from "../src/within-repo.ts";
-import { testDbUrl } from "./helpers.ts";
+import { testDbUrl, tokenFor } from "./helpers.ts";
 
 test("a path from the home directory, the root of the file system or above the repository is outside it", () => {
   for (const path of ["/tmp/attr.kggm/github.diff", "~/notes.md", "~", "C:\\Users\\ann\\a.rs", "c:/a.rs", "\\\\server\\share\\a", "..", "../client/x.ts", "..\\client\\x.ts"]) {
@@ -39,7 +40,7 @@ test("an upload with nothing outside its repository is stored as it was sent", (
   assert.deepEqual(withinRepository(upload), upload);
 });
 
-test("sessions stored before are made what they would be stored as now", async (t) => {
+test("sessions stored before are made what they would be stored as now, after the server has started", async (t) => {
   const fresh = await testDbUrl();
   const folder = fresh === "memory://" ? mkdtempSync(join(tmpdir(), "sessionly-outside-")) : undefined;
   t.after(() => folder && rmSync(folder, { recursive: true, force: true }));
@@ -118,12 +119,38 @@ test("sessions stored before are made what they would be stored as now", async (
   await old.close();
   const now = await openDb(url);
   t.after(() => now.close());
+  const json = (value: unknown) => (typeof value === "string" ? JSON.parse(value) : value);
+
+  // Not by the upgrade itself, which would open every payload at once: only what needs no payload opened.
+  const upgraded = await now.query<any>(`SELECT session_id, repo, repo_root, files_changed, paths_checked, payload FROM sessions ORDER BY session_id`);
+  assert.deepEqual(
+    upgraded.map((r) => [r.session_id, r.repo, r.repo_root, r.files_changed, r.paths_checked, json(r.payload).session.files.length]),
+    [
+      ["clean", "github.com/acme/web", "~/src/web", 1, null, 1],
+      ["home", null, null, 1, null, 1],
+      ["loose", null, null, 1, null, 1],
+      ["outside", "github.com/acme/web", "~/src/web", 3, null, 3],
+    ],
+  );
+  // Until it is made so, what is read of one leaves out what will be taken out.
+  const app = createApp(now);
+  const token = await tokenFor(now, { email: "boss@example.com", role: "admin" });
+  const read = async (path: string) => (await (await app.request(`/api/v1${path}`, { headers: { authorization: `Bearer ${token}` } })).json()) as any;
+  const shown = (await read("/sessions/m1/claude-code/outside")).upload;
+  assert.deepEqual(shown.session.files.map((f: any) => f.path), ["src/a.ts"]);
+  assert.deepEqual(shown.session.tool_calls.map((c: any) => c.file_path ?? null), ["src/a.ts", null, null]);
+  assert.deepEqual(shown.rewrite.files.map((f: any) => f.path), ["src/a.ts"]);
+  assert.deepEqual((await read("/sessions/m1/claude-code/home")).upload.session.files, []);
+  assert.deepEqual((await read("/files")).files.map((f: any) => f.path), ["src/a.ts", "src/b.ts"]);
+
+  // Some at a time; then none is left, and none is looked at again.
+  assert.deepEqual(await keepWithinRepository(now, 1), { read: 4, failed: 0 });
+  assert.deepEqual(await keepWithinRepository(now), { read: 0, failed: 0 });
   const rows = await now.query<any>(
     `SELECT session_id, repo, repo_root, files_changed, lines_added, lines_removed, rw_files_measured, rw_files_rewritten,
             rw_lines_added, rw_lines_surviving, checkpoints, hashed_lines, payload
      FROM sessions ORDER BY session_id`,
   );
-  const json = (value: unknown) => (typeof value === "string" ? JSON.parse(value) : value);
   const by = Object.fromEntries(rows.map((row) => [row.session_id, { ...row, payload: json(row.payload), checkpoints: json(row.checkpoints) }]));
 
   const o = by.outside;
@@ -161,4 +188,33 @@ test("sessions stored before are made what they would be stored as now", async (
   assert.deepEqual([h.repo, h.repo_root, h.files_changed, Number(h.lines_added)], [null, null, 0, 0]);
   assert.equal(h.payload.session.repo, null);
   assert.deepEqual(h.payload.session.files, []);
+  // What is read of them is as before.
+  assert.deepEqual((await read("/sessions/m1/claude-code/outside")).upload, o.payload);
+
+  // One an older server stores meanwhile is looked at the next time; one this server stores is so already.
+  await now.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, files_changed, payload)
+     VALUES ('default', 'm1', 'claude-code', 'later', 'ann@example.com', 'metadata', 1, $1::jsonb)`,
+    [JSON.stringify({ session: { counts: { files_changed: 1 }, files: [{ path: "../client/a.ts", writes: 1 }] } })],
+  );
+  assert.deepEqual(await keepWithinRepository(now), { read: 1, failed: 0 });
+  const [later] = await now.query<any>(`SELECT files_changed, payload FROM sessions WHERE session_id = 'later'`);
+  assert.deepEqual([later.files_changed, json(later.payload).session.files], [0, []]);
+  const sent = {
+    schema_version: 1,
+    session: {
+      schema_version: 1, source: "claude-code", machine_id: "m1", session_id: "uploaded", content: "metadata",
+      started_at: "2026-11-10T10:00:00Z", repo: { root: "~/src/web", remote: "github.com/acme/web", branch: "main" },
+      counts: { files_changed: 2 }, files: [{ path: "src/a.ts", writes: 1 }, { path: "/tmp/x.md", writes: 1 }],
+    },
+  };
+  const put = await app.request("/api/v1/sessions/m1/claude-code/uploaded", {
+    method: "PUT",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(sent),
+  });
+  assert.equal(put.status, 200);
+  const [uploaded] = await now.query<any>(`SELECT files_changed, paths_checked FROM sessions WHERE session_id = 'uploaded'`);
+  assert.deepEqual([uploaded.files_changed, uploaded.paths_checked], [1, true]);
+  assert.deepEqual(await keepWithinRepository(now), { read: 0, failed: 0 });
 });

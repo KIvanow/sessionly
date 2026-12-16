@@ -382,6 +382,8 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     payload: JSON.stringify(payload),
     // A copy made by `importDemo` (demo.ts). Any other upload of the session makes it its uploader's.
     copied: copy,
+    // Of its repository's files only, as made so above: `keepWithinRepository` (db.ts) passes it over.
+    paths_checked: true,
   };
   const names = Object.keys(columns);
   const casts: Record<string, string> = {
@@ -1042,15 +1044,17 @@ export async function getSession(
   viewer: Principal,
   key: { machine_id: string; source: string; session_id: string },
 ): Promise<{ owner_email: string; updated_at: string; upload: Upload } | null> {
-  const rows = await db.query<{ owner_email: string; updated_at: unknown; payload: unknown }>(
-    `SELECT owner_email, updated_at, payload FROM sessions
+  const rows = await db.query<{ owner_email: string; updated_at: unknown; payload: unknown; paths_checked: boolean | null }>(
+    `SELECT owner_email, updated_at, payload, paths_checked FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
     [db.orgId, key.machine_id, key.source, key.session_id],
   );
   const row = rows[0];
   if (!row || (!seesAll(viewer) && row.owner_email !== viewer.email)) return null;
-  const payload = typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload;
-  return { owner_email: row.owner_email, updated_at: iso(row.updated_at) ?? "", upload: payload as Upload };
+  const payload = (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as Upload;
+  // One stored before, not yet made what it would be stored as now (`keepWithinRepository` in db.ts), is shown as that.
+  const upload = row.paths_checked ? payload : withinRepository(payload);
+  return { owner_email: row.owner_email, updated_at: iso(row.updated_at) ?? "", upload };
 }
 
 /**
@@ -1064,10 +1068,12 @@ export async function listFiles(
   limit: number,
 ): Promise<{ files: FileRow[]; total: number }> {
   const { sql, params: asked } = where(viewer, filters);
-  // A file outside the repository is none of its files, of a session an older collector sent too.
+  // A file outside the repository is none of its files, nor is any of a home directory kept in git. An
+  // upload is stored without them, and those stored before are made so after the server has started
+  // (`keepWithinRepository` in db.ts): until that has come to a session, they are left out here.
   const params = [...asked, OUTSIDE_REPO];
   const outside = `$${params.length}`;
-  const and = `${sql} AND`;
+  const and = `${sql} AND coalesce(payload #>> '{session,repo,root}', '') <> '~' AND`;
   const changed = `sessions CROSS JOIN LATERAL
     jsonb_array_elements(coalesce(payload->'session'->'files', '[]'::jsonb)) AS f
     ${and} coalesce((f->>'writes')::double precision, 0) > 0 AND f->>'path' !~ ${outside}`;

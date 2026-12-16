@@ -41,7 +41,9 @@ Before a record leaves the machine:
   named one is sent without its path. A session in no repository is sent with no files, and a
   home directory kept in git is no repository. A server stores an upload from an earlier
   Sessionly the same way, but for its line hashes: they are not shown, and are how a worktree's
-  copy of a file is matched to a pull request.
+  copy of a file is matched to a pull request. What a server stored before it did so is made
+  the same once it has started, a few sessions at a time; until it has come to a session, what
+  the dashboard shows of it leaves those files out.
 - **A file in another worktree of the repository is the repository's file:** one an agent
   edited in a worktree of its own (in a scratch directory, `.claude/worktrees/<name>`,
     anywhere) is sent by its path in the repository, as a pull request names it. Which

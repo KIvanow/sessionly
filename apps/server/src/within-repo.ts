@@ -18,6 +18,9 @@ export const outsideRepo = (path: unknown): boolean => typeof path === "string" 
 
 const n = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
+/** A list an upload holds, or none: a payload an older server stored may hold anything in its place. */
+const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? value : []);
+
 /**
  * `upload` with only its repository's files: its files, the files of its
  * rewrite measurement, the files its tool calls name and its instruction
@@ -27,7 +30,9 @@ const n = (value: unknown): number => (typeof value === "number" && Number.isFin
  * are counted again from those left, as the collector counts them, and the
  * checkpoints it brings, which are of all the files measured, are left out.
  * A home directory kept in git (an older collector sent it as a repository
- * at `~`) is no repository, and its files none of one.
+ * at `~`) is no repository, and its files none of one. Applied to an upload
+ * as it is stored, and to the sessions stored before (`keepWithinRepository`
+ * in db.ts).
  */
 export function withinRepository(upload: Upload): Upload {
   const s = upload.session;
@@ -37,8 +42,8 @@ export function withinRepository(upload: Upload): Upload {
   const session = { ...s };
   if (home) session.repo = null;
 
-  const files = s.files ?? [];
-  const kept = files.filter((f) => inRepo(f.path));
+  const files = list(s.files);
+  const kept = files.filter((f) => inRepo(f?.path));
   if (kept.length < files.length) {
     session.files = kept;
     session.counts = {
@@ -49,17 +54,17 @@ export function withinRepository(upload: Upload): Upload {
       lines_removed: kept.reduce((sum, f) => sum + n(f.lines_removed), 0),
     };
   }
-  if (s.tool_calls) {
+  if (Array.isArray(s.tool_calls)) {
     session.tool_calls = s.tool_calls.map((call) =>
-      call.file_path != null && !inRepo(call.file_path) ? { ...call, file_path: null } : call,
+      call?.file_path != null && !inRepo(call.file_path) ? { ...call, file_path: null } : call,
     );
   }
-  if (s.instruction_files) session.instruction_files = s.instruction_files.filter(inRepo);
+  if (Array.isArray(s.instruction_files)) session.instruction_files = s.instruction_files.filter(inRepo);
 
   const out: Upload = { ...upload, session };
   const rewrite = upload.rewrite;
-  const measured = rewrite?.files ?? [];
-  const left = measured.filter((f) => inRepo(f.path));
+  const measured = list(rewrite?.files);
+  const left = measured.filter((f) => inRepo(f?.path));
   if (rewrite && left.length < measured.length) {
     out.rewrite = {
       ...rewrite,
