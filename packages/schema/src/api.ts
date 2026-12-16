@@ -2006,7 +2006,7 @@ export interface CostlySession {
   cost_usd: number;
   /** The cost is an estimate, or includes one. */
   estimated: boolean;
-  /** Some of its requests have no price, so it cost more than this. */
+  /** Some of its requests have no price, so it cost more than this: as `sessions_with_cost_partial` counts a session. */
   partial: boolean;
   files_changed: number;
   /** The cost over the median. */

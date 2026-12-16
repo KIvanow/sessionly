@@ -107,8 +107,8 @@ member's of their own. When there is nothing in it, it is not shown.
   on the chart does.
 
 A session with no cost figure is in neither the medians nor the lists. A cost that is an
-estimate is marked `~`, and one with requests that have no price says so: it cost more than
-that. With a single session, or a single day, the median is that one, and nothing is listed.
+estimate is marked `~`, and one with requests that have no price reads "at least" and says
+so: it cost more than that, as everywhere on the dashboard (see [Cost](cost.md)). With a single session, or a single day, the median is that one, and nothing is listed.
 The same is `GET /attention` in the [API](api.md).
 
 ## Stop submitting a repository

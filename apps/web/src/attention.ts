@@ -20,10 +20,13 @@ export function timesMedian(times: number): string {
   return `${times >= 10 ? Math.round(times) : Number(times.toFixed(1))}× the median`;
 }
 
-/** The cost, marked `~` where it is an estimate, and what else to know of it. */
+/**
+ * The cost, marked `~` where it is an estimate and "at least" where it leaves
+ * requests out (as `cost` in format.ts marks one), and what else to know of it.
+ */
 export function costMark(item: { cost_usd: number; estimated: boolean; partial: boolean }): { cost: string; note: string } {
   const notes = [item.estimated && "estimate", item.partial && "some requests have no price"].filter(Boolean);
-  return { cost: `${item.estimated ? "~" : ""}${usd(item.cost_usd)}`, note: notes.join("; ") };
+  return { cost: `${item.partial ? "at least " : ""}${item.estimated ? "~" : ""}${usd(item.cost_usd)}`, note: notes.join("; ") };
 }
 
 /** Those over the threshold that are not in the list. */

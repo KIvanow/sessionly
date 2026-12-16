@@ -37,8 +37,8 @@ test("how far above the median", () => {
 test("an estimate, and a cost some requests are missing from, are marked", () => {
   assert.deepEqual(costMark({ cost_usd: 923, estimated: false, partial: false }), { cost: "$923.00", note: "" });
   assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: false }), { cost: "~$923.00", note: "estimate" });
-  assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: true }), { cost: "~$923.00", note: "estimate; some requests have no price" });
-  assert.deepEqual(costMark({ cost_usd: 64, estimated: false, partial: true }), { cost: "$64.00", note: "some requests have no price" });
+  assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: true }), { cost: "at least ~$923.00", note: "estimate; some requests have no price" });
+  assert.deepEqual(costMark({ cost_usd: 64, estimated: false, partial: true }), { cost: "at least $64.00", note: "some requests have no price" });
 });
 
 test("how many more there are than are listed", () => {
