@@ -575,6 +575,13 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
                 "UserPromptSubmit",
                 json!({ "prompt_id": format!("p{prompts}"), "prompt": turn.prompt.trim() }),
             );
+        } else {
+            // Its time is its own, not the pause before it.
+            out.push(
+                &exact(turn.at),
+                "TurnResumed",
+                json!({ "prompt_id": format!("p{prompts}") }),
+            );
         }
         let (mut edits_of, loose) = edits_by_call(turn);
         for (position, seen) in turn.tools.iter().enumerate() {
@@ -652,9 +659,7 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
             payload["tool_response"] = edits_result(&[edit]);
             out.push(&exact(edit.at), "PostToolUse", payload);
         }
-        if own_prompt {
-            end_turn(&mut out, turn, format!("p{prompts}"));
-        }
+        end_turn(&mut out, turn, format!("p{prompts}"));
     }
     let events = out.in_order();
     if events.is_empty() {
@@ -1172,12 +1177,13 @@ mod tests {
         assert_eq!(
             prompts,
             [
-                ("add a docstring", None),
+                ("add a docstring", Some(Outcome::Completed)),
                 ("thanks", Some(Outcome::Completed))
             ]
         );
-        // only the turn the hooks saw end counts as time worked
-        assert_eq!(s.active_ms, 3_000);
+        // The first turn up to the editor being closed, the same turn taken
+        // up again, and the last: not the time the editor was closed.
+        assert_eq!(s.active_ms, 4_000 + 4_000 + 3_000);
         let calls: Vec<_> = s
             .tool_calls
             .iter()
@@ -1376,7 +1382,8 @@ mod tests {
                 ("run the report", None)
             ]
         );
-        assert_eq!(s.active_ms, 8_000);
+        // the second turn has not stopped: up to the call made in it
+        assert_eq!(s.active_ms, 8_000 + 1_000);
         let calls: Vec<_> = s
             .tool_calls
             .iter()

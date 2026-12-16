@@ -1131,7 +1131,8 @@ mod tests {
         use crate::session::{Outcome, ToolStatus::*};
         assert_eq!(s.prompts[0].outcome, Some(Outcome::Completed));
         assert_eq!(s.prompts[1].outcome, None);
-        assert_eq!(s.active_ms, 15_000);
+        // the turn that never ended counts up to the call made in it
+        assert_eq!(s.active_ms, 17_000);
 
         let status: Vec<_> = s
             .tool_calls

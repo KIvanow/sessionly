@@ -2281,7 +2281,8 @@ pub(crate) mod tests {
             Some(crate::session::Outcome::Completed)
         );
         assert_eq!(s.prompts[1].outcome, None);
-        assert_eq!(s.active_ms, 11_000);
+        // the interrupted turn counts up to the call made in it
+        assert_eq!(s.active_ms, 12_000);
         assert_eq!(s.counts.compactions, 1);
 
         use crate::session::ToolStatus::*;
