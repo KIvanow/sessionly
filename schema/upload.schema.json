@@ -559,6 +559,13 @@
           "items": {
             "$ref": "#/$defs/BranchCost"
           }
+        },
+        "by_day": {
+          "description": "`total_usd` by the day (UTC) it was spent on, in day order, where\nthe agent says when each response was made (Claude Code, Codex): a\nserver then puts a session that went on for days on each of them.\nShared out as the estimates of the responses made on each day are;\na response that says no time is put on the day the session\nstarted. Left out where that is not known.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DayCost"
+          }
         }
       }
     },
@@ -602,6 +609,22 @@
             "null"
           ],
           "default": null
+        },
+        "usd": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        }
+      }
+    },
+    "DayCost": {
+      "description": "What a session spent on one day.",
+      "type": "object",
+      "properties": {
+        "day": {
+          "description": "The day, UTC, as `YYYY-MM-DD`.",
+          "type": "string",
+          "default": ""
         },
         "usd": {
           "type": "number",

@@ -45,18 +45,18 @@
 //! What a rollout cannot tell us: in the older layout, the lines of a file a
 //! patch deleted.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
 use crate::import::{edit_result, slim_input, Builder};
 use crate::paths::CODEX;
-use crate::session::{Cost, ModelUsage};
+use crate::session::{Cost, DayCost, ModelUsage};
 use crate::transcript::{Facts, ReviewMode, ReviewerThread, SubagentFacts};
 
 /// What is between `rollout-` and `.jsonl` (or `.jsonl.zst`) in a rollout's
@@ -522,8 +522,8 @@ struct Thread {
     parts: Vec<Part>,
     seen: HashMap<String, Seen>,
     compactions: Vec<String>,
-    /// Model responses: the model (where known) and the tokens.
-    responses: Vec<(Option<String>, Tokens)>,
+    /// Model responses: the model (where known), the tokens, and when.
+    responses: Vec<(Option<String>, Tokens, String)>,
     model: Option<String>,
     /// Times `/review` ran: Codex's review mode, entered and left.
     reviews: Vec<Review>,
@@ -737,12 +737,12 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
     let mut model_of_turn: HashMap<String, String> = HashMap::new();
     let mut call_ix: HashMap<String, usize> = HashMap::new();
     // (turn, tokens) of each response Codex kept a record of.
-    // (turn, model in use when it was written, tokens)
-    let mut records: Vec<(Option<String>, Option<String>, Tokens)> = Vec::new();
+    // (turn, model in use when it was written, tokens, when)
+    let mut records: Vec<(Option<String>, Option<String>, Tokens, String)> = Vec::new();
     let mut responses_seen: HashSet<String> = HashSet::new();
     // Without those records: what the running total grew by, each time it grew.
     let mut total = Tokens::default();
-    let mut growth: Vec<(Option<String>, Tokens)> = Vec::new();
+    let mut growth: Vec<(Option<String>, Tokens, String)> = Vec::new();
     let mut searches = 0;
 
     let mut record = |row: Value| {
@@ -811,7 +811,7 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                             tokens.cached,
                         ));
                     }
-                    records.push((turn, model.clone(), tokens));
+                    records.push((turn, model.clone(), tokens, at.to_string()));
                 }
             }
             "response_item" => {
@@ -1054,7 +1054,7 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                             used.prompt = last.prompt;
                         }
                         if used != Tokens::default() {
-                            growth.push((model.clone(), used));
+                            growth.push((model.clone(), used, at.to_string()));
                         }
                         total = now;
                     }
@@ -1074,10 +1074,10 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
         let latest = model.clone();
         records
             .into_iter()
-            .map(|(turn, then, tokens)| {
+            .map(|(turn, then, tokens, at)| {
                 // the turn's own model, else the one in use at the time
                 let model = turn.and_then(|id| model_of_turn.get(&id).cloned());
-                (model.or(then).or(latest.clone()), tokens)
+                (model.or(then).or(latest.clone()), tokens, at)
             })
             .collect()
     };
@@ -1489,17 +1489,24 @@ struct Spent {
     /// Responses added up.
     counted: u64,
     unpriced: u64,
+    /// What was spent on each UTC day.
+    by_day: BTreeMap<NaiveDate, f64>,
 }
 
 impl Spent {
     /// A response that used no tokens prices nothing, so it is not counted.
-    fn add(&mut self, tokens: &Tokens, cost: Option<f64>) {
+    fn add(&mut self, tokens: &Tokens, cost: Option<f64>, day: Option<NaiveDate>) {
         if *tokens == Tokens::default() {
             return;
         }
         self.counted += 1;
         match cost {
-            Some(usd) => self.usd += usd,
+            Some(usd) => {
+                self.usd += usd;
+                if let Some(day) = day {
+                    *self.by_day.entry(day).or_default() += usd;
+                }
+            }
             None => self.unpriced += 1,
         }
     }
@@ -1507,20 +1514,24 @@ impl Spent {
     /// An estimate, partial if some responses are on a model with no known
     /// price, and none when there is no response it can price.
     fn cost(&self) -> Option<Cost> {
-        (self.counted > self.unpriced).then(|| Cost::estimate(self.usd, self.unpriced))
+        (self.counted > self.unpriced).then(|| Cost {
+            by_day: DayCost::share_out(self.usd, self.by_day.clone()),
+            ..Cost::estimate(self.usd, self.unpriced)
+        })
     }
 }
 
-/// Add `tokens` used on `model` to `usage`, and to `spent` what they cost.
-/// Returns that cost.
+/// Add `tokens` used on `model` to `usage`, and to `spent` what they cost
+/// on `day`. Returns that cost.
 fn add_usage(
     usage: &mut Vec<ModelUsage>,
     model: Option<&str>,
     tokens: &Tokens,
     spent: &mut Spent,
+    day: Option<NaiveDate>,
 ) -> Option<f64> {
     let cost = priced(model, tokens);
-    spent.add(tokens, cost);
+    spent.add(tokens, cost, day);
     let model = model.unwrap_or("unknown");
     let i = usage
         .iter()
@@ -1616,9 +1627,16 @@ pub fn session(
         out.push(at, "PostCompact", json!({}));
     }
     push_calls(&main, None, &mut out, &mut tool_models);
+    // The UTC day a response was made on: one whose time cannot be read is
+    // put on the day the session started.
+    let day_of = |at: &str| {
+        parse_time(at)
+            .or(parse_time(&first))
+            .map(|at| at.date_naive())
+    };
     let mut spent = Spent::default();
-    for (model, tokens) in &main.responses {
-        add_usage(&mut usage, model.as_deref(), tokens, &mut spent);
+    for (model, tokens, at) in &main.responses {
+        add_usage(&mut usage, model.as_deref(), tokens, &mut spent, day_of(at));
     }
 
     let mut subagent_facts = Vec::new();
@@ -1660,9 +1678,10 @@ pub fn session(
             ..Default::default()
         };
         let mut own = Spent::default();
-        for (model, tokens) in &thread.responses {
-            let cost = add_usage(&mut usage, model.as_deref(), tokens, &mut spent);
-            own.add(tokens, cost);
+        for (model, tokens, at) in &thread.responses {
+            let day = day_of(at);
+            let cost = add_usage(&mut usage, model.as_deref(), tokens, &mut spent, day);
+            own.add(tokens, cost, day);
             facts.requests += 1;
             facts.input_tokens += tokens.uncached();
             facts.output_tokens += tokens.output;
@@ -2407,6 +2426,83 @@ pub(crate) mod tests {
         assert_eq!(cost.unpriced_requests, 1);
         // 600 x $2 + 400 x $0.10 + 50 x $10
         assert!((cost.total_usd - 1740e-6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cost_is_shared_out_by_the_utc_day_of_each_response() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!(
+            "sessions/2026/11/16/rollout-2026-11-16T12-00-00-{MAIN}.jsonl"
+        ));
+        let turn = |id: &str| {
+            row(
+                1,
+                "turn_context",
+                json!({ "turn_id": id, "model": "gpt-6.1-sol" }),
+            )
+        };
+        // Two responses on the day it began, and one the next day: by the
+        // records of each response, and by what the running total grew by.
+        let mut next_day = tokens(0, "t2", "r3", MAIN, 1000);
+        next_day["timestamp"] = json!("2026-11-17T09:00:00.000Z");
+        write(
+            &path,
+            &[
+                meta(MAIN, json!({})),
+                event(1, "task_started", json!({ "turn_id": "t1" })),
+                turn("t1"),
+                tokens(2, "t1", "r1", MAIN, 1000),
+                tokens(3, "t1", "r2", MAIN, 1000),
+                turn("t2"),
+                next_day,
+            ],
+        );
+        let (events, facts) = session(&path, &[], None).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), CODEX).unwrap();
+        let days = |s: &crate::session::Session| -> Vec<(String, f64)> {
+            let cost = s.cost.as_ref().unwrap();
+            cost.by_day.iter().map(|d| (d.day.clone(), d.usd)).collect()
+        };
+        // 600 x $2 + 400 x $0.10 + 50 x $10 a response
+        assert_eq!(
+            days(&s),
+            [
+                ("2026-11-16".into(), 0.00348),
+                ("2026-11-17".into(), 0.00174)
+            ]
+        );
+
+        let total = |second: u32, input: u64, at: Option<&str>| {
+            let mut r = event(
+                second,
+                "token_count",
+                json!({ "info": { "total_token_usage": { "input_tokens": input, "cached_input_tokens": 400 * input / 1000,
+                                  "output_tokens": 50 * input / 1000, "total_tokens": 1050 * input / 1000 } } }),
+            );
+            if let Some(at) = at {
+                r["timestamp"] = json!(at);
+            }
+            r
+        };
+        write(
+            &path,
+            &[
+                meta(MAIN, json!({})),
+                event(1, "task_started", json!({ "turn_id": "t1" })),
+                turn("t1"),
+                total(2, 1000, None),
+                total(3, 2000, Some("2026-11-17T09:00:00.000Z")),
+            ],
+        );
+        let (events, facts) = session(&path, &[], None).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), CODEX).unwrap();
+        assert_eq!(
+            days(&s),
+            [
+                ("2026-11-16".into(), 0.00174),
+                ("2026-11-17".into(), 0.00174)
+            ]
+        );
     }
 
     #[test]

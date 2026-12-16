@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -195,6 +195,10 @@ pub struct Cost {
     /// order (see `session::Cost::by_branch`). Empty when no response has
     /// an estimate to share it out by.
     pub by_branch: Vec<session::BranchCost>,
+    /// `total_usd` by the UTC day it was spent on, in day order (see
+    /// `session::Cost::by_day`). Empty when no response has an estimate
+    /// to share it out by.
+    pub by_day: Vec<session::DayCost>,
 }
 
 /// One API response, as needed to place it inside or outside the recorded run.
@@ -273,6 +277,7 @@ impl TranscriptSummary {
                 unpriced_requests: total.unpriced_requests,
                 untracked_usd: None,
                 by_branch: self.by_branch(transcript),
+                by_day: self.by_day(transcript),
             };
         };
         // A message without a timestamp can't be placed, so it counts as part
@@ -302,6 +307,7 @@ impl TranscriptSummary {
             untracked_usd: (run_unpriced == 0)
                 .then(|| (rec.total_cost_usd - run_estimate).max(0.0)),
             by_branch: self.by_branch(total_usd),
+            by_day: self.by_day(total_usd),
         }
     }
 
@@ -336,6 +342,19 @@ impl TranscriptSummary {
                 usd: (total_usd * estimate / all * 1e6).round() / 1e6,
             })
             .collect()
+    }
+
+    /// `total_usd` shared out between the UTC days the responses were made
+    /// on, as their estimates are (`by_branch` does the same by branch). A
+    /// response that says no time is put on the day the session started.
+    fn by_day(&self, total_usd: f64) -> Vec<session::DayCost> {
+        let mut estimates: BTreeMap<NaiveDate, f64> = BTreeMap::new();
+        for message in &self.messages {
+            if let (Some(cost), Some(at)) = (message.cost, message.at.or(self.first_at)) {
+                *estimates.entry(at.date_naive()).or_default() += cost;
+            }
+        }
+        session::DayCost::share_out(total_usd, estimates)
     }
 
     pub fn duration_ms(&self) -> Option<i64> {
@@ -378,6 +397,7 @@ impl TranscriptSummary {
                 untracked_usd: cost.untracked_usd,
                 prompts_covered: None,
                 by_branch: cost.by_branch,
+                by_day: cost.by_day,
             }),
             usage,
             subagents: self
@@ -1236,6 +1256,58 @@ mod tests {
         assert_eq!(cost.by_branch.len(), 1);
         assert_eq!(cost.by_branch[0].branch, None);
         assert!(close(cost.by_branch[0].usd, OPUS));
+    }
+
+    #[test]
+    fn cost_is_shared_out_by_the_utc_day_of_each_response() {
+        let (_dir, path) = fixture();
+        // The fixture's two responses are on 2026-11-13. A third is made after
+        // midnight UTC, and a fourth says no time: it goes on the day the
+        // session started.
+        append(
+            &path,
+            &assistant(
+                "m9",
+                "claude-opus-5-5",
+                usage(10, 100, 1_000_000, 0, 1_000_000),
+                "2026-11-14T00:30:00.000Z",
+            ),
+        );
+        let mut untimed = assistant(
+            "m8",
+            "claude-haiku-5-5",
+            usage(1_000, 2_000, 0, 1_000, 0),
+            "",
+        );
+        untimed.as_object_mut().unwrap().remove("timestamp");
+        append(&path, &untimed);
+        let days = |cost: &Cost| -> Vec<(String, f64)> {
+            cost.by_day.iter().map(|d| (d.day.clone(), d.usd)).collect()
+        };
+        let estimated = parse(&path).unwrap().cost();
+        assert_eq!(
+            days(&estimated),
+            [
+                ("2026-11-13".into(), 8.20449),
+                ("2026-11-14".into(), 8.20204)
+            ]
+        );
+
+        // What the agent recorded beyond the estimates is spread the same way.
+        append(&path, &cost_state(30.0, Some("2026-11-13T09:59:00Z")));
+        let recorded = parse(&path).unwrap().cost();
+        assert!(close(recorded.total_usd, 30.0));
+        assert_eq!(
+            days(&recorded),
+            [
+                ("2026-11-13".into(), 15.00224),
+                ("2026-11-14".into(), 14.99776)
+            ]
+        );
+        assert_eq!(
+            parse(&path).unwrap().facts().cost.unwrap().by_day,
+            recorded.by_day
+        );
     }
 
     #[test]

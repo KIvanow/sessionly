@@ -235,12 +235,31 @@ export interface Cost {
    * holds the one branch.
    */
   by_branch?: BranchCost[];
+  /**
+   * `total_usd` by the day (UTC) it was spent on, in day order, where
+   * the agent says when each response was made (Claude Code, Codex): a
+   * server then puts a session that went on for days on each of them.
+   * Shared out as the estimates of the responses made on each day are;
+   * a response that says no time is put on the day the session
+   * started. Left out where that is not known.
+   */
+  by_day?: DayCost[];
 }
 /**
  * What a session spent while one branch was checked out.
  */
 export interface BranchCost {
   branch?: string | null;
+  usd?: number;
+}
+/**
+ * What a session spent on one day.
+ */
+export interface DayCost {
+  /**
+   * The day, UTC, as `YYYY-MM-DD`.
+   */
+  day?: string;
   usd?: number;
 }
 export interface ModelUsage {

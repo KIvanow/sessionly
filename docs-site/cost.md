@@ -61,6 +61,16 @@ nothing else, and it is left out for a session in the cloud, whose sandbox holds
 and for a session whose transcript was gone before a version that keeps this read it. Other
 agents record one branch for a session, or none.
 
+**By day.** Claude Code and Codex write when each response was made, so the record also says
+how much of the cost was spent on each day, UTC (`cost.by_day`): the total, shared out as the
+estimates of the responses made on each day are, as by branch. A response that says no time
+is put on the day the session started. A server uses it to put a session that went on for
+days on each day it spent money on, and not all on the day it started (see
+[Dashboard](dashboard.md)). It is days and amounts, nothing else. It is left out for
+OpenCode, Cursor and Grok sessions, and for a session whose transcript was gone before a
+version that keeps this read it: a server puts all of such a session's cost on the day it
+started.
+
 The table has Anthropic's models from the Claude 4 models on, OpenAI's models at their API list
 prices (for [Codex](codex.md)), and Cursor's Composer models. A model's name is read without
 what a provider adds to it (`anthropic.` in front, a date or `[1m]` behind). How each agent's

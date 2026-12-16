@@ -1583,6 +1583,41 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
     }
 
     #[test]
+    fn cost_by_day_is_sent_and_hashed_only_where_there_is_one() {
+        let mut upload = Upload {
+            schema_version: 1,
+            session: Session {
+                session_id: "s".into(),
+                cost: Some(crate::session::Cost::estimate(10.0, 0)),
+                ..Default::default()
+            },
+            rewrite: None,
+            lines: None,
+            checkpoints: Vec::new(),
+            outcomes: Vec::new(),
+        };
+        // As an agent that says no times sends it, and as it was sent before.
+        let before = payload_hash(&upload);
+        assert!(!serde_json::to_string(&upload).unwrap().contains("by_day"));
+        upload.session.cost.as_mut().unwrap().by_day = vec![
+            crate::session::DayCost {
+                day: "2026-11-13".into(),
+                usd: 7.0,
+            },
+            crate::session::DayCost {
+                day: "2026-11-14".into(),
+                usd: 3.0,
+            },
+        ];
+        assert_ne!(payload_hash(&upload), before);
+        let sent = serde_json::to_value(&upload).unwrap();
+        assert_eq!(
+            sent["session"]["cost"]["by_day"],
+            serde_json::json!([{ "day": "2026-11-13", "usd": 7.0 }, { "day": "2026-11-14", "usd": 3.0 }])
+        );
+    }
+
+    #[test]
     fn a_new_checkpoint_is_sent_once_and_none_changes_nothing() {
         use crate::ledger::Fingerprint;
         use crate::rewrite::FileLines;
