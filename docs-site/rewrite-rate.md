@@ -6,9 +6,11 @@ parent: Command line
 
 # Rewrite rate
 
-How much of what the agent wrote is still there later. For each file a session changed,
-Sessionly keeps the lines the agent added (as hashes) and, on every sync, counts how many are
-still in the file on disk.
+How much of what the agent wrote is still there later. For each file of its repository a
+session changed, Sessionly keeps the lines the agent added (as hashes) and, on every sync,
+counts how many are still in the file on disk. A file outside the repository and its
+worktrees (a scratch file in `/tmp`, a note in the home directory) is not measured, and a
+session in no repository has no rewrite figures.
 
 - **REWRITTEN `1/2`:** one of the two changed files has kept less than half of the agent's lines.
   A deleted file counts as rewritten, and so does one that can no longer be read or has grown
@@ -49,7 +51,9 @@ Those compare like with like.
 - **Age counts from the session's end.** A session that is resumed starts again from its new
   end, and the checkpoints counted from the end it had before are dropped: they were of a
   session that had not ended. A session with no end recorded has no checkpoints.
-- If the session's directory is gone on the day, no checkpoint is taken then.
+- If the session's directory is gone on the day, or a worktree of the repository it changed
+  files in, no checkpoint is taken then. A file in a worktree removed since is not counted as
+  rewritten: what was measured of it last stays.
 
 A checkpoint is counts and times: how many tracked lines the agent had added, how many were
 there, when that was measured, how old the session was, and the end of the session that age

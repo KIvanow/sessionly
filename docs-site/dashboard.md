@@ -28,7 +28,8 @@ light or dark as the system is, and serves the same two typefaces itself, from
   since and of agent lines kept at 7 days (see [Rewrite rate](rewrite-rate.md#at-1-7-and-30-days));
   cost per day (per week for long ranges, with a table
   view; choosing a column narrows the page to that day or week); and the same totals by tool (with
-  **Compare agents**, to the Compare page), person, repository and model. A repository's row names the agents and models that worked in
+  **Compare agents**, to the Compare page), person, repository and model. Sessions that ran in
+  no repository (in `~/Downloads`, say) are one row, **no repository**, with no files. A repository's row names the agents and models that worked in
   it, and opens to compare those agents within it and to list the files they changed: which
   agents touched each file, sessions, lines added and removed, how many of the agents' lines
   are still there, and when it was last changed.
@@ -63,7 +64,8 @@ light or dark as the system is, and serves the same two typefaces itself, from
   admins it also has what to set up for cloud agents and for pull requests.
 
 Period, person, repository, tool and model filters apply to both Overview and Sessions; a
-session counts under its most used model. Some of them are shown only when there is something
+session counts under its most used model. A repository is named in the filters as in the
+tables (`acme/web`), with its full name (`github.com/acme/web`) when you point at it. Some of them are shown only when there is something
 to choose:
 
 - the person filter and the totals by person are an admin's: a member has one person to see;
@@ -76,7 +78,8 @@ Someone signed in to more than one organisation in the same browser gets a switc
 
 ## Stop submitting a repository
 
-Choosing one repository, on Overview or Sessions, offers **Stop submitting**. After you
+Choosing one repository, on Overview or Sessions, offers **Stop submitting**. (A folder that
+is no repository is not offered there: `sessionly exclude ~/Downloads` stops it.) After you
 confirm, it deletes the sessions you submitted from it and stops further ones; for a folder
 that is named by its path, the folders inside it and repositories cloned there are stopped too.
 Repositories you stopped are listed there, with **Allow again**. The copies on your machines

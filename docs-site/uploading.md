@@ -43,7 +43,7 @@ sessionly disconnect                               # stop uploading, forget the 
 
 - `sessionly exclude ~/Documents` stops that repository and deletes the sessions you already
   submitted from it. A directory is named by its origin remote when it has one, otherwise by
-  the `~/…` path the dashboard shows. A path also covers folders inside it (`~/Downloads` stops
+  its `~/…` path. A session in no repository is stopped by the folder it ran in. A path also covers folders inside it (`~/Downloads` stops
   `~/Downloads/notes` and leaves `~/Downloads-backup`), including a clone in there that has a
   remote; a remote such as `github.com/owner/name` is only itself. Only your sessions are
   deleted, and pull requests are left as they are.

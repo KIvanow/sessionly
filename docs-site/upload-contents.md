@@ -31,10 +31,17 @@ leaves `outcomes` out of uploads from then on; what a server has of them stays, 
 counts on your machine.
 Before a record leaves the machine:
 
-- **Paths are made relative:** to the repository for files inside it, otherwise to the home
-  directory (`~/…`). The working directory and the repository's folder are only shortened to
-  `~/…`, so outside the home directory (`/srv/…`, `/workspace`) they are sent as they are. No
-  absolute path under your home directory is sent.
+- **Paths are made relative** to the repository. The working directory and the repository's
+  folder are only shortened to `~/…`, so outside the home directory (`/srv/…`, `/workspace`)
+  they are sent as they are. No absolute path under your home directory is sent.
+- **Only the repository's files are sent.** A file outside the repository and its worktrees
+  (a scratch file in `/tmp`, a plan in Claude Code's scratchpad, a note in `~/Downloads`, your
+  own `~/.claude/CLAUDE.md`) is left out of the files, the rewrite figures, the line hashes and
+  the instruction files, and the counts of files and lines are of those sent. A tool call that
+  named one is sent without its path. A session in no repository is sent with no files, and a
+  home directory kept in git is no repository. A server stores an upload from an earlier
+  Sessionly the same way, but for its line hashes: they are not shown, and are how a worktree's
+  copy of a file is matched to a pull request.
 - **A file in another worktree of the repository is the repository's file:** one an agent
   edited in a worktree of its own (in a scratch directory, `.claude/worktrees/<name>`,
     anywhere) is sent by its path in the repository, as a pull request names it. Which
@@ -45,18 +52,20 @@ Before a record leaves the machine:
   after the ledger is rebuilt. Each time a sync builds a session it looks too: for what
   read-only tools were given, for sessions captured before this, and for OpenCode, whose
   capture names no files, so that an OpenCode session's worktrees are known only if a sync
-  builds it while they exist. A worktree removed before then keeps its files' paths as
-    above, except one in the checkout's `.claude/worktrees`, which is known by its place. A
+  builds it while they exist. A worktree removed before then is not known, and its files,
+    outside the repository, are left out, except one in the checkout's `.claude/worktrees`,
+    which is inside it. A
   session none of whose paths, read, searched or written, was in a worktree other than its
   repository's checkout is sent as before. A file edited in two worktrees is sent once,
     with what was done in each: its counts, line hashes and rewrite figures add up both. A
-  copy in a worktree removed since is measured as gone, which says nothing of the
-  repository's file: its rewrite figures keep the path it had.
+  copy in a worktree removed since is not measured again: it says nothing of the
+  repository's file. Where a copy is still there, one that was measured as gone is left
+  out, so a file is never measured more often than it was changed.
 - **The content level is applied** and written into the record's `content` field:
 
 | Level | What is sent |
 |---|---|
-| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count), relative file paths, models, tokens, cost (for Claude Code also by branch), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory and repository folder (as `~/…` under the home directory), the agent's version and how it was started, its permission modes, and the paths of the instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
+| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count), relative file paths, models, tokens, cost (for Claude Code also by branch), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory and repository folder (as `~/…` under the home directory), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
 | `previews` | The above, plus the 200-character previews and the hashes. A preview can contain anything you typed or ran, including secrets. |
 
 **Line hashes are a separate switch, off by default.** `sessionly settings --line-hashes on`
