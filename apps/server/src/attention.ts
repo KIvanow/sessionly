@@ -1,7 +1,7 @@
 // What needs a look on the Overview: models with no price, and spending far
 // above the usual. Worked out from rows by `needsAttention`, which has no
 // database to it; `attention` reads the rows.
-import type { Attention, CostlyDay, CostlySession, SpendOutliers, UnpricedModel } from "@sessionly/schema";
+import { costIsFloor, type Attention, type CostlyDay, type CostlySession, type SpendOutliers, type UnpricedModel } from "@sessionly/schema";
 import type { Principal } from "./auth.ts";
 import type { OrgDb } from "./db.ts";
 import { iso } from "./pulls.ts";
@@ -81,7 +81,7 @@ export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRo
       day: s.day,
       cost_usd: Math.max(0, s.cost_usd!),
       estimated: s.cost_source !== "recorded",
-      partial: s.cost_source === "partial_estimate" || s.unpriced_requests > 0,
+      partial: costIsFloor({ source: s.cost_source, unpriced_requests: s.unpriced_requests }),
       files_changed: s.files_changed,
       times_median: 0,
     }));

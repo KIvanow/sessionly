@@ -1,10 +1,11 @@
 // Files outside a session's repository, as an older collector sent them:
 // none of the repository's, whether stored before or after this server.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { REWRITTEN_BELOW } from "@sessionly/schema";
 import { migrationAt, openDb } from "../src/db.ts";
 import { outsideRepo, withinRepository } from "../src/within-repo.ts";
 import { testDbUrl } from "./helpers.ts";
@@ -16,6 +17,11 @@ test("a path from the home directory or the root of the file system is outside t
   for (const path of ["src/a.rs", ".", "CLAUDE.md", ".claude/worktrees/x/a.rs", "a~b", null, undefined, 4]) {
     assert.equal(outsideRepo(path), false, String(path));
   }
+});
+
+test("a file is rewritten below the share the collector counts it so at", () => {
+  const rust = readFileSync(new URL("../../../crates/sessionly/src/rewrite.rs", import.meta.url), "utf8");
+  assert.match(rust, new RegExp(`pub const REWRITTEN_BELOW: f64 = ${REWRITTEN_BELOW};`));
 });
 
 test("an upload with nothing outside its repository is stored as it was sent", () => {

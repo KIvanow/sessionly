@@ -1,6 +1,8 @@
 // Storing uploaded sessions and answering the dashboard's questions about them.
 import {
+  costIsFloor,
   parseRepo,
+  pricedNothing,
   sessionCovered,
   type ExcludedRepos,
   type FileRow,
@@ -227,15 +229,11 @@ export type StoreResult = {
 
 /**
  * What a session cost, as it is kept: none for a partial estimate that
- * priced nothing. An older collector sent that for a session all on models
- * without a known price, as $0.00, and Codex's priced a response that used
- * no tokens at nothing. (The same is done to those already kept, in db.ts.)
+ * priced nothing (`pricedNothing` in @sessionly/schema). The same was done
+ * to those already kept, in db.ts.
  */
 function costOf(s: NonNullable<Upload["session"]>): number | null {
-  const usd = s.cost?.total_usd ?? null;
-  const pricedNothing =
-    s.cost?.source === "partial_estimate" && (usd ?? 0) <= 0 && !(s.usage ?? []).some((u) => (u.estimated_cost_usd ?? 0) > 0);
-  return pricedNothing ? null : usd;
+  return pricedNothing(s.cost, s.usage) ? null : (s.cost?.total_usd ?? null);
 }
 
 /** True for what a pull request's number can be: a whole number that the database's integer holds. */
@@ -738,7 +736,7 @@ const CHARGED = `LEFT JOIN LATERAL (
 /** No more of a session than it cost: one stored a moment ago with a lower cost is charged again after. (A cost below nothing counts as none.) */
 const IN_LIVE = `least(charged.in_live, greatest(coalesce(cost_usd, 0), 0))`;
 
-/** A session whose cost leaves requests out (to models without a known price): the cost is then a floor. */
+/** A session whose cost leaves requests out (to models without a known price): the cost is then a floor. `costIsFloor` in @sessionly/schema, as SQL. */
 const COST_PARTIAL = `cost_usd IS NOT NULL AND (cost_source = 'partial_estimate' OR unpriced_requests > 0)`;
 
 // (A cost below nothing is not a cost: none of it in the total, as in what is charged to pull requests.)

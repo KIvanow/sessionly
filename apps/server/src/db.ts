@@ -1164,9 +1164,9 @@ const MIGRATIONS: string[] = [
   // were last changed, by matching again or by a report. A comment is behind when that is later than it.
   `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz, ADD COLUMN attribution_at timestamptz`,
   // A partial estimate that priced nothing is no cost: an older collector sent
-  // one, as $0.00, for a session all on models without a known price (see
-  // `costOf` in sessions.ts, which does the same to an upload). Only those
-  // sessions are written again.
+  // one, as $0.00, for a session all on models without a known price. The
+  // rule is `pricedNothing` in @sessionly/schema, as SQL (`costOf` in
+  // sessions.ts applies it to an upload). Only those sessions are written again.
   `UPDATE sessions SET cost_usd = NULL
    WHERE cost_source = 'partial_estimate' AND cost_usd <= 0
      AND NOT EXISTS (

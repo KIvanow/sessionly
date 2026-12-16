@@ -1,6 +1,6 @@
 // What the Needs attention section says. Pure functions, tested in test/.
 import type { Attention, SpendOutliers } from "@sessionly/schema";
-import { count, usd } from "./format.ts";
+import { cost, count, usd } from "./format.ts";
 
 /** Whether there is anything to show: with nothing, the section is left out. */
 export function hasAttention(a: Attention): boolean {
@@ -26,7 +26,7 @@ export function timesMedian(times: number): string {
  */
 export function costMark(item: { cost_usd: number; estimated: boolean; partial: boolean }): { cost: string; note: string } {
   const notes = [item.estimated && "estimate", item.partial && "some requests have no price"].filter(Boolean);
-  return { cost: `${item.partial ? "at least " : ""}${item.estimated ? "~" : ""}${usd(item.cost_usd)}`, note: notes.join("; ") };
+  return { cost: cost(item.cost_usd, item.estimated ? "estimate" : "recorded", usd, item.partial), note: notes.join("; ") };
 }
 
 /** Those over the threshold that are not in the list. */

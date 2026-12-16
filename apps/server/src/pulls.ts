@@ -2,6 +2,7 @@
 // agents wrote. A pull request's added lines arrive as hashes; sessions
 // uploaded with line hashes say which lines an agent added to which file.
 // Matching the two needs no source code on the server.
+import { costIsFloor } from "@sessionly/schema";
 import type {
   CiReport,
   CiState,
@@ -2627,7 +2628,7 @@ async function sharesIn(db: OrgDb, chosen: { sql: string; params: unknown[] }, f
       },
       estimated: row.cost_source !== "recorded",
       stuck: row.unkept_for_good === true,
-      partial: row.cost_source === "partial_estimate" || num(row.unpriced_requests) > 0,
+      partial: costIsFloor({ source: row.cost_source as string | null, unpriced_requests: num(row.unpriced_requests) }),
       weight: num(row.weight),
       opened_lines: num(row.opened_lines),
       opened_weight: row.opened_weight == null ? num(row.opened_lines) : num(row.opened_weight),

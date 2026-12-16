@@ -1,4 +1,4 @@
-import type { SessionList, SessionRow } from "@sessionly/schema";
+import { costIsFloor, type SessionList, type SessionRow } from "@sessionly/schema";
 import { useEffect, useState } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Scope } from "./App.tsx";
@@ -96,7 +96,7 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
 function Row({ s, reviews }: { s: SessionRow; reviews: boolean }) {
   const name = s.title || s.first_prompt || `${s.session_id.slice(0, 8)}…`;
   // A cost that leaves requests out (to models without a known price) is a floor.
-  const partial = s.cost_usd != null && (s.cost_source === "partial_estimate" || (s.unpriced_requests ?? 0) > 0);
+  const partial = s.cost_usd != null && costIsFloor({ source: s.cost_source, unpriced_requests: s.unpriced_requests });
   return (
     <tr>
       <td className="nowrap">{dateTime(s.started_at)}</td>

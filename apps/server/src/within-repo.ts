@@ -1,5 +1,5 @@
 // Which of the files an upload names are its repository's.
-import type { Upload } from "@sessionly/schema";
+import { REWRITTEN_BELOW, type Upload } from "@sessionly/schema";
 
 /**
  * A path outside the session's repository, as a regular expression that
@@ -14,9 +14,6 @@ const outside = new RegExp(OUTSIDE_REPO);
 
 /** Whether a path an upload names is outside the session's repository. */
 export const outsideRepo = (path: unknown): boolean => typeof path === "string" && outside.test(path);
-
-/** A file counts as rewritten when less than this share of the agent's lines survive (`REWRITTEN_BELOW` in rewrite.rs). */
-const REWRITTEN_BELOW = 0.5;
 
 const n = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 

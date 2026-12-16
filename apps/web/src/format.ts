@@ -1,5 +1,5 @@
 // How numbers, times and names are shown. Pure functions, tested in test/.
-import { MIN_N, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RewriteCheckpoint, type RewriteTotals, type ToolCall } from "@sessionly/schema";
+import { costIsFloor, MIN_N, pricedNothing, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RewriteCheckpoint, type RewriteTotals, type ToolCall } from "@sessionly/schema";
 
 const whole = new Intl.NumberFormat("en-US");
 
@@ -52,8 +52,8 @@ export function cost(value: number | null, source: string | null, show: (n: numb
 
 /**
  * A session's cost as its record has it. None for a partial estimate that
- * priced nothing: an older collector sent that, as $0.00, for a session all
- * on models without a known price. A floor for one that leaves requests out.
+ * priced nothing (`pricedNothing` in @sessionly/schema); a floor for one that
+ * leaves requests out (`costIsFloor`).
  * `unpriced` is the models without a known price it used, where the cost
  * leaves them out or there is none.
  */
@@ -63,12 +63,12 @@ export function sessionCost(s: {
 }): { usd: number | null; source: string | null; floor: boolean; unpriced: string[] } {
   const usage = s.usage ?? [];
   const c = s.cost;
-  const partial = c?.source === "partial_estimate" || (c?.unpriced_requests ?? 0) > 0;
-  const pricedNothing = c?.source === "partial_estimate" && (c.total_usd ?? 0) <= 0 && !usage.some((u) => (u.estimated_cost_usd ?? 0) > 0);
-  const known = c != null && !pricedNothing;
+  const partial = costIsFloor(c);
+  const nothing = pricedNothing(c, usage);
+  const known = c != null && !nothing;
   // Where a partial estimate priced nothing, none of its models has a price: Codex priced a response with no tokens at nothing.
   const unpriced = (known && !partial ? [] : usage)
-    .filter((u) => u.model && (pricedNothing || u.estimated_cost_usd == null))
+    .filter((u) => u.model && (nothing || u.estimated_cost_usd == null))
     .map((u) => u.model!);
   return known
     ? { usd: c.total_usd ?? 0, source: c.source ?? null, floor: partial, unpriced }
