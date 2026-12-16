@@ -91,7 +91,7 @@ function session(id: string, remote: string, lines: number[] = [1, 2, 3]) {
       subagents: [{ agent_id: "a1", agent_type: "Explore", description: "SECRET what it was sent to find", tool_calls: 4 }],
       instruction_files: ["CLAUDE.md", "~/.claude/SECRET.md"],
     },
-    rewrite: { files_measured: 2, files: [{ path: "src/a.ts", lines_added: 3, lines_surviving: 3 }, { path: "/home/ann/SECRET-client/x.ts" }] },
+    rewrite: { files_measured: 2, files: [{ path: "src/a.ts", lines_added: 3, lines_surviving: 3 }, { path: "../SECRET-client/x.ts" }] },
     lines: [
       { path: "src/a.ts", model: "claude-opus-5-5", hashes: lines.map(h) },
       { path: "notes/SECRET-plan.md", model: null, hashes: [h(900)] },
