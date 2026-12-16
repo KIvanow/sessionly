@@ -26,6 +26,38 @@ test("numbers and money", () => {
   assert.equal(f.cost(null, null), "–");
   assert.equal(f.cost(2, "recorded"), "$2.00");
   assert.equal(f.cost(2, "partial_estimate"), "~$2.00");
+  // one that leaves requests out is a floor
+  assert.equal(f.cost(6.52, "partial_estimate", f.usd, true), "at least ~$6.52");
+  assert.equal(f.cost(null, "partial_estimate", f.usd, true), "–");
+});
+
+test("a session's cost: none when it priced nothing, a floor when it left requests out, with the models it left out", () => {
+  const opus = { model: "claude-opus-5-5", requests: 3, estimated_cost_usd: 6.52 };
+  const fable = { model: "claude-fable-5-2", requests: 4, estimated_cost_usd: null };
+  const astra = { model: "gpt-6.3-astra", requests: 2 };
+  // as an older collector sent it: a partial estimate of nothing
+  assert.deepEqual(f.sessionCost({ cost: { total_usd: 0, source: "partial_estimate", unpriced_requests: 6 }, usage: [fable, astra] }), {
+    usd: null,
+    source: null,
+    floor: false,
+    unpriced: ["claude-fable-5-2", "gpt-6.3-astra"],
+  });
+  // and Codex's, which priced a response that used no tokens at nothing
+  assert.equal(f.sessionCost({ cost: { total_usd: 0, source: "partial_estimate", unpriced_requests: 1 }, usage: [{ ...astra, estimated_cost_usd: 0 }] }).usd, null);
+  assert.deepEqual(f.sessionCost({ cost: { total_usd: 6.52, source: "partial_estimate", unpriced_requests: 4 }, usage: [opus, fable] }), {
+    usd: 6.52,
+    source: "partial_estimate",
+    floor: true,
+    unpriced: ["claude-fable-5-2"],
+  });
+  // a recorded run covers requests it could not price: not a floor
+  assert.deepEqual(f.sessionCost({ cost: { total_usd: 20, source: "recorded", unpriced_requests: 0 }, usage: [opus, fable] }), {
+    usd: 20,
+    source: "recorded",
+    floor: false,
+    unpriced: [],
+  });
+  assert.deepEqual(f.sessionCost({ usage: [fable] }), { usd: null, source: null, floor: false, unpriced: ["claude-fable-5-2"] });
 });
 
 test("agents and models", () => {
@@ -40,6 +72,8 @@ test("agents and models", () => {
   assert.equal(f.groupCost({ cost_usd: 0, sessions: 3, sessions_without_cost: 3 }), "–");
   assert.equal(f.groupCost({ cost_usd: 2, sessions: 3, sessions_without_cost: 1 }), "$2.00");
   assert.equal(f.groupCost({ cost_usd: 0, sessions: 0, sessions_without_cost: 0 }), "$0.00");
+  // one of its sessions leaves requests out: the cost is a floor
+  assert.equal(f.groupCost({ cost_usd: 8.52, sessions: 4, sessions_without_cost: 2, sessions_with_cost_partial: 1 }), "at least $8.52");
 });
 
 test("time and shares", () => {
@@ -214,16 +248,18 @@ test("a count is said with its word, one of it without the s", () => {
 test("a session and an active hour cost what the sessions with a cost figure did, over those alone", () => {
   const total = { cost_usd: 50, sessions: 20, sessions_without_cost: 10, active_ms_with_cost: 10 * 3_600_000, cost_usd_active: 50 };
   // ten at $5 an hour each, and ten with no figure: not $2.50 a session, nor an hour
-  assert.deepEqual(f.costRates(total), { priced: 10, session: 5, hour: 5 });
-  assert.deepEqual(f.costRates({ ...total, sessions_without_cost: 0 }), { priced: 20, session: 2.5, hour: 5 });
+  assert.deepEqual(f.costRates(total), { priced: 10, session: 5, hour: 5, floor: false });
+  assert.deepEqual(f.costRates({ ...total, sessions_without_cost: 0 }), { priced: 20, session: 2.5, hour: 5, floor: false });
+  // one of them leaves requests out: both are floors
+  assert.deepEqual(f.costRates({ ...total, sessions_with_cost_partial: 1 }), { priced: 10, session: 5, hour: 5, floor: true });
   // ten more with a cost and no active time recorded: in a session's cost, and not in an hour's
-  assert.deepEqual(f.costRates({ ...total, cost_usd: 100, sessions: 30 }), { priced: 20, session: 5, hour: 5 });
+  assert.deepEqual(f.costRates({ ...total, cost_usd: 100, sessions: 30 }), { priced: 20, session: 5, hour: 5, floor: false });
   // none with a figure: no cost to show, not one of nothing
   const none = { cost_usd: 0, sessions: 3, sessions_without_cost: 3, active_ms_with_cost: 0, cost_usd_active: 0 };
-  assert.deepEqual(f.costRates(none), { priced: 0, session: null, hour: null });
-  assert.deepEqual(f.costRates({ ...none, sessions: 0, sessions_without_cost: 0 }), { priced: 0, session: null, hour: null });
+  assert.deepEqual(f.costRates(none), { priced: 0, session: null, hour: null, floor: false });
+  assert.deepEqual(f.costRates({ ...none, sessions: 0, sessions_without_cost: 0 }), { priced: 0, session: null, hour: null, floor: false });
   // and no hour where they have no active time
-  assert.deepEqual(f.costRates({ ...total, active_ms_with_cost: 0, cost_usd_active: 0 }), { priced: 10, session: 5, hour: null });
+  assert.deepEqual(f.costRates({ ...total, active_ms_with_cost: 0, cost_usd_active: 0 }), { priced: 10, session: 5, hour: null, floor: false });
 });
 
 test("a column of the cost chart whose sessions all lack a cost figure has no cost, not one of nothing", () => {
@@ -231,4 +267,7 @@ test("a column of the cost chart whose sessions all lack a cost figure has no co
   const [first, gap, last] = f.costSeries([day("2026-11-01", 0, 3, 3), day("2026-11-03", 4, 2, 1)]);
   assert.deepEqual([first!, gap!, last!].map((b) => [b.sessions_without_cost, f.groupCost(b)]), [[3, "–"], [0, "$0.00"], [1, "$4.00"]]);
   assert.deepEqual([first!, gap!, last!].map(f.unpriced), [true, false, false]);
+  // and one with a session that leaves requests out is a floor
+  const [week] = f.costSeries([{ ...day("2026-11-01", 6.52, 2, 1), sessions_with_cost_partial: 1 }]);
+  assert.equal(f.groupCost(week!), "at least $6.52");
 });

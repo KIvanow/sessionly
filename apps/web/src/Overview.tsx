@@ -112,6 +112,8 @@ function Headline({ total }: { total: Totals }) {
   // Over the sessions that have a cost figure: with none there is no cost to show, not a cost of zero.
   const rates = costRates(total);
   const withoutCost = total.sessions_without_cost;
+  const partial = rates.floor ? total.sessions_with_cost_partial : 0;
+  const atLeast = rates.floor ? "at least " : "";
   // Half a cent or more of the cost is of sessions with no active time recorded (Cursor's): not in the hour.
   const idle = rates.hour !== null && total.cost_usd - total.cost_usd_active >= 0.005;
   return (
@@ -123,11 +125,11 @@ function Headline({ total }: { total: Totals }) {
         </div>
         <dl className="facts">
           <dt>A session</dt>
-          <dd>{rates.session === null ? "–" : usd(rates.session)}</dd>
+          <dd>{rates.session === null ? "–" : `${atLeast}${usd(rates.session)}`}</dd>
           {rates.hour !== null && (
             <>
               <dt>An active hour</dt>
-              <dd>{usd(rates.hour)}</dd>
+              <dd>{`${atLeast}${usd(rates.hour)}`}</dd>
             </>
           )}
         </dl>
@@ -155,6 +157,8 @@ function Headline({ total }: { total: Totals }) {
             (rates.priced === 0
               ? "No session here has a cost figure. "
               : `${counted(withoutCost, "session has", "sessions have")} no cost figure, and ${withoutCost === 1 ? "is" : "are"} left out of the cost of a session${rates.hour === null ? "" : " and of an active hour"}. `)}
+          {partial > 0 &&
+            `${counted(partial, "session leaves", "sessions leave")} out requests to models without a known price: the cost is at least what is shown. `}
           {idle && "The active hour is the cost and the time of the sessions with active time recorded."}
         </span>
       </div>

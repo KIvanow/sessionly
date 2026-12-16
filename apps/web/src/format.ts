@@ -44,10 +44,35 @@ export function usdCompact(n: number): string {
   return `$${compact(n)}`;
 }
 
-/** A cost that may be missing, or an estimate (marked with ~). */
-export function cost(value: number | null, source: string | null, show: (n: number) => string = usd): string {
+/** A cost that may be missing, or an estimate (marked with ~), or a floor ("at least"): one that leaves requests out. */
+export function cost(value: number | null, source: string | null, show: (n: number) => string = usd, floor = false): string {
   if (value == null) return "–";
-  return source === "recorded" ? show(value) : `~${show(value)}`;
+  return `${floor ? "at least " : ""}${source === "recorded" ? "" : "~"}${show(value)}`;
+}
+
+/**
+ * A session's cost as its record has it. None for a partial estimate that
+ * priced nothing: an older collector sent that, as $0.00, for a session all
+ * on models without a known price. A floor for one that leaves requests out.
+ * `unpriced` is the models without a known price it used, where the cost
+ * leaves them out or there is none.
+ */
+export function sessionCost(s: {
+  cost?: { total_usd?: number; source?: string; unpriced_requests?: number } | null;
+  usage?: { model?: string; estimated_cost_usd?: number | null }[];
+}): { usd: number | null; source: string | null; floor: boolean; unpriced: string[] } {
+  const usage = s.usage ?? [];
+  const c = s.cost;
+  const partial = c?.source === "partial_estimate" || (c?.unpriced_requests ?? 0) > 0;
+  const pricedNothing = c?.source === "partial_estimate" && (c.total_usd ?? 0) <= 0 && !usage.some((u) => (u.estimated_cost_usd ?? 0) > 0);
+  const known = c != null && !pricedNothing;
+  // Where a partial estimate priced nothing, none of its models has a price: Codex priced a response with no tokens at nothing.
+  const unpriced = (known && !partial ? [] : usage)
+    .filter((u) => u.model && (pricedNothing || u.estimated_cost_usd == null))
+    .map((u) => u.model!);
+  return known
+    ? { usd: c.total_usd ?? 0, source: c.source ?? null, floor: partial, unpriced }
+    : { usd: null, source: null, floor: false, unpriced };
 }
 
 /** 7000 -> "7s", 843000 -> "14m 3s", 203760000 -> "56h 36m" */
@@ -71,16 +96,26 @@ export function activeTime(ms: number): string {
  * same sessions. `priced` is how many have a cost; with none there is no cost
  * to show, and both are null. No hour where those sessions have no active time.
  */
-export function costRates(total: { cost_usd: number; sessions: number; sessions_without_cost: number; active_ms_with_cost: number; cost_usd_active: number }): {
+export function costRates(total: {
+  cost_usd: number;
+  sessions: number;
+  sessions_without_cost: number;
+  sessions_with_cost_partial?: number;
+  active_ms_with_cost: number;
+  cost_usd_active: number;
+}): {
   priced: number;
   session: number | null;
   hour: number | null;
+  /** Whether a session of them leaves requests out: each is then a floor. */
+  floor: boolean;
 } {
   const priced = Math.max(0, total.sessions - total.sessions_without_cost);
   return {
     priced,
     session: priced > 0 ? total.cost_usd / priced : null,
     hour: priced > 0 && total.active_ms_with_cost > 0 ? total.cost_usd_active / (total.active_ms_with_cost / 3_600_000) : null,
+    floor: priced > 0 && (total.sessions_with_cost_partial ?? 0) > 0,
   };
 }
 
@@ -89,9 +124,10 @@ export function unpriced(g: { sessions: number; sessions_without_cost: number })
   return g.sessions > 0 && g.sessions_without_cost === g.sessions;
 }
 
-/** A group's cost, or a dash if none of its sessions has a cost figure. */
-export function groupCost(g: { cost_usd: number; sessions: number; sessions_without_cost: number }): string {
-  return unpriced(g) ? "–" : usd(g.cost_usd);
+/** A group's cost, or a dash if none of its sessions has a cost figure. "At least" when one of them leaves requests out. */
+export function groupCost(g: { cost_usd: number; sessions: number; sessions_without_cost: number; sessions_with_cost_partial?: number }): string {
+  if (unpriced(g)) return "–";
+  return `${(g.sessions_with_cost_partial ?? 0) > 0 ? "at least " : ""}${usd(g.cost_usd)}`;
 }
 
 const TOOL_NAMES: Record<string, string> = { "claude-code": "Claude Code", cursor: "Cursor", grok: "Grok", codex: "Codex", opencode: "OpenCode" };
@@ -314,6 +350,8 @@ export interface Bucket {
   sessions: number;
   /** Of those, the ones with no cost figure: all of them is no cost to show (`groupCost`). */
   sessions_without_cost: number;
+  /** And the ones whose cost leaves requests out: the cost is then a floor. */
+  sessions_with_cost_partial: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -324,7 +362,7 @@ const DAY_MS = 86_400_000;
  * weeks (starting Monday) so the bars stay readable.
  */
 export function costSeries(
-  days: { key: string; cost_usd: number; sessions: number; sessions_without_cost: number }[],
+  days: { key: string; cost_usd: number; sessions: number; sessions_without_cost: number; sessions_with_cost_partial?: number }[],
   maxBars = 92,
 ): Bucket[] {
   const dated = days
@@ -346,6 +384,7 @@ export function costSeries(
       cost_usd: 0,
       sessions: 0,
       sessions_without_cost: 0,
+      sessions_with_cost_partial: 0,
     });
   }
   for (const d of dated) {
@@ -353,6 +392,7 @@ export function costSeries(
     bucket.cost_usd += d.cost_usd;
     bucket.sessions += d.sessions;
     bucket.sessions_without_cost += d.sessions_without_cost;
+    bucket.sessions_with_cost_partial += d.sessions_with_cost_partial ?? 0;
   }
   return buckets;
 }

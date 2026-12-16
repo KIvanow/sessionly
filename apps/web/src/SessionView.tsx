@@ -1,5 +1,5 @@
 import type { SessionDetail } from "@sessionly/schema";
-import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, share, toolName, usd } from "./format.ts";
+import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, sessionCost, share, toolName, usd } from "./format.ts";
 import { reviewTarget } from "./pull.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
@@ -19,6 +19,8 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
   const later = laterAges(outcomes);
   const measuredAt = ages.filter((age) => age.lines != null);
   const counts = s.counts ?? {};
+  // None where nothing was priced; a floor where requests were left out.
+  const spent = sessionCost(s);
   const hasText = s.content === "previews";
   // Cursor records the end of only some turns: its absence says nothing.
   const noEnd = s.source === "cursor" ? "–" : "no end recorded";
@@ -54,8 +56,8 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
       <section className="tiles" aria-label="Totals">
         <Tile
           label="Cost"
-          value={s.cost ? cost(s.cost.total_usd ?? 0, s.cost.source ?? null) : "–"}
-          note={s.cost ? (s.cost.source ?? "").replaceAll("_", " ") : "unknown"}
+          value={cost(spent.usd, spent.source, usd, spent.floor)}
+          note={spent.source == null ? "unknown" : spent.source.replaceAll("_", " ")}
         />
         <Tile
           label="Active time"
@@ -128,15 +130,17 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           <Fact
             label="Cost"
             value={
-              s.cost
-                ? `${cost(s.cost.total_usd ?? 0, s.cost.source ?? null)} (${(s.cost.source ?? "").replaceAll("_", " ")}${covered})`
+              spent.usd != null
+                ? `${cost(spent.usd, spent.source, usd, spent.floor)} (${(spent.source ?? "").replaceAll("_", " ")}${covered})`
                 : s.source === "cursor" && s.runtime
                   ? "unknown: Cursor's cloud agents do not report usage to hooks"
                   : s.source === "cursor"
                     ? "unknown: Cursor reports usage only to hooks, and they saw none of this session"
-                    : s.source === "codex" || s.source === "opencode"
-                      ? "unknown: no tokens on a model with a known price"
-                      : "unknown"
+                    : spent.unpriced.length > 0
+                      ? `unknown: no tokens on a model with a known price (${spent.unpriced.join(", ")})`
+                      : s.source === "codex" || s.source === "opencode"
+                        ? "unknown: no tokens on a model with a known price"
+                        : "unknown"
             }
           />
           <Fact label="Models" value={(s.models ?? []).join(", ") || "–"} />
@@ -176,8 +180,11 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           />
           <Fact label="Captured" value={`from ${s.captured_by === "transcript" ? "the transcript" : "hooks"}, uploaded as ${s.content}`} />
         </dl>
-        {s.cost && (s.cost.unpriced_requests ?? 0) > 0 && (
-          <p className="muted">The cost leaves out {counted(s.cost.unpriced_requests ?? 0, "request")} to models without a known price.</p>
+        {spent.floor && (
+          <p className="muted">
+            The cost leaves out {(s.cost?.unpriced_requests ?? 0) > 0 ? counted(s.cost?.unpriced_requests ?? 0, "request") : "requests"} to models without a known price
+            {spent.unpriced.length > 0 ? ` (${spent.unpriced.join(", ")})` : ""}: it is at least what is shown.
+          </p>
         )}
         {s.cost && s.source === "cursor" && (
           <p className="muted">The cost is the turns' tokens at API list prices, not what Cursor bills.</p>
