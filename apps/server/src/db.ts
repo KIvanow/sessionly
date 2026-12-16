@@ -1680,6 +1680,7 @@ function keptColumns(before: Upload, after: Upload): Record<string, unknown> {
   const set: Record<string, unknown> = { payload: JSON.stringify(after) };
   const s = after.session ?? {};
   if (!same((u) => u.session?.repo)) Object.assign(set, { repo: null, repo_root: null });
+  if (!same((u) => u.session?.cwd)) set.cwd = s.cwd ?? null;
   if (!same((u) => u.session?.counts)) {
     Object.assign(set, {
       files_changed: s.counts?.files_changed ?? 0,

@@ -1830,13 +1830,20 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             }],
             ..Default::default()
         };
-        let lines = [FileLines {
-            path: "/w/repo/src/a.rs".into(),
-            by_model: vec![
-                (None, vec![0x0807_0605_0403_0201]),
-                (Some("claude-opus-5-5".into()), vec![2, 3]),
-            ],
-        }];
+        let lines = [
+            FileLines {
+                path: "/w/repo/src/a.rs".into(),
+                by_model: vec![
+                    (None, vec![0x0807_0605_0403_0201]),
+                    (Some("claude-opus-5-5".into()), vec![2, 3]),
+                ],
+            },
+            // Outside the repository: none of its lines, and its path is not sent.
+            FileLines {
+                path: "/tmp/claude-1000/-w-repo/s/scratchpad/plan.md".into(),
+                by_model: vec![(None, vec![4])],
+            },
+        ];
         let built_from = Fingerprint {
             built_with: "test".into(),
             raw_bytes: 1,

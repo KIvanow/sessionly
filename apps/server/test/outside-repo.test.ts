@@ -25,6 +25,23 @@ test("a file is rewritten below the share the collector counts it so at", () => 
   assert.match(rust, new RegExp(`pub const REWRITTEN_BELOW: f64 = ${REWRITTEN_BELOW};`));
 });
 
+test("where a session ran is kept in its repository or under the home directory, and line hashes anywhere but outside it", () => {
+  const ran = (cwd: string | null, root: string | null) =>
+    withinRepository({ schema_version: 1, session: { cwd, repo: root === null ? null : { root, remote: null, branch: null } } } as any).session!.cwd;
+  assert.equal(ran("/tmp/claude-1000/-home-ann-src-web/s1/scratchpad", "~/src/web"), null);
+  assert.equal(ran("/srv/web-old", "/srv/web"), null);
+  assert.equal(ran("C:\\scratch", null), null);
+  assert.equal(ran("/srv/web", "/srv/web"), "/srv/web");
+  assert.equal(ran("/srv/web/sub", "/srv/web"), "/srv/web/sub");
+  assert.equal(ran("~/src/other", "~/src/web"), "~/src/other");
+  assert.equal(ran("~", null), "~");
+  assert.equal(ran(null, null), null);
+
+  const lines = (...paths: string[]) => paths.map((path) => ({ path, model: null, hashes: ["0102030405060708"] }));
+  const sent = { schema_version: 1, session: { repo: { root: "~/src/web", remote: null, branch: null } }, lines: lines("src/a.ts", "~/src/web-wt/src/a.ts", "/tmp/wt/src/a.ts", "../wt/a.ts", "D:\\wt\\a.ts", "\\\\host\\a.ts") } as any;
+  assert.deepEqual(withinRepository(sent).lines, lines("src/a.ts", "~/src/web-wt/src/a.ts"));
+});
+
 test("an upload with nothing outside its repository is stored as it was sent", () => {
   const upload = {
     schema_version: 1,
@@ -51,7 +68,8 @@ test("sessions stored before are made what they would be stored as now, after th
   const outside = {
     session: {
       repo: { root: "~/src/web", remote: "github.com/acme/web", branch: "main" },
-      cwd: "~/src/web",
+      // Where an agent's scratch work ran: it names the user and the repository's folder.
+      cwd: "/tmp/claude-1000/-home-ann-src-web/s1/scratchpad",
       counts: { prompts: 2, files_read: 2, files_changed: 3, lines_added: 2894, lines_removed: 2 },
       files: [
         { path: "src/a.ts", reads: 1, writes: 1, lines_added: 10, lines_removed: 2 },
@@ -76,10 +94,12 @@ test("sessions stored before are made what they would be stored as now, after th
         { path: "/tmp/attr.kggm/github.diff", lines_added: 2844, lines_surviving: 0, exists: false },
       ],
     },
-    // A worktree's copy, as an older collector named it: a pull request's file is matched by it.
+    // A worktree's copy, as an older collector named it: a pull request's file is matched by it. One outside
+    // the home directory is a path of the machine's that says what the home directory's never does.
     lines: [
       { path: "src/a.ts", model: null, hashes: ["0102030405060708"] },
       { path: "~/src/web-wt/src/a.ts", model: null, hashes: ["0807060504030201", "0807060504030202"] },
+      { path: "/tmp/claude-1000/-home-ann-src-web/wt/src/a.ts", model: null, hashes: ["0a0b0c0d0e0f0001", "0a0b0c0d0e0f0002"] },
     ],
     checkpoints: [{ checkpoint: "7d", ...checkpoint }],
   };
@@ -99,7 +119,7 @@ test("sessions stored before are made what they would be stored as now, after th
     `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, repo, repo_root, cwd,
                            files_changed, lines_added, lines_removed, rw_files_measured, rw_files_rewritten, rw_lines_added, rw_lines_surviving,
                            checkpoints, payload) VALUES
-       ('default', 'm1', 'claude-code', 'outside', 'ann@example.com', 'metadata', 'github.com/acme/web', '~/src/web', '~/src/web',
+       ('default', 'm1', 'claude-code', 'outside', 'ann@example.com', 'metadata', 'github.com/acme/web', '~/src/web', '/tmp/claude-1000/-home-ann-src-web/s1/scratchpad',
         3, 2894, 2, 2, 1, 2854, 8, $1::jsonb, $2::jsonb),
        ('default', 'm1', 'claude-code', 'clean', 'ann@example.com', 'metadata', 'github.com/acme/web', '~/src/web', '~/src/web',
         1, 5, 0, 1, 0, 5, 5, $3::jsonb, $4::jsonb),
@@ -147,7 +167,7 @@ test("sessions stored before are made what they would be stored as now, after th
   assert.deepEqual(await keepWithinRepository(now, 1), { read: 4, failed: 0 });
   assert.deepEqual(await keepWithinRepository(now), { read: 0, failed: 0 });
   const rows = await now.query<any>(
-    `SELECT session_id, repo, repo_root, files_changed, lines_added, lines_removed, rw_files_measured, rw_files_rewritten,
+    `SELECT session_id, repo, repo_root, cwd, files_changed, lines_added, lines_removed, rw_files_measured, rw_files_rewritten,
             rw_lines_added, rw_lines_surviving, checkpoints, hashed_lines, payload
      FROM sessions ORDER BY session_id`,
   );
@@ -172,12 +192,13 @@ test("sessions stored before are made what they would be stored as now, after th
   ]);
   assert.deepEqual(o.payload.session.instruction_files, ["CLAUDE.md"]);
   assert.deepEqual(o.payload.rewrite, withinRepository(outside as any).rewrite);
-  assert.deepEqual([o.payload.lines, o.hashed_lines], [outside.lines, 3]);
+  assert.deepEqual([o.payload.lines, o.hashed_lines], [outside.lines.slice(0, 2), 3]);
+  assert.deepEqual([o.cwd, o.payload.session.cwd], [null, null]);
 
   // Nothing outside: as it was.
   const c = by.clean;
   assert.deepEqual(c.payload, clean);
-  assert.deepEqual([c.files_changed, c.rw_files_measured, Object.keys(c.checkpoints)], [1, 1, ["7d"]]);
+  assert.deepEqual([c.files_changed, c.rw_files_measured, Object.keys(c.checkpoints), c.cwd], [1, 1, ["7d"], "~/src/web"]);
 
   // In no repository: filed under none, with no file of one.
   const l = by.loose;

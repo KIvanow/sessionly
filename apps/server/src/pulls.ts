@@ -95,7 +95,8 @@ export const IN_WORKTREE = /^(?:.*\/)?\.?worktrees\/[^/]+\/(.+)$/;
  * ran in the repository reports the same path. One that ran in a worktree
  * reports the path of the worktree's copy: inside the repository
  * (`.claude/worktrees/<name>/…`), or from the home directory or the root,
- * ending with the repository's path.
+ * ending with the repository's path. (One from the root is no longer
+ * stored, nor kept of a session stored before: `withinRepository`.)
  */
 function samePath(claimed: string, path: string): boolean {
   if (claimed === path || IN_WORKTREE.exec(claimed)?.[1] === path) return true;

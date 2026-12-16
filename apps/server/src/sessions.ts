@@ -255,7 +255,8 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const key = [db.orgId, s.machine_id, s.source, s.session_id];
   // A session in no repository is filed under none: where it ran is no repository.
   const repoName = s.repo?.remote ?? s.repo?.root ?? null;
-  const place: SessionPlace = { repo: repoName, root: s.repo?.root ?? null, cwd: s.cwd ?? null };
+  // Where it ran as it was sent, which stops it, but as it is stored: a scratch directory's path is not kept.
+  const place: SessionPlace = { repo: repoName, root: s.repo?.root ?? null, cwd: sent.session?.cwd ?? null };
   // A row filed under the environment's own address is this person's too:
   // storing this would have moved it to them.
   const mayRefile = uploader.role === "env" ? uploader.email : null;
@@ -340,7 +341,7 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     user_name: s.user?.name ?? null,
     repo: repoName,
     repo_root: place.root,
-    cwd: place.cwd,
+    cwd: s.cwd ?? null,
     branch: s.repo?.branch ?? null,
     title: s.title ?? null,
     started_at: s.started_at ?? null,

@@ -16,6 +16,19 @@ const outside = new RegExp(OUTSIDE_REPO);
 /** Whether a path an upload names is outside the session's repository. */
 export const outsideRepo = (path: unknown): boolean => typeof path === "string" && outside.test(path);
 
+/**
+ * A path from the root of the file system (`/tmp/…`, `C:\…`) or above the
+ * repository: outside it, and not under the home directory either, which a
+ * collector sends as `~/…`. Such a path says what one of the home directory
+ * does not: a scratch directory's name holds the user's and the repository's.
+ */
+const FROM_ROOT = /^([/\\]|[A-Za-z]:|\.\.([/\\]|$))/;
+const fromRoot = (path: unknown): boolean => typeof path === "string" && FROM_ROOT.test(path);
+
+/** Whether `path` is the checkout at `root`, or in it. */
+const inCheckout = (path: string, root: unknown): boolean =>
+  typeof root === "string" && root !== "" && (path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`));
+
 const n = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
 /** A list an upload holds, or none: a payload an older server stored may hold anything in its place. */
@@ -24,11 +37,14 @@ const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? 
 /**
  * `upload` with only its repository's files: its files, the files of its
  * rewrite measurement, the files its tool calls name and its instruction
- * files. Its line hashes are kept as they were sent: they are not shown, and
- * an older collector sent a worktree's copy of a file by its own path, which
- * a pull request's file is matched by too (`samePath` in pulls.ts). Where one was taken out, the counts made of them
- * are counted again from those left, as the collector counts them, and the
- * checkpoints it brings, which are of all the files measured, are left out.
+ * files. Its line hashes are kept but for those of a path from the root of
+ * the file system: they are not shown, and an older collector sent a
+ * worktree's copy of a file by its own path, `~/…`, which a pull request's
+ * file is matched by too (`samePath` in pulls.ts). Where a file was taken
+ * out, the counts made of them are counted again from those left, as the
+ * collector counts them, and the checkpoints it brings, which are of all the
+ * files measured, are left out. Where it ran is kept in the repository's
+ * checkout or under the home directory only, as the collector sends it.
  * A home directory kept in git (an older collector sent it as a repository
  * at `~`) is no repository, and its files none of one. Applied to an upload
  * as it is stored, and to the sessions stored before (`keepWithinRepository`
@@ -41,6 +57,7 @@ export function withinRepository(upload: Upload): Upload {
   const inRepo = (path: unknown) => !home && !outsideRepo(path);
   const session = { ...s };
   if (home) session.repo = null;
+  if (fromRoot(s.cwd) && !inCheckout(s.cwd as string, s.repo?.root)) session.cwd = null;
 
   const files = list(s.files);
   const kept = files.filter((f) => inRepo(f?.path));
@@ -75,6 +92,10 @@ export function withinRepository(upload: Upload): Upload {
       lines_surviving: left.reduce((sum, f) => sum + n(f.lines_surviving), 0),
     };
     delete out.checkpoints;
+  }
+  if (Array.isArray(upload.lines)) {
+    const lines = upload.lines.filter((l) => !fromRoot(l?.path));
+    if (lines.length < upload.lines.length) out.lines = lines;
   }
   return out;
 }
