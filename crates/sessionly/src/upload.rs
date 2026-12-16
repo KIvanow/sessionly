@@ -705,17 +705,13 @@ mod tests {
     }
 }
 
-/// The repository a server files a session under: its remote, or its root,
-/// or the working directory. Empty remote is kept, matching the server,
-/// which uses `remote ?? root ?? cwd` and does not skip an empty string.
+/// The repository a server files a session under: its remote, or its root.
+/// A session in no repository is filed under none (a path rule still stops
+/// it by where it ran). Empty remote is kept, matching the server, which
+/// uses `remote ?? root` and does not skip an empty string.
 pub fn submitted_repo(session: &Session) -> Option<String> {
-    if let Some(repo) = &session.repo {
-        if let Some(remote) = &repo.remote {
-            return Some(remote.clone());
-        }
-        return Some(repo.root.clone());
-    }
-    session.cwd.clone()
+    let repo = session.repo.as_ref()?;
+    Some(repo.remote.clone().unwrap_or_else(|| repo.root.clone()))
 }
 
 // Which name stops which sessions. The rule itself is written in
@@ -2108,6 +2104,8 @@ mod repo_rules {
             cwd: Some("~/Downloads/notes".into()),
             ..Default::default()
         };
+        // In no repository: filed under none, and stopped by where it ran.
+        assert_eq!(submitted_repo(&loose), None);
         assert!(session_excluded(&loose, &rules("~/Downloads")));
         assert!(!session_excluded(&Session::default(), &rules("~")));
     }

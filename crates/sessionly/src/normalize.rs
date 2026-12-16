@@ -720,10 +720,7 @@ mod tests {
             repo_of(&downloads, Some(home), true),
             Some(home.to_path_buf())
         );
-        assert_eq!(
-            repo_of(&downloads, None, false),
-            Some(home.to_path_buf())
-        );
+        assert_eq!(repo_of(&downloads, None, false), Some(home.to_path_buf()));
     }
 
     fn event(second: u32, hook: &str, mut payload: Value) -> Value {
