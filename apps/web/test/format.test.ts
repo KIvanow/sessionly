@@ -100,6 +100,26 @@ test("the cost series is continuous and switches to weeks for long ranges", () =
   assert.equal(weeks.reduce((sum, b) => sum + b.cost_usd, 0), 15);
 });
 
+test("a session's calls by tool: failed as the header counts them, and apart those that came to no result", () => {
+  const calls = [
+    { tool: "Bash", status: "ok", duration_ms: 1000 },
+    { tool: "Bash", status: "failed", duration_ms: 500 },
+    { tool: "Bash", status: "interrupted" },
+    { tool: "Edit", status: "denied", duration_ms: 20 },
+    { tool: "Edit", status: "failed" },
+    { tool: "Bash", status: "no_result" },
+    { status: "rejected" },
+  ] as const;
+  assert.deepEqual(f.toolRows(calls), [
+    { tool: "Bash", calls: 4, failed: 1, unfinished: 2, ms: 1500 },
+    { tool: "Edit", calls: 2, failed: 1, unfinished: 1, ms: 20 },
+    { tool: "?", calls: 1, failed: 0, unfinished: 1, ms: 0 },
+  ]);
+  // the failed add up to what the session counts as failed
+  assert.equal(f.toolRows(calls).reduce((n, r) => n + r.failed, 0), 2);
+  assert.deepEqual(f.toolRows(undefined), []);
+});
+
 test("axis ticks are round and cover the maximum", () => {
   assert.deepEqual(f.ticks(140), [0, 50, 100, 150]);
   assert.deepEqual(f.ticks(1), [0, 0.25, 0.5, 0.75, 1]);

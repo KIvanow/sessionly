@@ -1,5 +1,5 @@
 // How numbers, times and names are shown. Pure functions, tested in test/.
-import { MIN_N, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RewriteCheckpoint, type RewriteTotals } from "@sessionly/schema";
+import { MIN_N, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RewriteCheckpoint, type RewriteTotals, type ToolCall } from "@sessionly/schema";
 
 const whole = new Intl.NumberFormat("en-US");
 
@@ -288,6 +288,28 @@ export function keptAges(checkpoints: readonly RewriteCheckpoint[] | null | unde
 }
 
 /** "github.com/acme/web" -> "acme/web"; "~/src/thing" -> "src/thing" */
+/**
+ * A session's calls by tool, the most called first: `failed` those that
+ * failed, which add up to the session's own count of failures; `unfinished`
+ * those that came to no result of either kind (denied, rejected, interrupted,
+ * no result, or not known), counted apart.
+ */
+export function toolRows(
+  calls: readonly Pick<ToolCall, "tool" | "status" | "duration_ms">[] | null | undefined,
+): { tool: string; calls: number; failed: number; unfinished: number; ms: number }[] {
+  const rows = new Map<string, { tool: string; calls: number; failed: number; unfinished: number; ms: number }>();
+  for (const call of calls ?? []) {
+    const tool = call.tool ?? "?";
+    const row = rows.get(tool) ?? { tool, calls: 0, failed: 0, unfinished: 0, ms: 0 };
+    row.calls += 1;
+    if (call.status === "failed") row.failed += 1;
+    else if (call.status !== "ok") row.unfinished += 1;
+    row.ms += call.duration_ms ?? 0;
+    rows.set(tool, row);
+  }
+  return [...rows.values()].sort((a, b) => b.calls - a.calls);
+}
+
 export function repoName(repo: string | null): string {
   if (!repo) return "–";
   if (repo === "~") return "home directory";
