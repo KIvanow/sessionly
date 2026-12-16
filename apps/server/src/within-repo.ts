@@ -4,11 +4,12 @@ import { REWRITTEN_BELOW, type Upload } from "@sessionly/schema";
 /**
  * A path outside the session's repository, as a regular expression that
  * Postgres reads the same way: one left from the home directory (`~/…`) or
- * from the root of the file system (`/tmp/…`, `C:\…`). The collector sends
- * a file of the repository relative to it, and no other (`outside` in
+ * from the root of the file system (`/tmp/…`, `C:\…`), or relative but
+ * above the repository (`../client/x.ts`, `..`). The collector sends a file
+ * of the repository relative to it, and no other (`outside` in
  * crates/sessionly/src/upload.rs); one from before that sent the others too.
  */
-export const OUTSIDE_REPO = "^([/\\\\~]|[A-Za-z]:)";
+export const OUTSIDE_REPO = "^([/\\\\~]|[A-Za-z]:|\\.\\.([/\\\\]|$))";
 
 const outside = new RegExp(OUTSIDE_REPO);
 

@@ -55,12 +55,15 @@ pub fn relative_path(path: &str, repo_root: Option<&str>, home: Option<&str>) ->
 
 /// Whether a path as `Paths::of` has it is outside the session's repository
 /// and its worktrees: left from the home directory (`~/…`) or from the root
-/// of the file system (`/tmp/…`, `C:\…`). Only a path relative to the
-/// repository is a file of it. The server tells them apart the same way.
+/// of the file system (`/tmp/…`, `C:\…`), or relative but above the
+/// repository (`../client/x.rs`, `..`), as an agent may name a file. Only a
+/// path relative to the repository and inside it is a file of it. The server
+/// tells them apart the same way (`OUTSIDE_REPO` in apps/server/src/within-repo.ts).
 pub fn outside(path: &str) -> bool {
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    drive || path.starts_with(['/', '\\', '~'])
+    let above = path == ".." || path.starts_with("../") || path.starts_with("..\\");
+    drive || above || path.starts_with(['/', '\\', '~'])
 }
 
 /// A session's paths as uploaded: as `relative_path` has them, but a file in
@@ -474,6 +477,33 @@ mod tests {
             ),
             r"src\a.rs"
         );
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_repository_is_outside_it() {
+        for path in [
+            "/tmp/a.rs",
+            "~/notes.md",
+            "~",
+            r"C:\Users\ann\a.rs",
+            r"\\server\share\a",
+            "..",
+            "../client/x.rs",
+            r"..\client\x.rs",
+        ] {
+            assert!(outside(path), "{path}");
+        }
+        for path in [
+            "src/a.rs",
+            ".",
+            "CLAUDE.md",
+            "..rc",
+            "...",
+            "a/../b.rs",
+            "a~b",
+        ] {
+            assert!(!outside(path), "{path}");
+        }
     }
 
     /// `redact` with `/home/ann` the home directory and no worktree known.

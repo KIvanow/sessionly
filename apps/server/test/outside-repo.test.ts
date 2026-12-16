@@ -10,11 +10,11 @@ import { migrationAt, openDb } from "../src/db.ts";
 import { outsideRepo, withinRepository } from "../src/within-repo.ts";
 import { testDbUrl } from "./helpers.ts";
 
-test("a path from the home directory or the root of the file system is outside the repository", () => {
-  for (const path of ["/tmp/attr.kggm/github.diff", "~/notes.md", "~", "C:\\Users\\ann\\a.rs", "c:/a.rs", "\\\\server\\share\\a"]) {
+test("a path from the home directory, the root of the file system or above the repository is outside it", () => {
+  for (const path of ["/tmp/attr.kggm/github.diff", "~/notes.md", "~", "C:\\Users\\ann\\a.rs", "c:/a.rs", "\\\\server\\share\\a", "..", "../client/x.ts", "..\\client\\x.ts"]) {
     assert.equal(outsideRepo(path), true, path);
   }
-  for (const path of ["src/a.rs", ".", "CLAUDE.md", ".claude/worktrees/x/a.rs", "a~b", null, undefined, 4]) {
+  for (const path of ["src/a.rs", ".", "CLAUDE.md", ".claude/worktrees/x/a.rs", "a~b", "..rc", "...", "a/../b.rs", null, undefined, 4]) {
     assert.equal(outsideRepo(path), false, String(path));
   }
 });
