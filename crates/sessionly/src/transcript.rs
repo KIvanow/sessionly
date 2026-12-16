@@ -305,6 +305,14 @@ impl TranscriptSummary {
         }
     }
 
+    /// True when every response that used tokens was on a model without a
+    /// known price and Claude Code recorded no total: there is no cost to
+    /// give, not a cost of nothing.
+    fn priced_nothing(&self) -> bool {
+        let total = self.total_usage();
+        self.recorded.is_none() && total.unpriced_requests > 0 && total.cost_usd <= 0.0
+    }
+
     /// `total_usd` shared out between the branches the responses were made
     /// on, as their estimates are: what the agent recorded beyond them is
     /// spread the same way. A response on a model without a known price
@@ -362,7 +370,7 @@ impl TranscriptSummary {
             git_branch: self.git_branch.clone(),
             version: self.version.clone(),
             entrypoint: self.entrypoint.clone(),
-            cost: Some(session::Cost {
+            cost: (!self.priced_nothing()).then_some(session::Cost {
                 total_usd: cost.total_usd,
                 source: cost.source,
                 transcript_estimate_usd: cost.transcript_estimate_usd,
@@ -1292,6 +1300,32 @@ mod tests {
         let cost = parse(&path).unwrap().cost();
         assert_eq!(cost.source, CostSource::RecordedAndEstimated);
         assert_eq!(cost.unpriced_requests, 1);
+    }
+
+    #[test]
+    fn a_session_with_nothing_priced_has_no_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        write_jsonl(
+            &path,
+            &[
+                assistant(
+                    "m1",
+                    "claude-future-9",
+                    usage(5, 5, 0, 0, 0),
+                    "2026-11-13T10:00:01.000Z",
+                ),
+                assistant(
+                    "m2",
+                    "<synthetic>",
+                    usage(0, 0, 0, 0, 0),
+                    "2026-11-13T10:00:02.000Z",
+                ),
+            ],
+        );
+        let facts = parse(&path).unwrap().facts();
+        assert_eq!(facts.cost, None);
+        assert_eq!(facts.usage[0].estimated_cost_usd, None);
     }
 
     #[test]
