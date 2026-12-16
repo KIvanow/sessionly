@@ -24,8 +24,9 @@ sees their own machines, measured against their own sessions only.
 - **Machines:** a row for each person's machine and one for all of a person's cloud sessions,
   with a cell for each agent: the version it is on, how it stands, how many sessions it had on
   that version, and the version before it. Those behind come first. A machine is named by the
-  first eight characters of its id, which `sessionly` made up on that machine: it is no
-  hostname.
+  name of the token it last uploaded with, given when the token was made, or where that has
+  none by the first eight characters of its id, which `sessionly` made up on
+  that machine: it is no hostname.
 - **People or sessions on each version over time:** one agent at a time, a column per week (per
   day for the last 30 days), stacked by version: the newest four apart, and the rest as **other versions** counting
   sessions, or left out counting people, so that nobody is counted twice in one layer. The

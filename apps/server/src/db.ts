@@ -1156,6 +1156,19 @@ const MIGRATIONS: string[] = [
   // handed them out), null with no comment that is known of. `attribution_at` is when the figures
   // were last changed, by matching again or by a report. A comment is behind when that is later than it.
   `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz, ADD COLUMN attribution_at timestamptz`,
+  // Which token each of a person's machines uploaded with, and when it last
+  // did: a machine is named by its token's name, its id being no name of it.
+  // Written as a session is stored; gone with the token.
+  `CREATE TABLE machine_tokens (
+     org_id       text NOT NULL REFERENCES orgs ON DELETE CASCADE,
+     owner_email  text NOT NULL,
+     machine_id   text NOT NULL,
+     token_id     text NOT NULL REFERENCES tokens ON DELETE CASCADE,
+     last_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+     PRIMARY KEY (org_id, owner_email, machine_id, token_id)
+   )`,
+  toApp(`SELECT, INSERT, UPDATE, DELETE ON machine_tokens`),
+  ...rowLevelSecurity("machine_tokens"),
 ];
 
 /**

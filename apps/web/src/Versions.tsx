@@ -7,6 +7,7 @@ import { Tile } from "./Overview.tsx";
 import { useApi } from "./useApi.ts";
 import {
   agentColumns,
+  changeMachine,
   countTicks,
   headline,
   installOf,
@@ -603,7 +604,7 @@ function Changes({ events, machines, showUsers }: { events: VersionEvent[]; mach
                   </td>
                   {showUsers && <td className="nowrap">{e.owner_email}</td>}
                   <td className="nowrap" title={e.machine_id}>
-                    {several.has(e.owner_email) || !showUsers ? e.machine_id.slice(0, 8) : "–"}
+                    {several.has(e.owner_email) || !showUsers ? changeMachine(e, machines) : "–"}
                   </td>
                   <td className="nowrap">{toolName(e.agent)}</td>
                   <td className="nowrap">{e.from}</td>

@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import type { Inventory, InventoryInstall, Upload, VersionTimeline } from "@sessionly/schema";
 import { createApp } from "../src/app.ts";
 import type { Db } from "../src/db.ts";
+import { createToken } from "../src/auth.ts";
 import { newOrg, testDb, tokenFor } from "./helpers.ts";
 
 let db: Db;
@@ -545,6 +546,29 @@ test("a member has their own machines, an admin and a viewer everyone's, and nob
   assert.equal((await call("no-such-token", "GET", "/inventory")).status, 401);
 });
 
+test("a machine is named by the token it last uploaded with, where that has a name", async () => {
+  const t = await team("inv-machine-names");
+  const named = (name: string, email = "ann@example.com") => tokenFor(db, { email, name, role: "member" }, "inv-machine-names");
+  const monstrosity = await named("Monstrosity");
+  await put(monstrosity, upload("claude-code", "n1", "2.1.298", { days: 5 }));
+  await put(t.ann, upload("claude-code", "n2", "2.1.298", { days: 4, machine: "m2" }));
+  await put(t.ann, upload("claude-code", "n3", "2.1.302", { days: 3, cloud: true }));
+  await put(await named("Desk", "bob@example.com"), upload("codex", "n4", "0.169.0", { days: 3, machine: "m3" }));
+  // a sign-in is no name for a machine
+  const browser = (await db.asOrg("inv-machine-names", (scoped) =>
+    createToken(scoped, { email: "bob@example.com", name: "Bob's browser", role: "member", signIn: "google", expiresAt: new Date(NOW + DAY) }),
+  )).token;
+  await put(browser, upload("codex", "n5", "0.169.0", { days: 2, machine: "m3" }));
+  const names = (of: Inventory) => Object.fromEntries(of.machines.map((m) => [`${m.owner_email.split("@")[0]}/${m.machine_id}`, m.name]));
+  assert.deepEqual(names(await inventory(t.admin)), { "ann/m1": "Monstrosity", "ann/m2": null, "ann/cloud": null, "bob/m3": "Desk" });
+
+  // the token it uploaded with last, not the first
+  await put(await named("Laptop"), upload("claude-code", "n6", "2.1.302", { days: 1 }));
+  assert.equal((await inventory(t.admin)).machines.find((m) => m.machine_id === "m1")!.name, "Laptop");
+  // nobody else's token names a member's machine to them, nor theirs to another organisation
+  assert.deepEqual(names(await inventory(t.ann)), { "ann/m1": "Laptop", "ann/m2": null, "ann/cloud": null });
+});
+
 test("sessions not read from their payload yet are counted apart, and in nothing else", async () => {
   const t = await team("inv-pending");
   await put(t.ann, upload("claude-code", "p1", "2.1.298", { days: 3 }));
@@ -567,7 +591,7 @@ test("nothing of a session but its agent, version, person, machine and times is 
   assert.deepEqual(Object.keys(all).sort(), ["agents", "events", "generated_at", "grace_days", "inactive_days", "machines", "pending_sessions"]);
   assert.deepEqual(keys(all.agents), ["agent", "newest", "newest_first_seen", "newest_seen_by", "unversioned_sessions", "versions"]);
   assert.deepEqual(keys(all.agents.flatMap((a) => a.versions)), ["first_seen", "last_seen", "machines", "people", "sessions", "version"]);
-  assert.deepEqual(keys(all.machines), ["agents", "last_active", "machine_id", "owner_email", "runtime"]);
+  assert.deepEqual(keys(all.machines), ["agents", "last_active", "machine_id", "name", "owner_email", "runtime"]);
   assert.deepEqual(keys(all.machines.flatMap((m) => m.agents)), [
     "agent", "behind_by", "first_seen", "last_seen", "previous_version", "sessions", "status", "upgraded_at", "version",
   ]);

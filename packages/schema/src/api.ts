@@ -469,6 +469,8 @@ export interface InventoryMachine {
   owner_email: string;
   /** Made up by `sessionly` on the machine, and no name of it; `cloud` for all of a person's cloud sessions. */
   machine_id: string;
+  /** The name of the token the machine last uploaded with that has one (a sign-in's is none); null where none has, and for the cloud. */
+  name: string | null;
   runtime: "cloud" | null;
   last_active: string;
   /** Each agent with a session there, by name. */
