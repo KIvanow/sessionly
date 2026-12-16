@@ -317,4 +317,8 @@ test("a column of the cost chart whose sessions all lack a cost figure has no co
   // and one with a session that leaves requests out is a floor
   const [week] = f.costSeries([{ ...day("2026-11-01", 6.52, 2, 1), sessions_with_cost_partial: 1 }]);
   assert.equal(f.groupCost(week!), "at least $6.52");
+  // a day whose sessions have no cost figure, spent on by one that started before: what was spent, a floor if that one is
+  const [spent] = f.costSeries([{ ...day("2026-11-02", 3, 1, 1), sessions_with_cost_partial: 1 }]);
+  assert.equal(f.unpriced(spent!), false);
+  assert.equal(f.groupCost(spent!), "at least $3.00");
 });

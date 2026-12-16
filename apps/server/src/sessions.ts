@@ -738,6 +738,9 @@ const CHARGED = `LEFT JOIN LATERAL (
 /** No more of a session than it cost: one stored a moment ago with a lower cost is charged again after. (A cost below nothing counts as none.) */
 const IN_LIVE = `least(charged.in_live, greatest(coalesce(cost_usd, 0), 0))`;
 
+/** A session whose cost leaves requests out (to models without a known price): the cost is then a floor. */
+const COST_PARTIAL = `cost_usd IS NOT NULL AND (cost_source = 'partial_estimate' OR unpriced_requests > 0)`;
+
 // (A cost below nothing is not a cost: none of it in the total, as in what is charged to pull requests.)
 const TOTAL_COLUMNS = `
   count(*) AS sessions,
@@ -746,7 +749,7 @@ const TOTAL_COLUMNS = `
   coalesce(sum(least(charged.in_closed, greatest(coalesce(cost_usd, 0), 0) - ${IN_LIVE})), 0) AS closed_unmerged_usd,
   count(*) FILTER (WHERE cost_usd IS NULL) AS sessions_without_cost,
   count(*) FILTER (WHERE cost_usd IS NOT NULL AND cost_source <> 'recorded') AS sessions_with_estimated_cost,
-  count(*) FILTER (WHERE cost_usd IS NOT NULL AND (cost_source = 'partial_estimate' OR unpriced_requests > 0)) AS sessions_with_cost_partial,
+  count(*) FILTER (WHERE ${COST_PARTIAL}) AS sessions_with_cost_partial,
   sum(active_ms) AS active_ms, coalesce(sum(active_ms) FILTER (WHERE cost_usd IS NOT NULL AND active_ms > 0), 0) AS active_ms_with_cost,
   coalesce(sum(greatest(cost_usd, 0)) FILTER (WHERE active_ms > 0), 0) AS cost_usd_active, sum(prompts) AS prompts, sum(tool_calls) AS tool_calls,
   sum(tool_failures) AS tool_failures, sum(files_changed) AS files_changed,
@@ -802,15 +805,20 @@ const SPENT_ON = `CROSS JOIN LATERAL (
     SELECT ${GROUP_KEY.day}, 1 WHERE NOT spent_days.named
   ) spent_on`;
 
-/** The figures of a group that are money: in a summary by day, each day has its part of them. */
-const MONEY = ["cost_usd", "in_pr_usd", "closed_unmerged_usd", "cost_usd_active"] as const;
+/**
+ * The figures of a group that are money: in a summary by day, each day has
+ * its part of them. With them, the sessions whose cost is a floor: by day,
+ * those with a part of their cost on it, as the day's cost is then a floor.
+ */
+const MONEY = ["cost_usd", "in_pr_usd", "closed_unmerged_usd", "cost_usd_active", "sessions_with_cost_partial"] as const;
 
 /** Those figures, as `TOTAL_COLUMNS` has them, for a session's part of them on a day. */
 const MONEY_COLUMNS = `
   coalesce(sum(greatest(cost_usd, 0) * spent_on.part), 0) AS cost_usd,
   coalesce(sum(${IN_LIVE} * spent_on.part), 0) AS in_pr_usd,
   coalesce(sum(least(charged.in_closed, greatest(coalesce(cost_usd, 0), 0) - ${IN_LIVE}) * spent_on.part), 0) AS closed_unmerged_usd,
-  coalesce(sum(greatest(cost_usd, 0) * spent_on.part) FILTER (WHERE active_ms > 0), 0) AS cost_usd_active`;
+  coalesce(sum(greatest(cost_usd, 0) * spent_on.part) FILTER (WHERE active_ms > 0), 0) AS cost_usd_active,
+  count(*) FILTER (WHERE ${COST_PARTIAL}) AS sessions_with_cost_partial`;
 
 /**
  * Groups by day, from `groups` (by the day each session is seen on), with

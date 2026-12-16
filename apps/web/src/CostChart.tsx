@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Pick } from "./App.tsx";
-import { costSeries, count, counted, dayLabel, groupCost, ticks, unpriced, usd, usdCompact, type Bucket } from "./format.ts";
+import { costSeries, count, counted, dayLabel, groupCost, ticks, unpriced, usdCompact, type Bucket } from "./format.ts";
 
 const HEIGHT = 220;
 const MARGIN = { top: 12, right: 8, bottom: 26, left: 52 };
@@ -27,7 +27,7 @@ export function CostChart({
   picked,
   onPick,
 }: {
-  days: { key: string; cost_usd: number; sessions: number; sessions_without_cost: number }[];
+  days: { key: string; cost_usd: number; sessions: number; sessions_without_cost: number; sessions_with_cost_partial?: number }[];
   picked: Pick | null;
   onPick: (pick: Pick | null) => void;
 }) {
@@ -52,8 +52,9 @@ export function CostChart({
         cost_usd: all.cost_usd + d.cost_usd,
         sessions: all.sessions + d.sessions,
         sessions_without_cost: all.sessions_without_cost + d.sessions_without_cost,
+        sessions_with_cost_partial: all.sessions_with_cost_partial + (d.sessions_with_cost_partial ?? 0),
       }),
-      { cost_usd: 0, sessions: 0, sessions_without_cost: 0 },
+      { cost_usd: 0, sessions: 0, sessions_without_cost: 0, sessions_with_cost_partial: 0 },
     );
   const span = buckets[0]?.span ?? "day";
   const yTicks = ticks(Math.max(0, ...buckets.map((b) => b.cost_usd)));
@@ -151,7 +152,7 @@ export function CostChart({
                     tabIndex={0}
                     role={b.sessions > 0 ? "button" : "img"}
                     aria-pressed={b.sessions > 0 ? isPicked(b) : undefined}
-                    aria-label={`${label(b)}: ${unpriced(b) ? "no cost figure" : usd(b.cost_usd)}, ${counted(b.sessions, "session")} started`}
+                    aria-label={`${label(b)}: ${unpriced(b) ? "no cost figure" : groupCost(b)}, ${counted(b.sessions, "session")} started`}
                     style={b.sessions > 0 ? { cursor: "pointer" } : undefined}
                     onClick={() => pick(b)}
                     onKeyDown={(e) => {
@@ -193,7 +194,7 @@ export function CostChart({
       {undated.sessions > 0 && (
         <p className="muted">
           Not shown: {counted(undated.sessions, "session")} without a start time
-          {unpriced(undated) ? "" : ` (${usd(undated.cost_usd)})`}.
+          {unpriced(undated) ? "" : ` (${groupCost(undated)})`}.
         </p>
       )}
     </section>

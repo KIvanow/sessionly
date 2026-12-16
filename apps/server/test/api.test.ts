@@ -282,6 +282,31 @@ test("a summary by day puts a session's cost on each day it was spent on, and th
   assert.equal(until.total.cost_usd, 10);
 });
 
+test("a summary by day marks a day's cost as a floor where a session that leaves requests out spent on it", async () => {
+  const at = (day: string, hour: string) => ({ started_at: `${day}T${hour}:00:00Z`, ended_at: `${day}T${hour}:30:00Z` });
+  // Started on the 10th, and spent on the 10th and the 11th, leaving requests out: both days are at least what they show.
+  assert.equal((await put(tokens.ann, upload("floorday-long", { ...at("2026-09-10", "22"), cost: {
+    total_usd: 4, source: "partial_estimate", unpriced_requests: 3,
+    by_day: [{ day: "2026-09-10", usd: 1 }, { day: "2026-09-11", usd: 3 }],
+  } }))).status, 200);
+  // Started on the 11th, all of it priced.
+  await put(tokens.ann, upload("floorday-whole", { ...at("2026-09-11", "09"), cost: { total_usd: 2, source: "estimated", unpriced_requests: 0 } }));
+  // On the 12th, a session that leaves requests out and spent nothing on any day named: all of it on the day it started.
+  await put(tokens.ann, upload("floorday-later", { ...at("2026-09-12", "09"), cost: { total_usd: 1, source: "partial_estimate", unpriced_requests: 1 } }));
+
+  const { groups, total } = (await get(tokens.admin, "/summary?by=day&q=floorday-")).body;
+  assert.deepEqual(
+    groups.map((g: any) => [g.key, g.cost_usd, g.sessions, g.sessions_with_cost_partial]),
+    [
+      ["2026-09-10", 1, 1, 1],
+      // no session that leaves requests out started on it, but one spent on it
+      ["2026-09-11", 5, 1, 1],
+      ["2026-09-12", 1, 1, 1],
+    ],
+  );
+  assert.equal(total.sessions_with_cost_partial, 2);
+});
+
 test("files agents changed, per repository", async () => {
   const withFiles = (id: string, files: unknown[], rewriteFiles: unknown[]) => {
     const u = upload(id, { files });

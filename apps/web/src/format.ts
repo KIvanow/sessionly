@@ -119,9 +119,13 @@ export function costRates(total: {
   };
 }
 
-/** Whether none of a group's sessions has a cost figure: there is then no cost to show, and not one of nothing. */
-export function unpriced(g: { sessions: number; sessions_without_cost: number }): boolean {
-  return g.sessions > 0 && g.sessions_without_cost === g.sessions;
+/**
+ * Whether none of a group's sessions has a cost figure: there is then no cost
+ * to show, and not one of nothing. Unless something was spent in it all the
+ * same: by day, a session that started on another day spent on it.
+ */
+export function unpriced(g: { cost_usd?: number; sessions: number; sessions_without_cost: number }): boolean {
+  return g.sessions > 0 && g.sessions_without_cost === g.sessions && !((g.cost_usd ?? 0) > 0);
 }
 
 /** A group's cost, or a dash if none of its sessions has a cost figure. "At least" when one of them leaves requests out. */

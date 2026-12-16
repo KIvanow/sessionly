@@ -237,7 +237,10 @@ export interface Totals {
   sessions_without_cost: number;
   /** Sessions whose cost is an estimate, or includes one. */
   sessions_with_estimated_cost: number;
-  /** Of the sessions with a cost figure, those that leave requests out (to models without a known price): `cost_usd` is then a floor. */
+  /**
+   * Of the sessions with a cost figure, those that leave requests out (to models without a known price): `cost_usd` is then a floor.
+   * In a summary by day, of the day's money as `cost_usd` is: those with a part of their cost on that day.
+   */
   sessions_with_cost_partial: number;
   /**
    * `cost_usd` by where the work went, every dollar in one of the three:
