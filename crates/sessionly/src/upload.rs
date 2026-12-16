@@ -1,9 +1,10 @@
 //! What leaves the machine: turning a local session record into the payload a
 //! server receives.
 //!
-//! Two things happen to every record before upload, whatever the settings:
+//! Three things happen to every record before upload, whatever the settings:
 //! paths are made relative (to the repository, or to the worktree of it they
-//! are in, else to the home directory), and the record is marked with the content level it was reduced to. With
+//! are in), files outside the repository are left out (see `outside`), and
+//! the record is marked with the content level it was reduced to. With
 //! the default level, `metadata`, every piece of text taken from prompts,
 //! commands and output is removed as well.
 
