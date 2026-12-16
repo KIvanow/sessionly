@@ -575,6 +575,13 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
                 "UserPromptSubmit",
                 json!({ "prompt_id": format!("p{prompts}"), "prompt": turn.prompt.trim() }),
             );
+        } else {
+            // Its time is its own, not the pause before it.
+            out.push(
+                &exact(turn.at),
+                "TurnResumed",
+                json!({ "prompt_id": format!("p{prompts}") }),
+            );
         }
         let (mut edits_of, loose) = edits_by_call(turn);
         for (position, seen) in turn.tools.iter().enumerate() {
@@ -652,9 +659,7 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
             payload["tool_response"] = edits_result(&[edit]);
             out.push(&exact(edit.at), "PostToolUse", payload);
         }
-        if own_prompt {
-            end_turn(&mut out, turn, format!("p{prompts}"));
-        }
+        end_turn(&mut out, turn, format!("p{prompts}"));
     }
     let events = out.in_order();
     if events.is_empty() {
@@ -1172,12 +1177,13 @@ mod tests {
         assert_eq!(
             prompts,
             [
-                ("add a docstring", None),
+                ("add a docstring", Some(Outcome::Completed)),
                 ("thanks", Some(Outcome::Completed))
             ]
         );
-        // only the turn the hooks saw end counts as time worked
-        assert_eq!(s.active_ms, 3_000);
+        // The first turn up to the editor being closed, the same turn taken
+        // up again, and the last: not the time the editor was closed.
+        assert_eq!(s.active_ms, 4_000 + 4_000 + 3_000);
         let calls: Vec<_> = s
             .tool_calls
             .iter()
@@ -1376,7 +1382,8 @@ mod tests {
                 ("run the report", None)
             ]
         );
-        assert_eq!(s.active_ms, 8_000);
+        // the second turn has not stopped: up to the call made in it
+        assert_eq!(s.active_ms, 8_000 + 1_000);
         let calls: Vec<_> = s
             .tool_calls
             .iter()
@@ -1504,6 +1511,50 @@ mod tests {
             ),
             (1, 1, 1)
         );
+    }
+
+    #[test]
+    fn a_cloud_agent_counts_its_turns_and_not_the_sandbox_waiting() {
+        use crate::cursor_hooks::tests::{event, write};
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("raw/cursor/bc-90ce.jsonl");
+        let cloud = |mut event: Value| {
+            event["runtime"] = json!({ "kind": "cloud" });
+            event
+        };
+        let call = |second, hook, id: &str| {
+            cloud(event(
+                second,
+                hook,
+                "tools",
+                json!({ "tool_use_id": id, "tool_name": "Shell", "tool_input": { "command": "ls" } }),
+            ))
+        };
+        // The sandbox started long before the agent did anything, no prompt
+        // was captured, and it waited between the turns.
+        write(
+            &capture,
+            &[
+                cloud(event(1, "sessionStart", "", json!({}))),
+                call(10, "preToolUse", "s1"),
+                call(12, "postToolUse", "s1"),
+                cloud(event(13, "stop", "run-1", json!({ "status": "completed" }))),
+                call(40, "preToolUse", "s2"),
+                call(42, "postToolUse", "s2"),
+                cloud(event(45, "stop", "run-2", json!({ "status": "completed" }))),
+                // a follow-up answered with nothing done: when it was asked is not known
+                cloud(event(
+                    58,
+                    "stop",
+                    "run-3",
+                    json!({ "status": "completed", "loop_count": 0 }),
+                )),
+            ],
+        );
+        let (events, facts) = session_from_hooks(&capture).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), CURSOR).unwrap();
+        assert_eq!((s.prompts.len(), s.tool_calls.len()), (1, 2));
+        assert_eq!(s.active_ms, 3_000 + 5_000);
     }
 
     #[test]

@@ -140,8 +140,22 @@ pub fn read(capture: &Path) -> Capture {
         let known = generation.and_then(|id| by_generation.get(&id).copied());
         // A cloud agent's hooks are all there is of its session. If its
         // prompt was not captured (the hook that carried it did not get to
-        // finish), what followed is still a turn, with its prompt unknown.
-        if in_cloud && out.turns.is_empty() {
+        // finish), what followed is still a turn, with its prompt unknown. It
+        // begins with the first thing the agent did, not with the sandbox
+        // starting. Work after a turn stopped, with no prompt seen, is a turn
+        // of its own: the sandbox may have waited a long time in between. So
+        // is a stop after a stop, unless a stop hook made the turn go on
+        // (`loop_count`): a follow-up answered with nothing done, which
+        // began when is not known.
+        let latest_ended = out.turns.last().map(|turn| turn.ended_at.is_some());
+        let made_to_go_on = p["loop_count"].as_u64().is_some_and(|n| n > 0);
+        let begins = match hook.as_str() {
+            "pretooluse" | "afterfileedit" => latest_ended != Some(false),
+            "stop" => latest_ended.is_none() || (latest_ended == Some(true) && !made_to_go_on),
+            "posttooluse" | "posttoolusefailure" => latest_ended.is_none(),
+            _ => false,
+        };
+        if in_cloud && known.is_none() && begins {
             out.turns.push(Turn {
                 at,
                 model: model.clone(),

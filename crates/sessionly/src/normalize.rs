@@ -16,6 +16,10 @@ use crate::transcript::{self, Facts};
 
 const PREVIEW_CHARS: usize = 200;
 
+/// A turn that was never seen to stop counts up to the last thing done in
+/// it, and not past a pause longer than this (30 minutes).
+const IDLE_MS: i64 = 30 * 60 * 1000;
+
 /// A session built from a raw capture file.
 pub struct Built {
     pub session: Session,
@@ -236,6 +240,12 @@ pub(crate) fn assemble(
     let mut reviews = crate::reviews::Seen::default();
     let mut start_model = None;
     let (mut first, mut last) = (None::<DateTime<Utc>>, None::<DateTime<Utc>>);
+    // For active time: when work was done and in which turn, the turns taken
+    // up again after they stopped, and how long they went on for then.
+    let mut work: Vec<(Option<String>, DateTime<Utc>)> = Vec::new();
+    let mut resumes: Vec<(String, DateTime<Utc>)> = Vec::new();
+    let mut resumed: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut resumed_ms = 0;
 
     for record in events {
         let p = &record["payload"];
@@ -277,6 +287,10 @@ pub(crate) fn assemble(
 
         let hook = record["hook"].as_str().unwrap_or_default();
         reviews.event(source, hook, p, at);
+        let worked = p["tool_use_id"].is_string() || matches!(hook, "Stop" | "StopFailure");
+        if let Some(at) = at.filter(|_| worked) {
+            work.push((turn_of(p), at));
+        }
         // A shell command says nothing of what it changed. In a sandbox the
         // capture looked at the working tree around it (see `changes`).
         if crate::changes::told_by(record) {
@@ -319,8 +333,16 @@ pub(crate) fn assemble(
                 let id = turn_of(p);
                 // A turn can stop more than once (a stop hook can make the agent
                 // continue); the latest stop is when it really ended.
+                // One taken up again counts from then to this stop, and keeps
+                // the end it had.
+                let taken_up = id.as_ref().and_then(|id| resumed.remove(id));
                 if let Some(prompt) = s.prompts.iter_mut().rev().find(|pr| pr.prompt_id == id) {
-                    prompt.ended_at = at;
+                    match taken_up {
+                        Some(from) => {
+                            resumed_ms += at.map_or(0, |to| (to - from).num_milliseconds().max(0))
+                        }
+                        None => prompt.ended_at = at,
+                    }
                     if hook == "Stop" {
                         prompt.outcome = Some(Outcome::Completed);
                     } else {
@@ -330,6 +352,15 @@ pub(crate) fn assemble(
                 }
                 if hook == "StopFailure" {
                     s.counts.api_errors += 1;
+                }
+            }
+            // Only importers produce this: a turn that stopped and went on
+            // with no prompt (in a Cursor cloud agent, or after a background
+            // task finished), up to its next stop.
+            "TurnResumed" => {
+                if let (Some(id), Some(at)) = (turn_of(p), at) {
+                    resumes.push((id.clone(), at));
+                    resumed.insert(id, at);
                 }
             }
             "PreToolUse" => {
@@ -419,11 +450,7 @@ pub(crate) fn assemble(
         return None;
     }
 
-    s.active_ms = s
-        .prompts
-        .iter()
-        .filter_map(|p| Some((p.ended_at? - p.at?).num_milliseconds().max(0)))
-        .sum();
+    s.active_ms = active_ms(&s.prompts, &mut work, &resumes) + resumed_ms;
     for (call, changed) in &by_shell {
         let call = &mut s.tool_calls[*call];
         call.lines_added += changed.iter().map(|f| f.lines_added).sum::<u64>();
@@ -463,6 +490,53 @@ pub(crate) fn assemble(
     s.counts.lines_added = s.files.iter().map(|f| f.lines_added).sum();
     s.counts.lines_removed = s.files.iter().map(|f| f.lines_removed).sum();
     Some((s, reviews))
+}
+
+/// The time the prompts' turns took: each from when it was sent to when it
+/// stopped. One that was never seen to stop (it was interrupted, or its stop
+/// named another turn) ends at the last thing done in it (`work`, by turn)
+/// before the next prompt or its being taken up again (`resumes`), and not
+/// past a pause of `IDLE_MS`.
+fn active_ms(
+    prompts: &[Prompt],
+    work: &mut [(Option<String>, DateTime<Utc>)],
+    resumes: &[(String, DateTime<Utc>)],
+) -> i64 {
+    work.sort_by_key(|(_, at)| *at);
+    let ids: HashSet<&str> = prompts
+        .iter()
+        .filter_map(|p| p.prompt_id.as_deref())
+        .collect();
+    let mut total = 0;
+    for (i, prompt) in prompts.iter().enumerate() {
+        let Some(start) = prompt.at else { continue };
+        let own = prompt.prompt_id.as_deref();
+        let end = prompt.ended_at.unwrap_or_else(|| {
+            let next = prompts[i + 1..].iter().find_map(|p| p.at);
+            let taken_up = resumes.iter().filter(|(id, _)| Some(id.as_str()) == own);
+            let until = next.into_iter().chain(taken_up.map(|(_, at)| *at)).min();
+            let mut end = start;
+            for (id, at) in work.iter().filter(|(_, at)| *at >= start) {
+                if until.is_some_and(|until| *at >= until) {
+                    break;
+                }
+                // Work under no prompt's id is the turn's that was going on.
+                let ours = id
+                    .as_deref()
+                    .is_none_or(|id| Some(id) == own || !ids.contains(id));
+                if !ours {
+                    continue;
+                }
+                if (*at - end).num_milliseconds() > IDLE_MS {
+                    break;
+                }
+                end = *at;
+            }
+            end
+        });
+        total += (end - start).num_milliseconds().max(0);
+    }
+    total
 }
 
 /// The turn a hook event belongs to. Claude Code names it `prompt_id`;
@@ -1144,6 +1218,100 @@ mod tests {
             from_events(&events, None, "claude-code").unwrap().active_ms,
             8_000
         );
+    }
+
+    #[test]
+    fn a_turn_with_no_stop_ends_at_the_last_thing_done_in_it() {
+        // Interrupted: the turn has no stop, and is over by the next prompt.
+        let events = vec![
+            event(
+                1,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p1", "prompt": "go" }),
+            ),
+            tool(2, "PreToolUse", "t1", "Bash", json!({}), json!({})),
+            tool(6, "PostToolUse", "t1", "Bash", json!({}), json!({})),
+            event(
+                20,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p2", "prompt": "again" }),
+            ),
+            event(25, "Stop", json!({ "prompt_id": "p2" })),
+        ];
+        assert_eq!(
+            from_events(&events, None, "claude-code").unwrap().active_ms,
+            10_000
+        );
+    }
+
+    #[test]
+    fn a_turn_whose_stop_names_something_else_still_ends() {
+        // A background task finished in the turn: what followed came under
+        // the notification's id, which is no prompt's.
+        let events = vec![
+            event(
+                1,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p1", "prompt": "go" }),
+            ),
+            tool(
+                3,
+                "PreToolUse",
+                "t1",
+                "Bash",
+                json!({}),
+                json!({ "prompt_id": "n1" }),
+            ),
+            tool(
+                7,
+                "PostToolUse",
+                "t1",
+                "Bash",
+                json!({}),
+                json!({ "prompt_id": "n1" }),
+            ),
+            event(9, "Stop", json!({ "prompt_id": "n1" })),
+        ];
+        assert_eq!(
+            from_events(&events, None, "claude-code").unwrap().active_ms,
+            8_000
+        );
+    }
+
+    #[test]
+    fn a_turn_with_no_stop_is_not_counted_past_a_long_pause() {
+        let mut later = tool(0, "PostToolUse", "t2", "Bash", json!({}), json!({}));
+        later["received_at"] = json!("2026-11-13T11:00:00.000000Z");
+        let events = vec![
+            event(
+                1,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p1", "prompt": "go" }),
+            ),
+            tool(5, "PreToolUse", "t1", "Bash", json!({}), json!({})),
+            later,
+        ];
+        assert_eq!(
+            from_events(&events, None, "claude-code").unwrap().active_ms,
+            4_000
+        );
+    }
+
+    #[test]
+    fn a_turn_taken_up_again_counts_its_own_time_and_not_the_pause() {
+        let events = vec![
+            event(
+                1,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p1", "prompt": "go" }),
+            ),
+            event(5, "Stop", json!({ "prompt_id": "p1" })),
+            event(30, "TurnResumed", json!({ "prompt_id": "p1" })),
+            event(40, "Stop", json!({ "prompt_id": "p1" })),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.active_ms, 14_000);
+        assert_eq!(s.prompts[0].ended_at.unwrap().timestamp() % 60, 5);
     }
 
     #[test]
