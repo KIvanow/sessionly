@@ -1492,7 +1492,11 @@ struct Spent {
 }
 
 impl Spent {
-    fn add(&mut self, cost: Option<f64>) {
+    /// A response that used no tokens prices nothing, so it is not counted.
+    fn add(&mut self, tokens: &Tokens, cost: Option<f64>) {
+        if *tokens == Tokens::default() {
+            return;
+        }
         self.counted += 1;
         match cost {
             Some(usd) => self.usd += usd,
@@ -1516,7 +1520,7 @@ fn add_usage(
     spent: &mut Spent,
 ) -> Option<f64> {
     let cost = priced(model, tokens);
-    spent.add(cost);
+    spent.add(tokens, cost);
     let model = model.unwrap_or("unknown");
     let i = usage
         .iter()
@@ -1535,7 +1539,7 @@ fn add_usage(
     entry.thinking_tokens += tokens.reasoning;
     entry.cache_read_tokens += tokens.cached;
     entry.cache_write_5m_tokens += tokens.cache_write;
-    if let Some(cost) = cost {
+    if let Some(cost) = cost.filter(|_| *tokens != Tokens::default()) {
         entry.estimated_cost_usd = Some(entry.estimated_cost_usd.unwrap_or(0.0) + cost);
     }
     cost
@@ -1657,7 +1661,8 @@ pub fn session(
         };
         let mut own = Spent::default();
         for (model, tokens) in &thread.responses {
-            own.add(add_usage(&mut usage, model.as_deref(), tokens, &mut spent));
+            let cost = add_usage(&mut usage, model.as_deref(), tokens, &mut spent);
+            own.add(tokens, cost);
             facts.requests += 1;
             facts.input_tokens += tokens.uncached();
             facts.output_tokens += tokens.output;
@@ -2372,6 +2377,13 @@ pub(crate) mod tests {
             event(1, "user_message", json!({ "message": "hi" })),
             turn("t1", "gpt-9-nova"),
             tokens(2, "t1", "r1", MAIN, 1000),
+            // a response that used no tokens prices nothing
+            row(
+                2,
+                "token_usage_record",
+                json!({ "thread_id": MAIN, "turn_id": "t1", "response_id": "r0",
+                        "usage": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0 } }),
+            ),
         ];
         write(&path, &rows);
         let (events, facts) = session(&path, &[], None).unwrap();

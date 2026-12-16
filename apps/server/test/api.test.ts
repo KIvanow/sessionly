@@ -951,3 +951,64 @@ test("checkpoints a server from before them kept in the payload are summed after
   assert.deepEqual(Object.keys(kept).sort(), ["30d", "7d"]);
   assert.deepEqual(kept["7d"], { added: 20, surviving: 15, measured_at: "2026-12-11T10:30:00Z", age_seconds: 31 * 86_400, ended_at: ended });
 });
+
+test("a cost that priced nothing is none, and one that leaves requests out is a floor", async () => {
+  const cat = await tokenFor(db, { email: "cat@example.com", role: "member" });
+  const opus = { model: "claude-opus-5-5", requests: 3, input_tokens: 10, output_tokens: 500, estimated_cost_usd: 6.52 };
+  const fable = { model: "claude-fable-5-2", requests: 4, input_tokens: 10, output_tokens: 20, estimated_cost_usd: null };
+  // As a collector before this sent a session all on models without a known price: a partial estimate of nothing.
+  const none = upload("cat-none", { cost: { total_usd: 0, source: "partial_estimate", unpriced_requests: 4 }, usage: [fable] });
+  // And Codex's, which priced a response that used no tokens, at nothing.
+  const codex = upload("cat-codex", {
+    source: "codex",
+    cost: { total_usd: 0, source: "partial_estimate", unpriced_requests: 1 },
+    usage: [{ model: "gpt-6.3-astra", requests: 2, input_tokens: 10, output_tokens: 20, estimated_cost_usd: 0 }],
+  });
+  const part = upload("cat-part", { cost: { total_usd: 6.52, source: "partial_estimate", unpriced_requests: 4 }, usage: [opus, fable] });
+  for (const body of [none, codex, part, upload("cat-whole")]) assert.equal((await put(cat, body)).status, 200);
+
+  const list = await get(cat, "/sessions");
+  const row = (id: string) => list.body.sessions.find((s: any) => s.session_id === id);
+  assert.deepEqual([row("cat-none").cost_usd, row("cat-none").unpriced_requests], [null, 4]);
+  assert.equal(row("cat-codex").cost_usd, null);
+  assert.deepEqual([row("cat-part").cost_usd, row("cat-part").unpriced_requests], [6.52, 4]);
+  assert.deepEqual([row("cat-whole").cost_usd, row("cat-whole").unpriced_requests], [2, 0]);
+
+  const total = (await get(cat, "/summary?by=user")).body.total;
+  assert.deepEqual([total.cost_usd, total.sessions_without_cost, total.sessions_with_cost_partial], [8.52, 2, 1]);
+});
+
+test("a partial estimate that priced nothing, kept before, is no cost after the upgrade", async (t) => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { migrationAt } = await import("../src/db.ts");
+  const { testDbUrl } = await import("./helpers.ts");
+  const fresh = await testDbUrl();
+  const folder = fresh === "memory://" ? mkdtempSync(join(tmpdir(), "sessionly-unpriced-")) : undefined;
+  t.after(() => folder && rmSync(folder, { recursive: true, force: true }));
+  const url = folder ? `file:${join(folder, "db")}` : fresh;
+  const old = await openDb(url, { migrations: migrationAt("UPDATE sessions SET cost_usd = NULL") });
+  const payload = (usage: unknown) => JSON.stringify({ session: { usage } });
+  await old.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, cost_usd, cost_source, unpriced_requests, payload) VALUES
+       ('default', 'm1', 'claude-code', 'none', 'ann@example.com', 'metadata', 0, 'partial_estimate', 4, $1::jsonb),
+       ('default', 'm1', 'codex', 'zero', 'ann@example.com', 'metadata', 0, 'partial_estimate', 1, $2::jsonb),
+       ('default', 'm1', 'claude-code', 'part', 'ann@example.com', 'metadata', 6.52, 'partial_estimate', 4, $3::jsonb),
+       ('default', 'm1', 'claude-code', 'free', 'ann@example.com', 'metadata', 0, 'estimated', 0, $4::jsonb)`,
+    [
+      payload([{ model: "claude-fable-5-2", requests: 4, estimated_cost_usd: null }]),
+      payload([{ model: "gpt-6.3-astra", requests: 2, estimated_cost_usd: 0 }]),
+      payload([{ model: "claude-opus-5-5", requests: 3, estimated_cost_usd: 6.52 }, { model: "claude-fable-5-2", requests: 4, estimated_cost_usd: null }]),
+      payload([]),
+    ],
+  );
+  await old.close();
+  const now = await openDb(url);
+  t.after(() => now.close());
+  const rows = await now.query<{ session_id: string; cost_usd: unknown }>(`SELECT session_id, cost_usd FROM sessions ORDER BY session_id`);
+  assert.deepEqual(
+    rows.map((row) => [row.session_id, row.cost_usd == null ? null : Number(row.cost_usd)]),
+    [["free", 0], ["none", null], ["part", 6.52], ["zero", null]],
+  );
+});

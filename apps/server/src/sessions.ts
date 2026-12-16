@@ -228,6 +228,19 @@ export type StoreResult = {
  * Someone who was removed refuses the upload.
  */
 /** True for what a pull request's number can be: a whole number that the database's integer holds. */
+/**
+ * What a session cost, as it is kept: none for a partial estimate that
+ * priced nothing. An older collector sent that for a session all on models
+ * without a known price, as $0.00, and Codex's priced a response that used
+ * no tokens at nothing. (The same is done to those already kept, in db.ts.)
+ */
+function costOf(s: NonNullable<Upload["session"]>): number | null {
+  const usd = s.cost?.total_usd ?? null;
+  const pricedNothing =
+    s.cost?.source === "partial_estimate" && (usd ?? 0) <= 0 && !(s.usage ?? []).some((u) => (u.estimated_cost_usd ?? 0) > 0);
+  return pricedNothing ? null : usd;
+}
+
 const isPullNumber = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 2_147_483_647;
 
 export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal, { copy = false }: { copy?: boolean } = {}): Promise<StoreResult> {
@@ -329,7 +342,7 @@ export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal
     ended_at: s.ended_at ?? null,
     duration_ms: s.duration_ms ?? null,
     active_ms: s.active_ms ?? 0,
-    cost_usd: s.cost?.total_usd ?? null,
+    cost_usd: costOf(s),
     cost_source: s.cost?.source ?? null,
     unpriced_requests: s.cost?.unpriced_requests ?? 0,
     primary_model: s.models?.[0] ?? null,
@@ -716,6 +729,7 @@ const TOTAL_COLUMNS = `
   coalesce(sum(least(charged.in_closed, greatest(coalesce(cost_usd, 0), 0) - ${IN_LIVE})), 0) AS closed_unmerged_usd,
   count(*) FILTER (WHERE cost_usd IS NULL) AS sessions_without_cost,
   count(*) FILTER (WHERE cost_usd IS NOT NULL AND cost_source <> 'recorded') AS sessions_with_estimated_cost,
+  count(*) FILTER (WHERE cost_usd IS NOT NULL AND (cost_source = 'partial_estimate' OR unpriced_requests > 0)) AS sessions_with_cost_partial,
   sum(active_ms) AS active_ms, coalesce(sum(active_ms) FILTER (WHERE cost_usd IS NOT NULL AND active_ms > 0), 0) AS active_ms_with_cost,
   coalesce(sum(greatest(cost_usd, 0)) FILTER (WHERE active_ms > 0), 0) AS cost_usd_active, sum(prompts) AS prompts, sum(tool_calls) AS tool_calls,
   sum(tool_failures) AS tool_failures, sum(files_changed) AS files_changed,
@@ -785,6 +799,7 @@ function totals(row: Record<string, unknown>): Totals {
     not_in_pr_usd: Math.max(0, money(num(row.cost_usd) - money(num(row.in_pr_usd)) - money(num(row.closed_unmerged_usd)))),
     sessions_without_cost: num(row.sessions_without_cost),
     sessions_with_estimated_cost: num(row.sessions_with_estimated_cost),
+    sessions_with_cost_partial: num(row.sessions_with_cost_partial),
     active_ms: num(row.active_ms),
     active_ms_with_cost: num(row.active_ms_with_cost),
     cost_usd_active: num(row.cost_usd_active),
@@ -882,7 +897,7 @@ export async function listSessions(
                FROM jsonb_array_elements(payload->'session'->'prompts') WITH ORDINALITY AS t(p, n)
               WHERE coalesce(p->'text'->>'preview', '') <> ''
               ORDER BY n LIMIT 1) AS first_prompt,
-            started_at, duration_ms, active_ms, cost_usd, cost_source, primary_model, prompts,
+            started_at, duration_ms, active_ms, cost_usd, cost_source, unpriced_requests, primary_model, prompts,
             tool_calls, tool_failures, files_changed, lines_added, lines_removed, review_runs, content,
             captured_by, rw_files_measured, rw_files_rewritten, rw_lines_added,
             rw_lines_surviving, updated_at
@@ -909,6 +924,7 @@ export async function listSessions(
       active_ms: num(r.active_ms),
       cost_usd: numOrNull(r.cost_usd),
       cost_source: (r.cost_source as string) ?? null,
+      unpriced_requests: num(r.unpriced_requests),
       primary_model: (r.primary_model as string) ?? null,
       prompts: num(r.prompts),
       tool_calls: num(r.tool_calls),

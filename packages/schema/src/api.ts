@@ -237,6 +237,8 @@ export interface Totals {
   sessions_without_cost: number;
   /** Sessions whose cost is an estimate, or includes one. */
   sessions_with_estimated_cost: number;
+  /** Of the sessions with a cost figure, those that leave requests out (to models without a known price): `cost_usd` is then a floor. */
+  sessions_with_cost_partial: number;
   /**
    * `cost_usd` by where the work went, every dollar in one of the three:
    * charged to pull requests that are merged or open (see `PullCost`), to
@@ -546,6 +548,8 @@ export interface SessionRow {
   active_ms: number;
   cost_usd: number | null;
   cost_source: string | null;
+  /** Requests to models without a known price: `cost_usd` leaves them out, and is then a floor. */
+  unpriced_requests: number;
   primary_model: string | null;
   prompts: number;
   tool_calls: number;
