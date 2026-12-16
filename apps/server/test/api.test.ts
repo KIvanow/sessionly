@@ -1135,12 +1135,15 @@ test("a partial estimate that priced nothing, kept before, is no cost after the 
        ('default', 'm1', 'claude-code', 'none', 'ann@example.com', 'metadata', 0, 'partial_estimate', 4, $1::jsonb),
        ('default', 'm1', 'codex', 'zero', 'ann@example.com', 'metadata', 0, 'partial_estimate', 1, $2::jsonb),
        ('default', 'm1', 'claude-code', 'part', 'ann@example.com', 'metadata', 6.52, 'partial_estimate', 4, $3::jsonb),
-       ('default', 'm1', 'claude-code', 'free', 'ann@example.com', 'metadata', 0, 'estimated', 0, $4::jsonb)`,
+       ('default', 'm1', 'claude-code', 'free', 'ann@example.com', 'metadata', 0, 'estimated', 0, $4::jsonb),
+       ('default', 'm1', 'claude-code', 'odd', 'ann@example.com', 'metadata', 0, 'partial_estimate', 2, $5::jsonb)`,
     [
       payload([{ model: "claude-fable-5-2", requests: 4, estimated_cost_usd: null }]),
       payload([{ model: "gpt-6.3-astra", requests: 2, estimated_cost_usd: 0 }]),
       payload([{ model: "claude-opus-5-5", requests: 3, estimated_cost_usd: 6.52 }, { model: "claude-fable-5-2", requests: 4, estimated_cost_usd: null }]),
       payload([]),
+      // A price that is no number, as only a payload stored otherwise than as an upload holds: not read as one.
+      payload([{ model: "claude-fable-5-2", requests: 2, estimated_cost_usd: "a lot" }]),
     ],
   );
   await old.close();
@@ -1149,7 +1152,7 @@ test("a partial estimate that priced nothing, kept before, is no cost after the 
   const rows = await now.query<{ session_id: string; cost_usd: unknown }>(`SELECT session_id, cost_usd FROM sessions ORDER BY session_id`);
   assert.deepEqual(
     rows.map((row) => [row.session_id, row.cost_usd == null ? null : Number(row.cost_usd)]),
-    [["free", 0], ["none", null], ["part", 6.52], ["zero", null]],
+    [["free", 0], ["none", null], ["odd", null], ["part", 6.52], ["zero", null]],
   );
 });
 

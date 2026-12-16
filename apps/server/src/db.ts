@@ -1166,7 +1166,7 @@ const MIGRATIONS: string[] = [
      AND NOT EXISTS (
        SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload #> '{session,usage}') = 'array'
                                                THEN payload #> '{session,usage}' ELSE '[]'::jsonb END) u
-       WHERE jsonb_typeof(u->'estimated_cost_usd') = 'number' AND (u->>'estimated_cost_usd')::double precision > 0
+       WHERE CASE WHEN jsonb_typeof(u->'estimated_cost_usd') = 'number' THEN (u->>'estimated_cost_usd')::double precision > 0 ELSE false END
      )`,
   // Sessions stored before a file outside a session's repository was none of
   // its files. A session in no repository was filed under where it ran, and is
