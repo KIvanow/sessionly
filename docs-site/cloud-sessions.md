@@ -78,6 +78,9 @@ allowed list, so add the server's host there. Cursor's cloud agents can reach it
   for the prompt it was started with (of two runs on 2026-11-14, one did and one did not).
   Its tool calls are still captured: the turn is recorded with its prompt unknown, and the
   session says it was not captured from its start. Later prompts in the same agent arrive.
+  The turn begins with the first thing the agent did, not when the sandbox started, and work
+  after a turn stopped is a turn of its own: the sandbox stays up while the agent waits, and
+  that wait is not active time.
 - **Review commands** typed in a cloud session are [review runs](session-record.md#review-runs)
   as on a machine. In the cloud the review runs in the session's own thread, so a run has
   no cost of its own; Claude Code's has its findings count where it reports them as a list.
