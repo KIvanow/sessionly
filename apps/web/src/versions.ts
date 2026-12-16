@@ -4,9 +4,14 @@ import type { Inventory, InventoryInstall, InventoryMachine, VersionEvent, Versi
 
 const DAY_MS = 86_400_000;
 
-/** The periods the page offers. Longer than the Overview's by default: what is newest should not shrink with a week. */
-export const PERIODS = ["30", "90", "all"] as const;
+/** The periods the page offers. */
+export const PERIODS = ["7", "30", "90", "all"] as const;
 export type Period = (typeof PERIODS)[number];
+/** Longer than the Overview's: what is newest should not shrink with a week. */
+export const DEFAULT_PERIOD: Period = "30";
+
+/** Whether the timeline of a period has a column a day, not a week. */
+export const byDay = (period: Period): boolean => period === "7" || period === "30";
 
 /** `since` for a period, rounded to the hour so that the same period gives the same request. */
 export function periodSince(period: string, now = Date.now()): string | undefined {

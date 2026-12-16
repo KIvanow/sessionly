@@ -53,6 +53,13 @@ const INVENTORY: Inventory = {
   events: [],
 };
 
+test("the periods offered are a week, 30 days by default, 90 days and all time, and the shorter two are told by the day", () => {
+  assert.deepEqual(v.PERIODS, ["7", "30", "90", "all"]);
+  assert.equal(v.DEFAULT_PERIOD, "30");
+  assert.deepEqual(v.PERIODS.map(v.byDay), [true, true, false, false]);
+  assert.equal(v.periodSince("7", NOW), "2026-11-27T12:00:00.000Z");
+});
+
 test("a period asks for sessions since so many days back, the same within an hour", () => {
   assert.equal(v.periodSince("all", NOW), undefined);
   assert.equal(v.periodSince("30", NOW), "2026-11-04T12:00:00.000Z");

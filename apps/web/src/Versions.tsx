@@ -7,8 +7,10 @@ import { Tile } from "./Overview.tsx";
 import { useApi } from "./useApi.ts";
 import {
   agentColumns,
+  byDay,
   changeMachine,
   countTicks,
+  DEFAULT_PERIOD,
   headline,
   installOf,
   machinesOn,
@@ -38,7 +40,7 @@ interface Props {
 
 /** Which agents and versions people and machines run, and who is behind. */
 export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
-  const [period, setPeriod] = useState<Period>("90");
+  const [period, setPeriod] = useState<Period>(DEFAULT_PERIOD);
   const [user, setUser] = useState("");
   const [tool, setTool] = useState("");
   const [chosen, setChosen] = useState<{ agent: string; version: string } | null>(null);
@@ -56,6 +58,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
       <label>
         Period
         <select value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
+          <option value="7">Last 7 days</option>
           <option value="30">Last 30 days</option>
           <option value="90">Last 90 days</option>
           <option value="all">All time</option>
@@ -163,7 +166,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
         <ByAgent agents={data.agents} chosen={chosen} onChoose={setChosen} />
       )}
       <Machines inventory={data} columns={columns} chosen={chosen} showUsers={showUsers} onClear={() => setChosen(null)} />
-      <Timeline token={token} filters={filters} agents={columns} agentsOf={data.agents} daily={period === "30"} onSignOut={onSignOut} />
+      <Timeline token={token} filters={filters} agents={columns} agentsOf={data.agents} daily={byDay(period)} onSignOut={onSignOut} />
       <Changes events={data.events} machines={data.machines} showUsers={showUsers} />
       </div>
     </>
