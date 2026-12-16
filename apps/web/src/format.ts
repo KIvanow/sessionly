@@ -335,7 +335,6 @@ export function keptAges(checkpoints: readonly RewriteCheckpoint[] | null | unde
   });
 }
 
-/** "github.com/acme/web" -> "acme/web"; "~/src/thing" -> "src/thing" */
 /**
  * A session's calls by tool, the most called first: `failed` those that
  * failed, which add up to the session's own count of failures; `unfinished`
@@ -358,6 +357,7 @@ export function toolRows(
   return [...rows.values()].sort((a, b) => b.calls - a.calls);
 }
 
+/** "github.com/acme/web" -> "acme/web"; "~/src/thing" -> "src/thing" */
 export function repoName(repo: string | null): string {
   if (!repo) return "–";
   if (repo === "~") return "home directory";

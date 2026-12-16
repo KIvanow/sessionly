@@ -226,13 +226,6 @@ export type StoreResult = {
 };
 
 /**
- * Store one session, replacing an earlier upload of the same session.
- * `stored` is false when what the server has was kept instead, or when the
- * person has stopped the repository (then a copy of theirs is removed).
- * Someone who was removed refuses the upload.
- */
-/** True for what a pull request's number can be: a whole number that the database's integer holds. */
-/**
  * What a session cost, as it is kept: none for a partial estimate that
  * priced nothing. An older collector sent that for a session all on models
  * without a known price, as $0.00, and Codex's priced a response that used
@@ -245,8 +238,15 @@ function costOf(s: NonNullable<Upload["session"]>): number | null {
   return pricedNothing ? null : usd;
 }
 
+/** True for what a pull request's number can be: a whole number that the database's integer holds. */
 const isPullNumber = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 2_147_483_647;
 
+/**
+ * Store one session, replacing an earlier upload of the same session.
+ * `stored` is false when what the server has was kept instead, or when the
+ * person has stopped the repository (then a copy of theirs is removed).
+ * Someone who was removed refuses the upload.
+ */
 export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, { copy = false }: { copy?: boolean } = {}): Promise<StoreResult> {
   // Of the files it names, the repository's: an older collector sent the others too.
   const upload = withinRepository(sent);
@@ -806,14 +806,15 @@ const SPENT_ON = `CROSS JOIN LATERAL (
   ) spent_on`;
 
 /**
- * The figures of a group that are money: in a summary by day, each day has
- * its part of them. With them, the sessions whose cost is a floor: by day,
- * those with a part of their cost on it, as the day's cost is then a floor.
+ * The figures of a group that a summary by day spreads over the days spent
+ * on: its money, each day its part of it, and the sessions whose cost is a
+ * floor, by day those with a part of their cost on it, as the day's cost is
+ * then a floor.
  */
-const MONEY = ["cost_usd", "in_pr_usd", "closed_unmerged_usd", "cost_usd_active", "sessions_with_cost_partial"] as const;
+const SPREAD_BY_DAY = ["cost_usd", "in_pr_usd", "closed_unmerged_usd", "cost_usd_active", "sessions_with_cost_partial"] as const;
 
 /** Those figures, as `TOTAL_COLUMNS` has them, for a session's part of them on a day. */
-const MONEY_COLUMNS = `
+const SPREAD_COLUMNS = `
   coalesce(sum(greatest(cost_usd, 0) * spent_on.part), 0) AS cost_usd,
   coalesce(sum(${IN_LIVE} * spent_on.part), 0) AS in_pr_usd,
   coalesce(sum(least(charged.in_closed, greatest(coalesce(cost_usd, 0), 0) - ${IN_LIVE}) * spent_on.part), 0) AS closed_unmerged_usd,
@@ -833,18 +834,18 @@ async function spreadByDay(
   where: { sql: string; params: unknown[] },
 ): Promise<Record<string, unknown>[]> {
   const spent = await db.query<Record<string, unknown>>(
-    `SELECT spent_on.day AS key, ${MONEY_COLUMNS} FROM sessions ${CHARGED} ${SPENT_ON} ${where.sql} GROUP BY 1`,
+    `SELECT spent_on.day AS key, ${SPREAD_COLUMNS} FROM sessions ${CHARGED} ${SPENT_ON} ${where.sql} GROUP BY 1`,
     where.params,
   );
   const byDay = new Map(groups.map((g) => [String(g.key), g]));
-  for (const g of groups) for (const f of MONEY) g[f] = 0;
+  for (const g of groups) for (const f of SPREAD_BY_DAY) g[f] = 0;
   for (const row of spent) {
     let day = byDay.get(String(row.key));
     if (!day) {
       day = { key: row.key };
       byDay.set(String(row.key), day);
     }
-    for (const f of MONEY) day[f] = row[f];
+    for (const f of SPREAD_BY_DAY) day[f] = row[f];
   }
   return [...byDay.values()].sort((a, b) => String(a.key).localeCompare(String(b.key)));
 }

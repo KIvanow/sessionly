@@ -179,8 +179,12 @@ test("what was kept at a fixed age, and of how many sessions", () => {
   assert.equal(f.keptAt(few), "too few");
   assert.equal(f.keptAt({ ...few, sessions_reached: 10 }), "89%");
   assert.equal(f.keptOf(few), "3 of 40 sessions");
-  // no session at all: nothing to say it is of
-  assert.equal(f.keptOf({ sessions_reached: 0, sessions_total: 0 }), "");
+  // no session at all: the cell reads as a dash, with nothing to say it is of
+  const nothing = { lines_added: 0, lines_surviving: 0, sessions_reached: 0, sessions_total: 0 };
+  assert.equal(f.keptAt(nothing) + f.keptOf(nothing), "–");
+  const noOutcomes = { sessions_reached: 0, sessions_total: 0, sessions_with_fix: 0, sessions_reverted: 0 } as any;
+  assert.equal(f.fixedAt(noOutcomes) + f.keptOf(noOutcomes), "–");
+  assert.equal(f.revertedAt(noOutcomes) + f.keptOf(noOutcomes), "–");
 });
 
 test("the dashboard's least number of sessions and pull requests for a share is the comparison's", () => {

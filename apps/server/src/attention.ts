@@ -49,7 +49,7 @@ function outliers<T extends { cost_usd: number }>(
   items: T[],
   floor: number,
   times: number,
-  shape: (item: T, median: number) => T,
+  shape: (item: T, median: number | null) => T,
 ): SpendOutliers<T> {
   const middle = median(items.map((i) => i.cost_usd));
   const threshold = middle === null ? null : Math.max(floor, times * middle);
@@ -60,12 +60,12 @@ function outliers<T extends { cost_usd: number }>(
     median_usd: middle,
     threshold_usd: threshold,
     over: over.length,
-    top: over.slice(0, SHOWN).map((i) => shape(i, middle!)),
+    top: over.slice(0, SHOWN).map((i) => shape(i, middle)),
   };
 }
 
-// Over a median of nothing there is no multiple to say.
-const timesOf = (cost: number, middle: number) => (middle > 0 ? hundredths(cost / middle) : 0);
+// Over no median, or a median of nothing, there is no multiple to say.
+const timesOf = (cost: number, middle: number | null) => (middle !== null && middle > 0 ? hundredths(cost / middle) : 0);
 
 export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRow[] }): Attention {
   // A session with no cost figure has none to compare; a cost below nothing counts as none.
