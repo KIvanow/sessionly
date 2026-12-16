@@ -159,7 +159,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
           </p>
         </section>
       ) : (
-        <ByAgent agents={data.agents} machines={data.machines} chosen={chosen} onChoose={setChosen} />
+        <ByAgent agents={data.agents} chosen={chosen} onChoose={setChosen} />
       )}
       <Machines inventory={data} columns={columns} chosen={chosen} showUsers={showUsers} onClear={() => setChosen(null)} />
       <Timeline token={token} filters={filters} agents={columns} agentsOf={data.agents} daily={period === "30"} onSignOut={onSignOut} />
@@ -172,12 +172,10 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
 /** Each agent's newest version and every version seen, newest first. Choosing one narrows the machines to it. */
 function ByAgent({
   agents,
-  machines,
   chosen,
   onChoose,
 }: {
   agents: InventoryAgent[];
-  machines: InventoryMachine[];
   chosen: { agent: string; version: string } | null;
   onChoose: (chosen: { agent: string; version: string } | null) => void;
 }) {
@@ -196,13 +194,8 @@ function ByAgent({
             {a.newest ? (
               <>
                 Newest seen: <strong>{a.newest}</strong>
-                {a.newest_first_seen && `, first ${relative(a.newest_first_seen)}`}, on {count(a.newest_seen_by)} {a.newest_seen_by === 1 ? "person's machine" : "people's machines"}
+                {a.newest_first_seen && `, first ${relative(a.newest_first_seen)}`}, by {count(a.newest_seen_by)} {a.newest_seen_by === 1 ? "person" : "people"}
               </>
-            ) : a.versions.length > 0 && !machines.some((m) => m.runtime !== "cloud" && installOf(m, a.agent)) ? (
-              // Newest is of people's machines: what a platform runs is its choice, and measured against nothing.
-              "Run only in the cloud here, where the platform chooses the version."
-            ) : a.versions.length > 0 && !machines.some((m) => m.runtime !== "cloud" && installOf(m, a.agent)?.version) ? (
-              "No version recorded on people's machines. Those listed are of the cloud, where the platform chooses."
             ) : a.versions.length > 0 ? (
               "None of its versions can be put in order."
             ) : (

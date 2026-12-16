@@ -18,8 +18,8 @@ sees their own machines, measured against their own sessions only.
 
 - **Summary:** agents in use, people, machines, how many agents on machines are behind, and how
   many sessions recorded no version.
-- **Versions by agent:** the newest version seen for each agent, when it was first seen and on
-  how many people's machines, then every version seen with its sessions and people, newest
+- **Versions by agent:** the newest version seen for each agent, when it was first seen and by
+  how many people, then every version seen with its sessions and people, newest
   first. Choosing a version narrows the machines below to those on it now.
 - **Machines:** a row for each person's machine and one for all of a person's cloud sessions,
   with a cell for each agent: the version it is on, how it stands, how many sessions it had on
@@ -51,8 +51,9 @@ admins and viewers, by person apply to all of it.
 How to read it:
 
 - **Newest means newest seen here.** Sessionly asks nobody which versions exist: the newest is
-  the newest one a session of your team ran on, on a person's machine. If nobody has updated,
-  nobody is behind. A version only cloud sessions ran is listed and not measured against.
+  the newest one a session of your team ran on, on a person's machine or in the cloud. If
+  nobody has updated, nobody is behind. A cloud session's version is the platform's choice, so
+  the cloud is never behind, but a newer version it ran puts people's machines behind it.
 - **The version is the one a session started on**, and a machine is on the version of its last
   session that names one.
 - **A filter changes the answer, not only the list.** Standings are worked out from the sessions

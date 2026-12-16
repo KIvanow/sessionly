@@ -172,7 +172,7 @@ function direction(from: string, to: string): VersionEvent["direction"] {
 }
 
 /**
- * The versions of an agent seen on people's machines that can be put in
+ * The versions of an agent seen, on people's machines and in the cloud, that can be put in
  * order, each once (however it is written) with the sessions on it and
  * when the first of them was seen, in no order. What an agent on a machine
  * is measured against is from these.
@@ -221,15 +221,14 @@ function inventoryOf(
   const agents: InventoryAgent[] = [...byAgent].sort(([a], [b]) => (a < b ? -1 : 1)).map(([agent, of]) => {
     const byVersion = new Map<string, Seen[]>();
     for (const s of of) if (s.version !== "") into(byVersion, s.version, s);
-    // On people's machines only: a platform's version may be one nobody can install.
+    // Of cloud sessions too: a version a platform ran is one there is.
     const rungs: Ladder = [];
     for (const [text, on] of byVersion) {
       const version = parsed(text);
-      const local = on.filter((s) => !s.cloud);
-      if (!version || !local.length) continue;
+      if (!version) continue;
       const same = rungs.find((rung) => compareVersions(rung.version, version) === 0);
-      if (same) same.on.push(...local);
-      else rungs.push({ version, on: local, first_seen: "" });
+      if (same) same.on.push(...on);
+      else rungs.push({ version, on: [...on], first_seen: "" });
     }
     for (const rung of rungs) rung.first_seen = earliest(rung.on.map((s) => s.first_seen));
     ladders.set(agent, rungs);

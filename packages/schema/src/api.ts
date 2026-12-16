@@ -441,10 +441,10 @@ export interface InventoryAgent {
   /** `claude-code`, `cursor`, `grok`, `codex` or `opencode`. */
   agent: string;
   /**
-   * The newest version seen on a person's machine, which the others are
-   * measured against: of releases, or of versions from before a release
-   * where there is no other. Null where none can be put in order. Not of
-   * every version there is: of those these sessions ran on.
+   * The newest version seen, on a person's machine or in the cloud, which
+   * the others are measured against: of releases, or of versions from
+   * before a release where there is no other. Null where none can be put in
+   * order. Not of every version there is: of those these sessions ran on.
    */
   newest: string | null;
   newest_first_seen: string | null;
@@ -491,7 +491,7 @@ export interface InventoryInstall {
   /** The version the last session that names one started on; null where none does. */
   version: string | null;
   status: InstallStatus;
-  /** How many newer versions were seen on people's machines; null where it cannot be told, or is not asked (cloud). */
+  /** How many newer versions were seen, on people's machines or in the cloud; null where it cannot be told, or is not asked (cloud). */
   behind_by: number | null;
   /** The first and last sessions on this version, on this machine, and how many there were: however the version is written. */
   first_seen: string;

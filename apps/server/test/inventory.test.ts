@@ -249,7 +249,7 @@ test("a machine is behind once any newer version has been there to take, and in 
   assert.deepEqual(odds.events.map((e) => [e.from, e.to]), [["1.0.70", "1.0.77"]]);
 });
 
-test("a cloud session's version is its platform's: shown, never behind, and no measure for the rest", async () => {
+test("a cloud session's version is its platform's: shown, never behind, and among the newest", async () => {
   const t = await team("inv-cloud");
   await put(t.ann, upload("claude-code", "local", "2.1.298", { days: 20 }));
   await put(t.ann, upload("claude-code", "c-old", "2.0.1", { days: 15, cloud: true }));
@@ -259,12 +259,13 @@ test("a cloud session's version is its platform's: shown, never behind, and no m
   const all = await inventory(t.admin, "?grace_days=0");
   assert.deepEqual(standings(all), {
     "ann/cloud claude-code": ["2.9.0", "cloud", null],
-    "ann/m1 claude-code": ["2.1.298", "current", 0],
+    // a version a cloud session ran is one there is to take
+    "ann/m1 claude-code": ["2.1.298", "behind", 1],
     "bob/cloud claude-code": ["2.0.1", "cloud", null],
   });
-  assert.deepEqual(all.machines.map((m) => m.runtime), ["cloud", null, "cloud"]);
+  assert.deepEqual(all.machines.map((m) => m.runtime), [null, "cloud", "cloud"]);
   const [claude] = all.agents;
-  assert.deepEqual([claude!.newest, claude!.newest_seen_by], ["2.1.298", 1]);
+  assert.deepEqual([claude!.newest, claude!.newest_first_seen, claude!.newest_seen_by], ["2.9.0", ago(10), 1]);
   // seen all the same
   assert.deepEqual(claude!.versions.map((v) => [v.version, v.sessions, v.people, v.machines]), [
     ["2.9.0", 1, 1, 1],
@@ -274,10 +275,10 @@ test("a cloud session's version is its platform's: shown, never behind, and no m
   // and no change of anyone's
   assert.deepEqual(all.events, []);
   assert.deepEqual(install(all, "ann/cloud", "claude-code").previous_version, null);
-  // an agent seen in the cloud alone has no newest
+  // an agent seen in the cloud alone has its newest there
   await put(t.bob, upload("codex", "c-codex", "0.169.0", { days: 1, cloud: true }));
   const codex = (await inventory(t.admin)).agents.find((a) => a.agent === "codex")!;
-  assert.deepEqual([codex.newest, codex.versions.length], [null, 1]);
+  assert.deepEqual([codex.newest, codex.versions.length], ["0.169.0", 1]);
 });
 
 test("a version from before a release is not the newest, and one that cannot be put in order is said to be so", async () => {
