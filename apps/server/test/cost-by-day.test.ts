@@ -64,6 +64,15 @@ test("what a session spent on each day is kept beside its payload, and nothing w
   assert.deepEqual(await readCostByDay(db), { read: 0, failed: 0 });
 });
 
+test("a summary's groups, the days they were spent on and its total are read as of one moment", async () => {
+  const asked: (boolean | undefined)[] = [];
+  const watched: Db = { ...db, asOrg: (org, fn, options) => (asked.push(options?.snapshot), db.asOrg(org, fn, options)) };
+  const token = await tokenFor(db, { email: "boss@example.com", role: "admin" });
+  const response = await createApp(watched).request("/api/v1/summary?by=day", { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(asked, [true]);
+});
+
 test("sessions from before what they spent on each day was kept are of the day they started until it is read", async (t) => {
   const fresh = await testDbUrl();
   const folder = fresh === "memory://" ? mkdtempSync(join(tmpdir(), "sessionly-days-")) : undefined;
