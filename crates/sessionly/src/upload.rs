@@ -1020,22 +1020,31 @@ pub fn session_excluded(session: &Session, ran_in: Option<&str>, rules: &[String
 /// The repository `text` names, as a server files sessions.
 ///
 /// A directory that exists is the repository it is in: the origin remote,
-/// if it has one, otherwise the path shortened to `~/…`. Anything else is
+/// if it has one, otherwise the path shortened to `~/…`. A home directory
+/// kept in git is none: a folder in it is named by its path. Anything else is
 /// already a name, such as `github.com/owner/name` or `~/Documents`.
 pub fn repository_name(text: &str) -> Result<String> {
-    let path = expand_home(text.trim());
+    name_in(text, crate::paths::home_dir().as_deref())
+}
+
+/// `repository_name` with `home` the home directory.
+fn name_in(text: &str, home: Option<&std::path::Path>) -> Result<String> {
+    let path = expand_home(text.trim(), home);
     let resolved = if path.is_dir() {
         // `.` and `Documents` are directories too: named from the root of
         // the file system, as sessions are, or they would match none.
         let path = absolute(&path);
-        let root = crate::git::repo_root(&path).unwrap_or(path);
-        if let Some(remote) = crate::git::origin_remote(&root) {
+        // A home directory kept in git is no repository, as a session's is
+        // worked out: a folder in it is named by its path.
+        let repo = crate::normalize::repo_of(&path, home, false);
+        if let Some(remote) = repo.as_deref().and_then(crate::git::origin_remote) {
             remote
         } else {
+            let root = repo.unwrap_or(path);
             // The directory the command runs in is named as the file system
             // knows it, which need not be how the home directory is named
             // (on macOS `/var` is a link to `/private/var`): both are tried.
-            let home = crate::paths::home_dir();
+            let home = home.map(std::path::Path::to_path_buf);
             let real = home.as_deref().and_then(|dir| dir.canonicalize().ok());
             let root = root.to_string_lossy();
             [home, real]
@@ -1087,12 +1096,12 @@ fn absolute(path: &std::path::Path) -> std::path::PathBuf {
 /// `~/…` and `~` from the home directory. Anything else is used as given,
 /// so a name like `github.com/owner/name` is not looked up as a path
 /// unless that path exists.
-fn expand_home(text: &str) -> std::path::PathBuf {
-    let Some(home) = crate::paths::home_dir() else {
+fn expand_home(text: &str, home: Option<&std::path::Path>) -> std::path::PathBuf {
+    let Some(home) = home else {
         return std::path::PathBuf::from(text);
     };
     if text == "~" {
-        return home;
+        return home.to_path_buf();
     }
     text.strip_prefix("~/")
         .map(|rest| home.join(rest))
@@ -2584,5 +2593,54 @@ mod repo_rules {
         assert!(repository_name("has\u{85}a control").is_err());
         assert!(repository_name(&"😀".repeat(1024)).is_ok());
         assert!(repository_name(&"😀".repeat(1025)).is_err());
+    }
+
+    #[test]
+    fn a_folder_of_a_home_directory_kept_in_git_is_named_by_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(home.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+        };
+        git(&["init", "--quiet", "--initial-branch", "main"]);
+        git(&["remote", "add", "origin", "git@github.com:ann/dotfiles.git"]);
+        let downloads = home.path().join("Downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        // That remote is everything in the home directory: sessions in a
+        // folder of it are filed under no repository, and stopped by the folder.
+        assert_eq!(
+            name_in(&downloads.to_string_lossy(), Some(home.path())).unwrap(),
+            "~/Downloads"
+        );
+        assert_eq!(
+            name_in("~/Downloads", Some(home.path())).unwrap(),
+            "~/Downloads"
+        );
+        // A clone in it is its own repository, named by its remote.
+        let clone = downloads.join("web");
+        std::fs::create_dir(&clone).unwrap();
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["init", "--quiet", "--initial-branch", "main"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["remote", "add", "origin", "git@github.com:acme/web.git"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            name_in(&clone.to_string_lossy(), Some(home.path())).unwrap(),
+            "github.com/acme/web"
+        );
     }
 }

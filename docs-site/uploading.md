@@ -43,7 +43,8 @@ sessionly disconnect                               # stop uploading, forget the 
 
 - `sessionly exclude ~/Documents` stops that repository and deletes the sessions you already
   submitted from it. A directory is named by its origin remote when it has one, otherwise by
-  its `~/…` path. A session in no repository is stopped by the folder it ran in. Outside your
+  its `~/…` path. A home directory kept in git is no repository, as for sessions: a folder in
+  it (`~/Downloads`) is named by its path, not that remote. A session in no repository is stopped by the folder it ran in. Outside your
   home directory (`/tmp/…`, `/srv/web`) that folder, and a checkout's, is not sent from your
   machine, so only `sessionly upload` can tell: it does, before sending, and a session
   the server already has from there is not deleted by stopping it. A path also covers folders inside it (`~/Downloads` stops

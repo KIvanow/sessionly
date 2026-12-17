@@ -180,7 +180,7 @@ fn add_local_context(
 /// directory (`home`) in git: that is no repository an agent is at work in,
 /// it is everything, and a session in `~/Downloads` is in none. In a sandbox
 /// (`sandbox`) the home directory may well be the checkout.
-fn repo_of(cwd: &Path, home: Option<&Path>, sandbox: bool) -> Option<PathBuf> {
+pub(crate) fn repo_of(cwd: &Path, home: Option<&Path>, sandbox: bool) -> Option<PathBuf> {
     let real = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     crate::git::repo_root(cwd)
         .filter(|root| sandbox || home.is_none_or(|home| real(home) != real(root)))
