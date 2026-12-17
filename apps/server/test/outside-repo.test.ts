@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { REWRITTEN_BELOW } from "@sessionly/schema";
 import { createApp } from "../src/app.ts";
-import { keepWithinRepository, migrationAt, openDb, type Db, type Queryable } from "../src/db.ts";
+import { checkedRow, keepWithinRepository, migrationAt, openDb, type Db, type Queryable } from "../src/db.ts";
 import { outsideRepo, withinRepository } from "../src/within-repo.ts";
 import { testDb, testDbUrl, tokenFor } from "./helpers.ts";
 
@@ -449,6 +449,28 @@ test("what a server from before this writes beside it is looked at again, and fi
     [JSON.stringify({ session: { cost: { total_usd: 0, source: "partial_estimate" }, usage: [{ model: "y", requests: 1, estimated_cost_usd: 0.5 }] } })],
   );
   assert.deepEqual(await row("priced"), { repo: "github.com/acme/web", cwd: "~/src/web", cost_usd: 0, paths_checked: null });
+});
+
+test("an export of a session not looked at yet keeps the checkpoints it would keep, as text or as an object", () => {
+  const checkpoint = { added: 2854, surviving: 8, measured_at: "2026-11-17T10:30:00Z", age_seconds: 7 * 86_400, ended_at: "2026-11-10T10:30:00Z" };
+  const onBasis = { added: 5, surviving: 5, measured_at: "2026-11-11T10:30:00Z", age_seconds: 86_400, ended_at: checkpoint.ended_at, basis: 2 };
+  const repo = { root: "~/src/web", remote: "github.com/acme/web", branch: "main" };
+  const column = { "1d": onBasis, "7d": checkpoint };
+  // The payload as this server left it, and the old checkpoint beside it alone; and one that has both.
+  const beside = { session: { repo }, checkpoints: [{ checkpoint: "1d", ...onBasis }] };
+  const both = { session: { repo }, checkpoints: [{ checkpoint: "1d", ...onBasis }, { checkpoint: "7d", ...checkpoint }] };
+  const json = (value: unknown) => (typeof value === "string" ? JSON.parse(value) : value);
+  for (const asText of [true, false]) {
+    const row = (payload: object) => ({
+      session_id: "s", paths_checked: null,
+      checkpoints: asText ? JSON.stringify(column) : column,
+      payload: asText ? JSON.stringify(payload) : payload,
+    });
+    const b = checkedRow(row(beside));
+    assert.deepEqual([typeof b.checkpoints, json(b.checkpoints), json(b.payload)], [asText ? "string" : "object", { "1d": onBasis }, beside], `beside ${asText}`);
+    const o = checkedRow(row(both));
+    assert.deepEqual([typeof o.checkpoints, json(o.checkpoints), json(o.payload).checkpoints], [asText ? "string" : "object", { "1d": onBasis }, beside.checkpoints], `both ${asText}`);
+  }
 });
 
 test("a checkpoint a server from before kept without what it was measured on is kept where a collector from 0.14.0 measured it", async (t) => {

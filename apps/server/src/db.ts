@@ -8,7 +8,7 @@ import pg from "pg";
 import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
-import { CHECKPOINT_BASIS, COUNTED_ON, mergeOutcomes, storedNow } from "./sessions.ts";
+import { CHECKPOINT_BASIS, COUNTED_ON, mergeOutcomes, ofBasis, storedNow } from "./sessions.ts";
 import { FROM_ROOT, GOES_UP, OUTSIDE_REPO } from "./within-repo.ts";
 
 /** Anything a statement can be sent to. */
@@ -1793,12 +1793,18 @@ export function checkedRow(row: Record<string, unknown>): Record<string, unknown
   const before = ((typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) ?? {}) as Upload;
   const after = storedNow(before);
   const set = keptColumns(before, after);
-  if (!("payload" in set)) return row;
+  // Those kept of `CHECKPOINT_BASIS`, whether the payload changes or not (`checkpointsOnBasis`), or those
+  // its payload keeps where it does, each as the row holds them.
+  const column = (typeof row.checkpoints === "string" ? JSON.parse(row.checkpoints) : row.checkpoints) ?? {};
+  const left =
+    "checkpoints" in set
+      ? JSON.parse(set.checkpoints as string)
+      : Object.fromEntries(Object.entries(column).filter(([, c]) => ofBasis(c, before.session?.collector_version)));
   return {
     ...row,
     ...set,
-    payload: typeof row.payload === "string" ? set.payload : after,
-    ...("checkpoints" in set ? { checkpoints: typeof row.checkpoints === "string" ? set.checkpoints : {} } : {}),
+    ...("payload" in set ? { payload: typeof row.payload === "string" ? set.payload : after } : {}),
+    ...(row.checkpoints == null ? {} : { checkpoints: typeof row.checkpoints === "string" ? JSON.stringify(left) : left }),
   };
 }
 
