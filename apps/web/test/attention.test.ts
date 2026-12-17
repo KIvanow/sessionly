@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Attention, SpendOutliers } from "@sessionly/schema";
-import { costMark, hasAttention, notListed, spendRule, timesMedian } from "../src/attention.ts";
+import { attentionFailed, costMark, current, hasAttention, notListed, spendRule, timesMedian } from "../src/attention.ts";
 
 const none = <T,>(floor: number, times: number): SpendOutliers<T> => ({
   floor_usd: floor, times_median: times, median_usd: 3.5, threshold_usd: 35, over: 0, top: [],
@@ -39,6 +39,17 @@ test("an estimate, and a cost some requests are missing from, are marked", () =>
   assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: false }), { cost: "~$923.00", note: "estimate" });
   assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: true }), { cost: "at least ~$923.00", note: "estimate; some requests have no price" });
   assert.deepEqual(costMark({ cost_usd: 64, estimated: false, partial: true }), { cost: "at least $64.00", note: "some requests have no price" });
+});
+
+test("what was loaded for another scope is not shown while this one's loads", () => {
+  const loaded = { data: quiet, dataPath: "/attention?period=30d" };
+  assert.equal(current(loaded, "/attention?period=30d"), quiet);
+  assert.equal(current(loaded, "/attention?period=7d"), null);
+  assert.equal(current({ data: null, dataPath: "/attention?period=7d" }, "/attention?period=7d"), null);
+});
+
+test("a section that could not be loaded says so", () => {
+  assert.equal(attentionFailed("The server could not be reached."), "Needs attention could not be loaded: The server could not be reached.");
 });
 
 test("how many more there are than are listed", () => {

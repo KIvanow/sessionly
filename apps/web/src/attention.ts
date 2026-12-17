@@ -7,6 +7,19 @@ export function hasAttention(a: Attention): boolean {
   return a.unpriced_models.length > 0 || a.sessions.over > 0 || a.days.over > 0;
 }
 
+/**
+ * What was loaded, only where it was loaded for `path`: while another
+ * scope's loads, the last one's is kept, and is not this one's.
+ */
+export function current<T>(loaded: { data: T | null; dataPath: string | null }, path: string): T | null {
+  return loaded.dataPath === path ? loaded.data : null;
+}
+
+/** What the section says in its place when it could not be loaded. */
+export function attentionFailed(error: string): string {
+  return `Needs attention could not be loaded: ${error}`;
+}
+
 /** When a session, or a day, is listed, with the figures it was worked out from here. */
 export function spendRule(rule: SpendOutliers<unknown>, what: "session" | "day"): string {
   const said = `A ${what} is listed when it cost at least ${rule.times_median} times the median ${what} here`;
