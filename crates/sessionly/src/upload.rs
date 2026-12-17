@@ -323,13 +323,17 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
         .collect();
     let home = paths.home;
     // The repository root and working directory are only shortened to `~/…`:
-    // relative to the repository they would both be ".". Where it ran is sent
-    // only in the repository's checkout or under the home directory: anywhere
-    // else (a scratch directory in `/tmp`, whose name may hold the user's
-    // name and the repository's folder) it is no place of the repository's.
-    s.cwd = s.cwd.as_deref().and_then(|p| ran_in(p, paths.root, home));
+    // relative to the repository they would both be ".". On a person's
+    // machine they are sent only under the home directory: anywhere else (a
+    // scratch directory in `/tmp`, whose name may hold the user's name and
+    // the repository's folder, or a checkout in one) the checkout goes by its
+    // folder's name, and where it ran not at all. A cloud sandbox holds
+    // nothing of the person's: there both go as they are, so that a server
+    // can tell where it ran (its tokens cannot read the stop rules).
+    let cloud = s.runtime.is_some() || s.machine_id == crate::runtime::CLOUD_MACHINE_ID;
+    s.cwd = s.cwd.as_deref().and_then(|p| ran_in(p, home, cloud));
     if let Some(repo) = &mut s.repo {
-        repo.root = relative_path(&repo.root, None, home);
+        repo.root = checkout_of(&repo.root, home, cloud);
     }
 
     if content == Content::Metadata {
@@ -352,12 +356,31 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
 }
 
 /// The directory a session ran in as it is sent: shortened to `~/…` under
-/// the home directory, and as it is in the repository's checkout elsewhere;
-/// anywhere else, none.
-fn ran_in(cwd: &str, root: Option<&str>, home: Option<&str>) -> Option<String> {
+/// the home directory, and anywhere else none, but in the cloud.
+fn ran_in(cwd: &str, home: Option<&str>, cloud: bool) -> Option<String> {
     let short = relative_path(cwd, None, home);
-    let in_checkout = root.is_some_and(|root| !outside(&relative_path(cwd, Some(root), None)));
-    (in_checkout || short == "~" || short.starts_with("~/")).then_some(short)
+    (cloud || under_home(&short)).then_some(short)
+}
+
+/// A repository's checkout as it is sent: shortened to `~/…` under the home
+/// directory, and anywhere else by its folder's name only (`wt`), but in the
+/// cloud.
+fn checkout_of(root: &str, home: Option<&str>, cloud: bool) -> String {
+    let short = relative_path(root, None, home);
+    if cloud || under_home(&short) {
+        return short;
+    }
+    let name = root
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    name.to_string()
+}
+
+/// Whether a path as `relative_path` has it is the home directory or in it.
+fn under_home(short: &str) -> bool {
+    short == "~" || short.starts_with("~/")
 }
 
 /// The latest rewrite measurement of a session, with paths as in the
@@ -813,14 +836,15 @@ mod tests {
         assert_eq!(ran("/tmp/x", None), None);
         assert_eq!(ran(r"D:\scratch", None), None);
         assert_eq!(ran("/srv/web-old", Some("/srv/web")), None);
-        // In the repository's checkout, as its folder is sent; under the home directory, as `~/…`.
+        // A checkout outside the home directory may be in one too: neither
+        // it nor a directory in it is sent.
+        assert_eq!(ran("/srv/web/sub", Some("/srv/web")), None);
+        let wt = format!("{scratch}/wt");
+        assert_eq!(ran(&wt, Some(&wt)), None);
+        // Under the home directory, as `~/…`.
         assert_eq!(
-            ran("/srv/web/sub", Some("/srv/web")).as_deref(),
-            Some("/srv/web/sub")
-        );
-        assert_eq!(
-            ran("/srv/web", Some("/srv/web")).as_deref(),
-            Some("/srv/web")
+            ran("/home/ann/src/web/sub", Some("/home/ann/src/web")).as_deref(),
+            Some("~/src/web/sub")
         );
         assert_eq!(
             ran("/home/ann/Downloads", None).as_deref(),
@@ -838,6 +862,76 @@ mod tests {
         assert_eq!(
             redact_at_home(&s, Content::Local).cwd.as_deref(),
             Some(scratch)
+        );
+    }
+
+    #[test]
+    fn a_checkout_outside_the_home_directory_is_sent_by_its_name_only() {
+        let checkout = |root: &str, remote: Option<&str>| {
+            let s = Session {
+                cwd: Some(root.into()),
+                repo: Some(Repo {
+                    root: root.into(),
+                    remote: remote.map(String::from),
+                    branch: Some("main".into()),
+                }),
+                ..local_record()
+            };
+            redact_at_home(&s, Content::Metadata).repo.unwrap()
+        };
+        let wt = "/tmp/claude-1000/-home-ann-projects-web/0f3c/scratchpad/wt";
+        let repo = checkout(wt, None);
+        assert_eq!((repo.root.as_str(), repo.remote), ("wt", None));
+        let repo = checkout(wt, Some("github.com/acme/web"));
+        assert_eq!(
+            (repo.root.as_str(), repo.remote.as_deref()),
+            ("wt", Some("github.com/acme/web"))
+        );
+        assert_eq!(checkout(r"D:\code\web", None).root, "web");
+        assert_eq!(checkout("/home/ann/src/web", None).root, "~/src/web");
+        assert_eq!(checkout("/home/ann", None).root, "~");
+        // Kept on the machine: as it was.
+        let s = Session {
+            repo: Some(Repo {
+                root: wt.into(),
+                ..Default::default()
+            }),
+            ..local_record()
+        };
+        assert_eq!(redact_at_home(&s, Content::Local).repo.unwrap().root, wt);
+    }
+
+    #[test]
+    fn a_cloud_session_sends_where_it_ran_wherever_that_is() {
+        let ran = |cwd: &str, root: &str| {
+            let s = Session {
+                machine_id: crate::runtime::CLOUD_MACHINE_ID.into(),
+                runtime: Some(Runtime {
+                    kind: RuntimeKind::Cloud,
+                    id: Some("cse_1".into()),
+                }),
+                cwd: Some(cwd.into()),
+                repo: Some(Repo {
+                    root: root.into(),
+                    ..Default::default()
+                }),
+                ..local_record()
+            };
+            let sent = redact_at_home(&s, Content::Metadata);
+            (sent.cwd, sent.repo.unwrap().root)
+        };
+        assert_eq!(
+            ran("/tmp/notes", "/workspace"),
+            (Some("/tmp/notes".into()), "/workspace".into())
+        );
+        assert_eq!(
+            ran("/workspace/sub", "/workspace"),
+            (Some("/workspace/sub".into()), "/workspace".into())
+        );
+        // a sandbox whose home directory is the checkout
+        assert_eq!(
+            ran("/home/ann/sub", "/home/ann"),
+            (Some("~/sub".into()), "~".into())
         );
     }
 

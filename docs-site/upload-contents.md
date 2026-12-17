@@ -32,12 +32,17 @@ counts on your machine.
 Before a record leaves the machine:
 
 - **Paths are made relative** to the repository. The working directory and the repository's
-  folder are only shortened to `~/…`, so outside the home directory (`/srv/…`, `/workspace`)
-  they are sent as they are. No absolute path under your home directory is sent.
-- **The working directory is sent only where it is the repository's or yours:** in the
-  repository's checkout, or under the home directory. A session that ran anywhere else (a
-  scratch directory in `/tmp`, whose name can hold your user name and the repository's folder)
-  is sent with none.
+  folder are only shortened to `~/…`. No absolute path under your home directory is sent.
+- **The working directory and the repository's folder are sent only under the home
+  directory.** Anywhere else (a scratch directory in `/tmp`, whose name can hold your user
+  name and the repository's folder, or a checkout or worktree in one, or `/srv/web`) the
+  working directory is not sent, and the repository's folder is sent by its last name only
+  (`wt`, `web`): the remote, when there is one, still names the repository. Stopping a
+  repository on your machine still goes by its full path (see
+  [Stopping a repository](uploading.md#stopping-a-repository)).
+- **A cloud session's are sent as they are** (`/workspace`, `/tmp/notes`, and `~/…` under the
+  sandbox's home directory): a sandbox holds nothing of yours, and the server needs where it
+  ran to stop it, since an environment's token cannot read what you stopped.
 - **Only the repository's files are sent.** A file outside the repository and its worktrees
   (a scratch file in `/tmp`, a plan in Claude Code's scratchpad, a note in `~/Downloads`, your
   own `~/.claude/CLAUDE.md`) is left out of the files, the rewrite figures and the instruction
@@ -79,7 +84,7 @@ Before a record leaves the machine:
 
 | Level | What is sent |
 |---|---|
-| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (in the repository or the home directory only) and repository folder (as `~/…` under the home directory), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
+| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (under the home directory only, as `~/…`) and repository folder (as `~/…` under the home directory, by its last name elsewhere; both as they are for a cloud session), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
 | `previews` | The above, plus the 200-character previews and the hashes. A preview can contain anything you typed or ran, including secrets. |
 
 **Line hashes are a separate switch, off by default.** `sessionly settings --line-hashes on`
