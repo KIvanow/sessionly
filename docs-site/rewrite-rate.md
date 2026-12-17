@@ -68,8 +68,7 @@ as the machine: an upload that brings none, from a machine whose ledger was rebu
 away, and one of a session that has another end now drops them. It keeps none measured by a
 Sessionly before 0.14.0, which measured every file a session touched (a scratch file in `/tmp`
 too): it takes none from an upload of one (it says its version, `collector_version`), and
-those it kept before 0.14.0 are gone after the upgrade. An age that is past is not measured
-again.
+those it kept before 0.14.0 are gone after the upgrade.
 
 On the dashboard, **By tool** and **By model** have **Kept @7d** and **Kept @30d** beside
 **Lines kept**. Each counts only the sessions measured at that age and says how many that is,
