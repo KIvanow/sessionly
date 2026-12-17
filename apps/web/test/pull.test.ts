@@ -442,11 +442,15 @@ test("the review value table as a CSV: one row a reviewer, money to the milliont
   const rows = [
     valueRow({ cost_per_change_usd: 0.000004 }),
     valueRow({ reviewer: { kind: "local", command: "code-review", effort: "high" }, items_known: false, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, price_since: null, rounds_alone: null, pulls_with_rounds_known: null, too_few: true }),
-    valueRow({ reviewer: { kind: "people" }, rounds_alone: 0, pulls_with_rounds_known: 0, changed: 0, applied_suggestions: 0, unchanged: 0, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, price_since: null }),
+    valueRow({ reviewer: { kind: "people" }, rounds_alone: 0, pulls_with_rounds_known: 0, changed: 0, applied_suggestions: 0, unchanged: 0, unknown: 0, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, price_since: null }),
+    // every outcome not known: followed and unchanged empty, never 0, as the table's dash
+    valueRow({ reviewer: { kind: "bot", login: "sonar[bot]" }, items: 4, changed: 0, applied_suggestions: 0, unchanged: 0, unknown: 4, rounds_alone: 0, pulls_with_rounds_known: 0, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, price_since: null }),
   ];
-  const [head, bot, local, people] = reviewValueCsv(rows, { repo: "acme/web", since: "2026-11-01", state: "" }).trimEnd().split("\n");
+  const [head, bot, local, people, unknown] = reviewValueCsv(rows, { repo: "acme/web", since: "2026-11-01", state: "" }).trimEnd().split("\n");
   assert.ok(head!.includes('"cost_per_pull_request_opened_that_month_usd"'));
   assert.equal(bot, '"coderabbitai[bot]","bot","","","acme/web","2026-11-01","",12,40,15,3,15,10,6,48,"no",4,1.5,0.000004,"2026-12-01T09:00:00.000Z","no"');
   assert.equal(local, '"/code-review high","local","code-review","high","acme/web","2026-11-01","",12,,,,,,,,,,,,,"yes"');
-  assert.equal(people, '"People (all together)","people","","","acme/web","2026-11-01","",12,40,0,,0,10,,,,,,,,"no"');
+  // a known 0 stays 0
+  assert.equal(people, '"People (all together)","people","","","acme/web","2026-11-01","",12,40,0,,0,0,,,,,,,,"no"');
+  assert.equal(unknown, '"sonar[bot]","bot","","","acme/web","2026-11-01","",12,4,,,,4,,,,,,,,"no"');
 });

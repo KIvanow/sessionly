@@ -255,9 +255,9 @@ const valueRow = (reviewer: ReviewValueRow["reviewer"]): Row => ({
  *   findings. Each is followed by a change, by a change the bot made itself,
  *   by none, or not known: all of a pull request's are not known when its
  *   last report did not say.
- * - A local run counts once, on the first of its pull requests it is in;
- *   where its pull requests say different things followed it, they are not
- *   known.
+ * - A local run's cost and what it found count once, the first time it is
+ *   seen; the pull requests are every one it ran on. Where its pull requests
+ *   say different things followed it, they are not known.
  * - Cost is never guessed. A bot's is its price: by the pull request, that
  *   many times; by the seat, each month's seats spread over the pull
  *   requests it reviewed that month (`months`, in all repositories), the
@@ -335,13 +335,14 @@ export function reviewValue(pulls: ValueOf[], prices: ReviewPrice[], months: Mon
     }
     const commandsHere = new Set<Row>();
     for (const run of pull.runs) {
-      if (counted.has(run.key)) continue;
-      counted.add(run.key);
       const effort = run.effort && EFFORT_ORDER.includes(run.effort) ? run.effort : null;
       const key = `${run.command}\n${effort ?? ""}`;
       const row = local.get(key) ?? valueRow({ kind: "local", command: run.command, effort });
       local.set(key, row);
+      // Every pull request the command ran on, including one whose run was already counted on another.
       commandsHere.add(row);
+      if (counted.has(run.key)) continue;
+      counted.add(run.key);
       row.cost_is_floor = true;
       if (run.cost_usd != null) row.cost_usd = (row.cost_usd ?? 0) + run.cost_usd;
       if (run.findings == null) continue;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changedLines, madeBy, MAX_OUTCOMES, MOST_COMPARES, outcomeAt, placeAt, reviewOutcomes, SKIPPED, touches } from "../src/followed.mjs";
+import { changedLines, madeBy, MAX_OUTCOMES, MOST_COMPARES, MOST_LISTED_COMMITS, outcomeAt, placeAt, reviewOutcomes, SKIPPED, touches } from "../src/followed.mjs";
 
 const sha = (n) => String(n).padStart(40, "0");
 const at = (minute) => `2026-11-10T10:${String(minute).padStart(2, "0")}:00Z`;
@@ -148,6 +148,42 @@ test("lines are followed through a comparison to where they are at its tip, unle
   assert.deepEqual(placeAt({ status: "identical", files: [] }, "a.ts", 7, 9), { path: "a.ts", from: 7, to: 9 });
   assert.equal(placeAt({ status: "diverged", files: [] }, "a.ts", 7, 9), "unknown");
   assert.equal(placeAt(SKIPPED, "a.ts", 7, 9), "skipped");
+  // a hunk's context is not a change: line 10 is carried, line 11 is rewritten in place
+  const carried = ["@@ -9,6 +9,6 @@", " keep", " keep", "-old", "+new", " keep", " keep"].join("\n");
+  assert.deepEqual(placeAt(ahead(carried), "a.ts", 10, 10), { path: "a.ts", from: 10, to: 10 });
+  assert.equal(placeAt(ahead(carried), "a.ts", 11, 11), "changed");
+  assert.deepEqual(placeAt(ahead(carried), "a.ts", 12, 12), { path: "a.ts", from: 12, to: 12 });
+  // "\ No newline" is not a line of the file
+  assert.deepEqual(placeAt(ahead(`${carried}\n\\ No newline at end of file`), "a.ts", 10, 10), { path: "a.ts", from: 10, to: 10 });
+  // as git writes a hunk that has context: two lines added after line 5, and line 30 removed in a later hunk
+  const withContext = [
+    "@@ -3,6 +3,8 @@", " L3", " L4", " L5", "+X", "+Y", " L6", " L7", " L8",
+    "@@ -27,7 +29,6 @@", " L27", " L28", " L29", "-L30", " L31", " L32", " L33",
+  ].join("\n");
+  assert.deepEqual(placeAt(ahead(withContext), "a.ts", 5, 5), { path: "a.ts", from: 5, to: 5 });
+  assert.deepEqual(placeAt(ahead(withContext), "a.ts", 6, 6), { path: "a.ts", from: 8, to: 8 });
+  assert.equal(placeAt(ahead(withContext), "a.ts", 4, 7), "changed");
+  assert.deepEqual(placeAt(ahead(withContext), "a.ts", 29, 29), { path: "a.ts", from: 31, to: 31 });
+  assert.equal(placeAt(ahead(withContext), "a.ts", 30, 30), "changed");
+  assert.deepEqual(placeAt(ahead(withContext), "a.ts", 31, 31), { path: "a.ts", from: 32, to: 32 });
+  // added above line 10 in the same hunk as a later rewrite: 10 moves down by one, and the rewrite does not move it
+  const addedAbove = ["@@ -8,6 +8,7 @@", " keep", "+extra", " keep", " keep", " keep", " keep", "-old", "+new"].join("\n");
+  assert.deepEqual(placeAt(ahead(addedAbove), "a.ts", 10, 10), { path: "a.ts", from: 11, to: 11 });
+  assert.equal(placeAt(ahead(addedAbove), "a.ts", 13, 13), "changed");
+});
+
+test("a comment on a line a hunk only carries is followed to the head", async () => {
+  const pull = { user: { login: "ann" }, head: { sha: sha(3) } };
+  const commits = [commit(1, 0), commit(2, 10), commit(3, 30)];
+  // commit 2 rewrites line 11; line 10 is context in that hunk. The comment is posted after commit 2, and commit 3 changes line 10.
+  const patch = ["@@ -9,6 +9,6 @@", " keep", " keep", "-old", "+new", " keep", " keep"].join("\n");
+  const api = fakeCompare({
+    [`${sha(1)}...${sha(2)}`]: { status: "ahead", files: [{ filename: "a.ts", status: "modified", patch }] },
+    [`${sha(2)}...${sha(3)}`]: changedAt(10),
+  });
+  const found = await reviewOutcomes(api, "acme/web", { pull, commits, comments: [inline("bob", 25, 1, 10), inline("bob", 25, 1, 11)] }, []);
+  // line 10 is still line 10, and changed after it could be seen; line 11 was rewritten before it could be seen
+  assert.deepEqual(found.review_outcomes.bob, { changed: 1, applied: 0, unchanged: 0, unknown: 1 });
 });
 
 test("a comment is followed from when it could be seen: a push while the bot was reviewing came before it", async () => {
@@ -220,6 +256,42 @@ test("what could not be compared is left out, for the server to keep what it had
   // a commit GitHub no longer has: not known, and told
   const gone = await reviewOutcomes(fakeCompare({}), "acme/web", { pull, comments: comments.slice(0, 1), commits: [] }, []);
   assert.deepEqual(gone.review_outcomes.bob, { changed: 0, applied: 0, unchanged: 0, unknown: 1 });
+});
+
+test("a review after the last commit GitHub lists is not known; one at or before that commit is followed", async () => {
+  const head = sha(400);
+  const pull = { user: { login: "ann" }, head: { sha: head } };
+  // oldest first, and the head is a later commit than the last one listed
+  const commits = Array.from({ length: MOST_LISTED_COMMITS }, (_, i) => commit(i + 1, i === MOST_LISTED_COMMITS - 1 ? 30 : 0));
+  const last = MOST_LISTED_COMMITS;
+  const api = fakeCompare({
+    [`${sha(last - 1)}...${head}`]: changedAt(12),
+    [`${sha(last)}...${head}`]: changedAt(14),
+  });
+  const found = await reviewOutcomes(api, "acme/web", {
+    pull,
+    commits,
+    comments: [inline("bob", 40, 1, 14), inline("cy", 20, last - 1, 12), inline("dee", 30, last, 14)],
+  }, [
+    { key: "a".repeat(16), at: at(40), locations: [{ path: "a.ts", line: 14 }] },
+    { key: "b".repeat(16), at: at(20), locations: [{ path: "a.ts", line: 12 }] },
+    { key: "c".repeat(16), at: at(30), locations: [{ path: "a.ts", line: 14 }] },
+  ]);
+  // bob's comment and the run at minute 40 are after the last listed commit: the change the compare would
+  // report may be one of the commits GitHub did not list, and came before them
+  assert.deepEqual(found.review_outcomes.bob, { changed: 0, applied: 0, unchanged: 0, unknown: 1 });
+  assert.deepEqual(found.run_outcomes["a".repeat(16)], { changed: 0, unchanged: 0, unknown: 1 });
+  // at the last listed commit, and before it: the listed prefix is the whole history up to then
+  assert.deepEqual(found.review_outcomes.cy, { changed: 1, applied: 0, unchanged: 0, unknown: 0 });
+  assert.deepEqual(found.review_outcomes.dee, { changed: 1, applied: 0, unchanged: 0, unknown: 0 });
+  assert.deepEqual(found.run_outcomes["b".repeat(16)], { changed: 1, unchanged: 0, unknown: 0 });
+  assert.deepEqual(found.run_outcomes["c".repeat(16)], { changed: 1, unchanged: 0, unknown: 0 });
+  assert.deepEqual(api.asked, [`${sha(last - 1)}...${head}`, `${sha(last)}...${head}`]);
+  // the head is the last commit listed: nothing is missing, and a review after it is followed from it
+  const full = { user: { login: "ann" }, head: { sha: sha(last) } };
+  const fullApi = fakeCompare({ [`${sha(last)}...${sha(last)}`]: changedAt(10) });
+  const told = await reviewOutcomes(fullApi, "acme/web", { pull: full, commits, comments: [inline("bob", 40, last, 10)] }, []);
+  assert.deepEqual(told.review_outcomes.bob, { changed: 1, applied: 0, unchanged: 0, unknown: 0 });
 });
 
 test("a login an object has already, a comment begun on the left side, and more reviewers than the server takes", async () => {

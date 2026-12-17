@@ -194,13 +194,21 @@ test("review value: a price by the pull request, no price, and not as many month
   assert.deepEqual([alone!.cost_usd, alone!.cost_per_reviewed_pull_usd, alone!.cost_per_month_pull_usd], [48, 16, 16]);
 });
 
-test("review value: a run counted in two pull requests counts once, and ten pull requests are enough", () => {
+test("review value: a run's cost and findings count once, and its command counts every pull request it ran on", () => {
   const shared = run("same", { findings: 1, cost_usd: 1, outcomes: { changed: 1, unchanged: 0, unknown: 0 } });
   const rows = reviewValue([
     { created_at: null, split: null, outcomes: null, runs: [shared] },
     { created_at: null, split: null, outcomes: null, runs: [shared] },
   ], []);
-  assert.deepEqual(rows.map((r) => [r.pulls, r.items, r.cost_usd]), [[1, 1, 1]]);
+  assert.deepEqual(rows.map((r) => [r.pulls, r.items, r.cost_usd]), [[2, 1, 1]]);
+  // one pull request has only the shared run, the other that run and another of the same command: both orders count two
+  const extra = run("other", { findings: 3, cost_usd: 2, outcomes: { changed: 0, unchanged: 3, unknown: 0 } });
+  const only = { created_at: null, split: null, outcomes: null, runs: [shared] };
+  const both = { created_at: null, split: null, outcomes: null, runs: [shared, extra] };
+  for (const order of [[only, both], [both, only]] as const) {
+    const [row] = reviewValue([...order], []);
+    assert.deepEqual([row!.pulls, row!.items, row!.cost_usd, row!.changed, row!.unchanged], [2, 4, 3, 1, 3]);
+  }
   const many = Array.from({ length: 10 }, () => ({ created_at: null, split: split([inline(BOT, 1)]), outcomes: null, runs: [] }));
   assert.deepEqual(reviewValue(many, []).map((r) => [r.pulls, r.unknown, r.too_few]), [[10, 10, false]]);
   // only those who reviewed: a comment in the conversation is no item

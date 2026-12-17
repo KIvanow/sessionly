@@ -246,7 +246,8 @@ const dollarCell = (usd: number | null): string => (usd == null || !Number.isFin
  * The review value table as a CSV, one row a reviewer, with the filter it
  * was read under in every row. Followed by a change counts the bot's own
  * suggestions applied, as the table does, and those are a column too. Not
- * known is an empty cell, never 0.
+ * known is an empty cell, never 0, and so are followed and unchanged when
+ * none of a row's outcomes is known.
  */
 export function reviewValueCsv(rows: ReviewValueRow[], about: { repo: string; since: string; state: string }): string {
   const columns = [
@@ -266,8 +267,8 @@ export function reviewValueCsv(rows: ReviewValueRow[], about: { repo: string; si
         ...[
           reviewerName(r), who.kind, who.kind === "local" ? who.command : "", who.kind === "local" ? (who.effort ?? "") : "",
           about.repo, about.since, about.state, r.pulls, items ? r.items : null,
-          items ? r.changed + r.applied_suggestions : null, who.kind === "bot" && anyKnown ? r.applied_suggestions : null,
-          items ? r.unchanged : null, items ? r.unknown : null, roundsKnown ? r.rounds_alone : null,
+          items && anyKnown ? r.changed + r.applied_suggestions : null, who.kind === "bot" && anyKnown ? r.applied_suggestions : null,
+          items && anyKnown ? r.unchanged : null, items ? r.unknown : null, roundsKnown ? r.rounds_alone : null,
         ].map(cell),
         dollarCell(r.cost_usd),
         cell(r.cost_usd == null ? null : r.cost_is_floor ? "yes" : "no"),

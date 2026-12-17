@@ -22,6 +22,14 @@ export const MAX_OUTCOMES = 500;
 /** GitHub lists no more files than this in a comparison: one not among them may still have changed. */
 const COMPARE_FILES = 300;
 
+/**
+ * GitHub lists at most this many commits of a pull request, oldest first
+ * (`GET /pulls/{n}/commits`). It will not list the rest. When the head is
+ * not among them, a comment or a run after the last one listed has no commit
+ * to be followed from, and is not known.
+ */
+export const MOST_LISTED_COMMITS = 250;
+
 const isBot = (user) => user?.type === "Bot" || /\[bot\]$/.test(user?.login ?? "");
 
 /**
@@ -108,7 +116,9 @@ export function outcomeAt(comparison, path, from, to) {
  * Where lines `from` to `to` of a file at a comparison's base are at its
  * tip: `{ path, from, to }`, or a string when they cannot be followed there:
  * `skipped` or `unknown` as `outcomeAt` says, or `changed` when the
- * comparison changed those very lines.
+ * comparison removed or rewrote one of those lines, or added lines inside
+ * them. A line the hunk only carries is followed: it moves by what was
+ * added and removed before it.
  */
 export function placeAt(comparison, path, from, to) {
   if (comparison === SKIPPED) return "skipped";
@@ -120,15 +130,60 @@ export function placeAt(comparison, path, from, to) {
   if (file.status === "removed") return "changed";
   if (typeof file.patch !== "string") return (file.changes ?? file.additions + file.deletions) === 0 ? { path: file.filename, from, to } : "unknown";
   let shift = 0;
+  // While walking a hunk that reaches these lines: the next old line number, and whether added lines rewrite a line just removed.
+  let old = 0;
+  let inHunk = false;
+  let rewriting = false;
   for (const line of file.patch.split("\n")) {
+    if (line.startsWith("\\")) continue;
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-    if (!hunk) continue;
-    const [a, b, c, d] = [Number(hunk[1]), hunk[2] === undefined ? 1 : Number(hunk[2]), Number(hunk[3]), hunk[4] === undefined ? 1 : Number(hunk[4])];
-    // A hunk that removes nothing adds after line `a`; one that adds nothing leaves line `c` before where it was.
-    const touched = b === 0 ? from <= a && a < to : a <= to && a + b - 1 >= from;
-    if (touched) return "changed";
-    if ((b === 0 ? a : a + b - 1) >= from) break;
-    shift = (d === 0 ? c + 1 : c + d) - (b === 0 ? a + 1 : a + b);
+    if (hunk) {
+      const [a, b, c, d] = [Number(hunk[1]), hunk[2] === undefined ? 1 : Number(hunk[2]), Number(hunk[3]), hunk[4] === undefined ? 1 : Number(hunk[4])];
+      // Entirely above these lines. Where lines below it are now: the new side already includes every hunk above.
+      const endsBefore = b === 0 ? a < from : a + b - 1 < from;
+      if (endsBefore) {
+        shift = (d === 0 ? c + 1 : c + d) - (b === 0 ? a + 1 : a + b);
+        inHunk = false;
+        continue;
+      }
+      // A hunk that removes nothing adds after line `a`: inside these lines, or past them.
+      if (b === 0) {
+        if (from <= a && a < to) return "changed";
+        break;
+      }
+      if (a > to) break;
+      old = a;
+      inHunk = true;
+      rewriting = false;
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith("-")) {
+      if (old >= from && old <= to) return "changed";
+      if (old < from) shift -= 1;
+      else break;
+      old += 1;
+      rewriting = true;
+      continue;
+    }
+    if (line.startsWith("+")) {
+      if (!rewriting) {
+        // Added after `old - 1`, where nothing was removed: inside these lines, or below them when that line is.
+        const after = old - 1;
+        if (from <= after && after < to) return "changed";
+        if (after < from) shift += 1;
+        else break;
+      } else if (old - 1 < from) {
+        // In place of a line removed above these: that removal's shift, given back, and one more for each further line.
+        shift += 1;
+      } else break;
+      continue;
+    }
+    if (line.startsWith(" ")) {
+      if (old > to) break;
+      old += 1;
+      rewriting = false;
+    }
   }
   return { path: file.filename, from: from + shift, to: to + shift };
 }
@@ -202,6 +257,12 @@ export async function reviewOutcomes(api, repo, data, runs = [], budget = { left
 
   // When each review was submitted: its comments could be seen from then.
   const submitted = new Map(reviews.filter((r) => r.id != null && r.submitted_at).map((r) => [r.id, Date.parse(r.submitted_at)]));
+  // The list stops at MOST_LISTED_COMMITS, oldest first. Past the last one listed, with the head not among
+  // them, a commit the review came after may be missing: there is then no commit to follow it from.
+  const historyEnds = commits.at(-1);
+  const listedThrough = historyEnds ? committedAt(historyEnds) : NaN;
+  const truncated = commits.length >= MOST_LISTED_COMMITS && !!head && historyEnds?.sha !== head;
+  const afterListed = (time) => truncated && !(time <= listedThrough);
   const counted = new Map();
   const skipped = new Set();
   for (const comment of comments) {
@@ -216,6 +277,10 @@ export async function reviewOutcomes(api, repo, data, runs = [], budget = { left
       continue;
     }
     const seen = Math.max(Date.parse(comment.created_at), submitted.get(comment.pull_request_review_id) ?? -Infinity);
+    if (afterListed(seen)) {
+      counts.unknown += 1;
+      continue;
+    }
     // Commits pushed before it could be seen came before it, not after: it is followed from the last of them.
     let base = comment.original_commit_id;
     let place = { path: comment.path, from: comment.original_start_line ?? line, to: line };
@@ -257,6 +322,11 @@ export async function reviewOutcomes(api, repo, data, runs = [], budget = { left
   for (const run of runs) {
     const counts = { changed: 0, unchanged: 0, unknown: 0 };
     const ran = Date.parse(run.at ?? "");
+    if (afterListed(ran)) {
+      for (const at of run.locations ?? []) counts.unknown += 1;
+      run_outcomes[run.key] = counts;
+      continue;
+    }
     const base = Number.isNaN(ran) ? undefined : commits.filter((c) => committedAt(c) <= ran).at(-1)?.sha;
     const comparison = base ? await compare(base, head) : null;
     if (comparison === SKIPPED) continue;
