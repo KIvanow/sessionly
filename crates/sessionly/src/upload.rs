@@ -95,10 +95,13 @@ fn escapes(path: &str) -> bool {
 /// disk is looked at, so what is sent does not change once one is removed.
 /// A session with none kept of that repository is sent as it always was.
 pub struct Paths<'a> {
-    root: Option<&'a str>,
+    root: Option<String>,
     home: Option<&'a str>,
     /// Its repository's kept worktrees' tops and its checkout's, written out.
     tops: Vec<PathBuf>,
+    /// Whether `root` is the checkout of the repository kept for it, where
+    /// the session has none or one only around the worktree it ran in.
+    found: bool,
 }
 
 impl<'a> Paths<'a> {
@@ -117,8 +120,11 @@ impl<'a> Paths<'a> {
         // Kept as two, it is not known.
         let checkout = root.and_then(absolute);
         let ran_in = session.cwd.as_deref().and_then(absolute);
+        let as_kept = checkout
+            .as_ref()
+            .is_some_and(|checkout| kept.iter().any(|(top, _)| top == checkout));
         let repos: BTreeSet<&str> = match (checkout, ran_in) {
-            (Some(checkout), _) if kept.iter().any(|(top, _)| *top == checkout) => kept
+            (Some(checkout), _) if as_kept => kept
                 .iter()
                 .filter(|(top, _)| *top == checkout)
                 .map(|(_, repo)| *repo)
@@ -147,15 +153,42 @@ impl<'a> Paths<'a> {
             .collect(),
             _ => BTreeSet::new(),
         };
-        let tops = match repos.into_iter().collect::<Vec<_>>().as_slice() {
-            [repo] => kept
-                .iter()
-                .filter(|(_, of)| of == repo)
-                .map(|(top, _)| top.clone())
-                .collect(),
-            _ => Vec::new(),
+        let (tops, repo): (Vec<PathBuf>, _) = match repos.into_iter().collect::<Vec<_>>().as_slice()
+        {
+            [repo] => (
+                kept.iter()
+                    .filter(|(_, of)| of == repo)
+                    .map(|(top, _)| top.clone())
+                    .collect(),
+                Some(*repo),
+            ),
+            _ => (Vec::new(), None),
         };
-        Paths { root, home, tops }
+        // Where its checkout is not one kept, the repository kept for where
+        // it ran is its: that repository's own checkout, as kept, or else
+        // the directory its common git directory is the `.git` of.
+        let found = repo.filter(|_| !as_kept).and_then(|repo| {
+            let common = PathBuf::from(repo);
+            let checkout = match tops.iter().find(|top| top.join(".git") == common) {
+                Some(top) => top.clone(),
+                None if common.file_name()? == ".git" => common.parent()?.to_path_buf(),
+                None => return None,
+            };
+            Some(checkout.to_string_lossy().into_owned())
+        });
+        Paths {
+            root: found.clone().or(root.map(String::from)),
+            home,
+            tops,
+            found: found.is_some(),
+        }
+    }
+
+    /// The checkout of the repository kept for a session that has none, or
+    /// only one around the worktree it ran in: a ledger rebuilt once that
+    /// worktree was removed found no other.
+    fn found(&self) -> Option<&str> {
+        self.root.as_deref().filter(|_| self.found)
     }
 
     pub fn of(&self, path: &str) -> String {
@@ -182,7 +215,7 @@ impl<'a> Paths<'a> {
                 };
             }
         }
-        relative_path(path, self.root, self.home)
+        relative_path(path, self.root.as_deref(), self.home)
     }
 
     /// Whether `path` is a file of the session's repository: in its checkout
@@ -331,6 +364,20 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
     // nothing of the person's: there both go as they are, so that a server
     // can tell where it ran (its tokens cannot read the stop rules).
     let cloud = s.runtime.is_some() || s.machine_id == crate::runtime::CLOUD_MACHINE_ID;
+    // Its files are those of the repository kept for it: so is the session,
+    // on the branch it was found on, if any, and with the remote its
+    // checkout has, if that is there.
+    if let Some(root) = paths.found() {
+        let checkout = std::path::Path::new(root);
+        s.repo = Some(crate::session::Repo {
+            root: root.to_string(),
+            remote: checkout
+                .is_dir()
+                .then(|| crate::git::origin_remote(checkout))
+                .flatten(),
+            branch: s.repo.take().and_then(|repo| repo.branch),
+        });
+    }
     s.cwd = s.cwd.as_deref().and_then(|p| ran_in(p, home, cloud));
     if let Some(repo) = &mut s.repo {
         repo.root = checkout_of(&repo.root, repo.remote.is_some(), home, cloud);
@@ -934,6 +981,107 @@ mod tests {
             ..local_record()
         };
         assert_eq!(redact_at_home(&s, Content::Local).repo.unwrap().root, wt);
+    }
+
+    #[test]
+    fn a_session_in_a_worktree_removed_since_is_sent_under_the_repository_kept_for_it() {
+        let file = |path: &str| FileTouched {
+            path: path.into(),
+            writes: 1,
+            ..Default::default()
+        };
+        // Rebuilt once the worktree it ran in was gone: no repository was
+        // found for it, but the worktrees kept for it say which it was.
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/acme/web.git"],
+        ] {
+            let ok = std::process::Command::new("git")
+                .current_dir(&main)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+        let at = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        let wt = dir.path().join("scratch").join("wt");
+        let common = at(&main.join(".git"));
+        let kept = [(at(&main), common.clone()), (at(&wt), common)];
+        let session = Session {
+            repo: None,
+            cwd: Some(at(&wt.join("src"))),
+            files: vec![
+                file(&at(&wt.join("src").join("a.rs"))),
+                file(&at(&main.join("src").join("b.rs"))),
+                file("/tmp/notes.md"),
+            ],
+            tool_calls: vec![ToolCall {
+                file_path: Some(at(&wt.join("src").join("a.rs"))),
+                ..Default::default()
+            }],
+            ..local_record()
+        };
+        let paths = Paths::new(&session, Some("/home/ann"), &kept);
+        let sent = redact(&session, Content::Metadata, &paths);
+        let repo = sent.repo.expect("the repository kept for it");
+        // Its checkout, named by its remote; the branch it ran on is not known.
+        assert_eq!(
+            (repo.root.as_str(), repo.remote.as_deref(), repo.branch),
+            ("main", Some("github.com/acme/web"), None)
+        );
+        let files: Vec<_> = sent.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(files, ["src/a.rs", "src/b.rs"]);
+        assert_eq!(sent.tool_calls[0].file_path.as_deref(), Some("src/a.rs"));
+        // Kept on the machine: as it was.
+        assert_eq!(redact(&session, Content::Local, &paths).repo, None);
+
+        // Its checkout gone too: by where it was, with no remote.
+        let kept = [
+            ("/r/main".to_string(), "/r/main/.git".to_string()),
+            ("/r/scratch/wt".to_string(), "/r/main/.git".to_string()),
+        ];
+        let gone = Session {
+            repo: None,
+            cwd: Some("/r/scratch/wt/src".into()),
+            files: vec![file("/r/scratch/wt/src/a.rs")],
+            tool_calls: vec![],
+            ..local_record()
+        };
+        let paths = Paths::new(&gone, Some("/home/ann"), &kept);
+        let sent = redact(&gone, Content::Metadata, &paths);
+        let repo = sent.repo.expect("the repository kept for it");
+        assert_eq!(
+            (repo.root.as_str(), repo.remote, repo.branch),
+            ("main-16a20f", None, None)
+        );
+        assert_eq!(sent.files.len(), 1);
+
+        // Rebuilt with a repository found around it instead (a folder kept
+        // in git that the worktree was made in): the one kept for it, and
+        // none of the other's files.
+        let around = Session {
+            repo: Some(Repo {
+                root: "/r".into(),
+                remote: Some("github.com/acme/everything".into()),
+                branch: Some("feat".into()),
+            }),
+            files: vec![file("/r/scratch/wt/src/a.rs"), file("/r/other/x.rs")],
+            ..gone.clone()
+        };
+        let paths = Paths::new(&around, Some("/home/ann"), &kept);
+        let sent = redact(&around, Content::Metadata, &paths);
+        let repo = sent.repo.unwrap();
+        assert_eq!(
+            (repo.root.as_str(), repo.remote, repo.branch.as_deref()),
+            ("main-16a20f", None, Some("feat"))
+        );
+        let files: Vec<_> = sent.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(files, ["src/a.rs"]);
     }
 
     #[test]

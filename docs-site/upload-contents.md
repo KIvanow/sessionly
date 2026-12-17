@@ -78,7 +78,11 @@ Before a record leaves the machine:
   captured, while the worktree surely exists, for the files the tool writes and those a
   shell command changed, and kept in `worktrees/` beside the capture (see
   [Files](files.md)). A session is then sent the same once its worktrees are removed, and
-  after the ledger is rebuilt. Each time a sync builds a session it looks too: for what
+  after the ledger is rebuilt. A session that ran in a worktree removed since has, once the
+  ledger is rebuilt, no repository of its own on your machine (or only a folder kept in git
+  around where the worktree was): it is sent under the repository kept for it, as its
+  checkout, with the remote that checkout has if it is still there, and the branch only if
+  one was recorded for it. Each time a sync builds a session it looks too: for what
   read-only tools were given, for sessions captured before this, and for OpenCode, whose
   capture names no files, so that an OpenCode session's worktrees are known only if a sync
   builds it while they exist. A worktree removed before then is not known, and its files,
