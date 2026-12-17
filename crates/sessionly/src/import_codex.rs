@@ -1532,6 +1532,10 @@ fn add_usage(
 ) -> Option<f64> {
     let cost = priced(model, tokens);
     spent.add(tokens, cost, day);
+    // A response that used no tokens is priced only on a model with a price.
+    let unused = *tokens == Tokens::default();
+    let has_price = || model.is_some_and(|m| crate::pricing::price_for(m, 0).is_some());
+    let own_cost = cost.filter(|_| !unused || has_price());
     let model = model.unwrap_or("unknown");
     let i = usage
         .iter()
@@ -1550,7 +1554,7 @@ fn add_usage(
     entry.thinking_tokens += tokens.reasoning;
     entry.cache_read_tokens += tokens.cached;
     entry.cache_write_5m_tokens += tokens.cache_write;
-    if let Some(cost) = cost.filter(|_| *tokens != Tokens::default()) {
+    if let Some(cost) = own_cost {
         entry.estimated_cost_usd = Some(entry.estimated_cost_usd.unwrap_or(0.0) + cost);
     }
     cost
@@ -2426,6 +2430,35 @@ pub(crate) mod tests {
         assert_eq!(cost.unpriced_requests, 1);
         // 600 x $2 + 400 x $0.10 + 50 x $10
         assert!((cost.total_usd - 1740e-6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_priced_model_that_used_no_tokens_cost_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!(
+            "sessions/2026/11/16/rollout-2026-11-16T12-00-00-{MAIN}.jsonl"
+        ));
+        let rows = vec![
+            meta(MAIN, json!({})),
+            event(1, "task_started", json!({ "turn_id": "t1" })),
+            event(1, "user_message", json!({ "message": "hi" })),
+            row(
+                1,
+                "turn_context",
+                json!({ "turn_id": "t1", "model": "openai/gpt-6.1-sol-2026-09-30" }),
+            ),
+            row(
+                2,
+                "token_usage_record",
+                json!({ "thread_id": MAIN, "turn_id": "t1", "response_id": "r0",
+                        "usage": { "input_tokens": 0, "output_tokens": 0, "total_tokens": 0 } }),
+            ),
+        ];
+        write(&path, &rows);
+        let (events, facts) = session(&path, &[], None).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), CODEX).unwrap();
+        assert_eq!(s.usage[0].requests, 1);
+        assert_eq!(s.usage[0].estimated_cost_usd, Some(0.0));
     }
 
     #[test]

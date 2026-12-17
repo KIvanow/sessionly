@@ -43,7 +43,8 @@ minutes) or twice (kept an hour). Requests to a model that isn't in the price ta
 out of an estimate and counted in `unpriced_requests`, so an incomplete total is visible as
 such. (Inside a recorded run they need no estimate: Claude Code's total covers them.) A session
 none of whose requests could be priced has no cost figure, not a cost of $0.00. A response that
-used no tokens is not counted either way.
+used no tokens is not counted either way: a model whose responses all used none has a cost of
+$0.00 when it has a price, and none when it hasn't.
 
 The dashboard shows a cost that leaves requests out as a floor: "at least ~$6.52". The
 session's page names the models without a price. A total, a group or an average that includes
