@@ -1263,6 +1263,33 @@ const MIGRATIONS: string[] = [
   // file a session touched, a scratch file in `/tmp` too: none is kept. An age that is past is not
   // measured again. Those in a payload are taken out after the server has started (`keepWithinRepository`).
   `UPDATE sessions SET checkpoints = '{}'::jsonb, paths_checked = NULL WHERE checkpoints <> '{}'::jsonb`,
+  // What a server from before this writes while the two run side by side (an update, or one gone back to),
+  // kept to what this one keeps. `paths_checked`: a statement that made the payload what it would be stored
+  // as now says so by writing false, which is kept as true and never stored; one that writes the payload
+  // and says nothing of it (a server from before) leaves it to be looked at again (`keepWithinRepository`).
+  // A session in no repository is filed under none, not under where it ran; a partial estimate that priced
+  // nothing is no cost (`pricedNothing` in @sessionly/schema, as above).
+  `CREATE FUNCTION sessions_kept_as_now() RETURNS trigger LANGUAGE plpgsql AS $f$
+   BEGIN
+     IF NEW.paths_checked IS FALSE THEN
+       NEW.paths_checked := true;
+     ELSIF TG_OP = 'UPDATE' AND NEW.payload IS DISTINCT FROM OLD.payload THEN
+       NEW.paths_checked := NULL;
+     END IF;
+     IF NEW.repo_root IS NULL AND NEW.repo IS NOT NULL AND NEW.repo = NEW.cwd THEN
+       NEW.repo := NULL;
+     END IF;
+     IF NEW.cost_source = 'partial_estimate' AND NEW.cost_usd <= 0 AND NOT EXISTS (
+       SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.payload #> '{session,usage}') = 'array'
+                                               THEN NEW.payload #> '{session,usage}' ELSE '[]'::jsonb END) u
+       WHERE CASE WHEN jsonb_typeof(u->'estimated_cost_usd') = 'number' THEN (u->>'estimated_cost_usd')::double precision > 0 ELSE false END
+     ) THEN
+       NEW.cost_usd := NULL;
+     END IF;
+     RETURN NEW;
+   END $f$`,
+  `CREATE TRIGGER sessions_kept_as_now BEFORE INSERT OR UPDATE OF payload, paths_checked, repo, repo_root, cwd, cost_usd, cost_source ON sessions
+   FOR EACH ROW EXECUTE FUNCTION sessions_kept_as_now()`,
 ];
 
 /**
@@ -1305,7 +1332,9 @@ export async function keepOutcomesFromPayloads(db: Db, atOnce = 100): Promise<{ 
         const shown = OUTCOME_AGES.filter((age) => merged[age]).map((age) => ({ checkpoint: age, ...merged[age] }));
         // Only while the row is what was read: those kept, the payload's, and the end.
         const done = await db.query(
-          `UPDATE sessions SET outcomes = $5::jsonb, payload = jsonb_set(payload, '{outcomes}', $6::jsonb)
+          `UPDATE sessions SET outcomes = $5::jsonb, payload = jsonb_set(payload, '{outcomes}', $6::jsonb),
+                                 -- Its outcomes alone: as checked as it was (sessions_kept_as_now).
+                                 paths_checked = CASE WHEN paths_checked THEN false END
            WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4
              AND outcomes = $7::jsonb AND payload->'outcomes' IS NOT DISTINCT FROM $8::jsonb
              AND payload #>> '{session,ended_at}' IS NOT DISTINCT FROM $9
@@ -1710,7 +1739,7 @@ export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: numbe
         const set = keptColumns(before, storedNow(before));
         const names = Object.keys(set);
         await tx.query(
-          `UPDATE sessions SET paths_checked = true${names.map((name, i) => `, ${name} = $${i + 5}${name === "payload" || name === "checkpoints" ? "::jsonb" : ""}`).join("")}
+          `UPDATE sessions SET paths_checked = ${"payload" in set ? "false" : "true"}${names.map((name, i) => `, ${name} = $${i + 5}${name === "payload" || name === "checkpoints" ? "::jsonb" : ""}`).join("")}
              ${"checkpoints" in set ? "" : `, checkpoints = ${checkpointsOnBasis()}`}
            WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
           [key.org_id, key.machine_id, key.source, key.session_id, ...Object.values(set)],

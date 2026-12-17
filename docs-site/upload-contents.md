@@ -52,7 +52,8 @@ Before a record leaves the machine:
   it, and a session in no repository keeps no file, line hash or rewrite figure, whatever its
   paths. What a server
   stored before it did so is made the same once it has started, a few sessions at a time;
-  until it has come to a session, what the dashboard shows of it leaves those files out.
+  until it has come to a session, what the dashboard shows of it leaves those files out. What
+  a server from before it stores while the two run side by side is made the same within the hour.
 - **A file in another worktree of the repository is the repository's file:** one an agent
   edited in a worktree of its own (in a scratch directory, `.claude/worktrees/<name>`,
     anywhere) is sent by its path in the repository, as a pull request names it. Which

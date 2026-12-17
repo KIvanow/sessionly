@@ -379,3 +379,56 @@ test("sessions stored before are made what they would be stored as now, after th
   assert.deepEqual([uploaded.files_changed, uploaded.paths_checked], [1, true]);
   assert.deepEqual(await keepWithinRepository(now), { read: 0, failed: 0 });
 });
+
+test("what a server from before this writes beside it is looked at again, and filed as this one files it", async (t) => {
+  const db = await testDb();
+  t.after(() => db.close());
+  const app = createApp(db);
+  const token = await tokenFor(db, { email: "ann@example.com", role: "member" });
+  const upload = (id: string, more: object = {}) => ({
+    schema_version: 1,
+    session: {
+      schema_version: 1, source: "claude-code", machine_id: "m1", session_id: id, content: "metadata", collector_version: "0.14.0",
+      started_at: "2026-11-10T10:00:00Z", repo: { root: "~/src/web", remote: "github.com/acme/web", branch: "main" },
+      counts: { files_changed: 1 }, files: [{ path: "src/a.ts", writes: 1 }], ...more,
+    },
+  });
+  const put = async (body: object) => {
+    const s = (body as any).session;
+    const response = await app.request(`/api/v1/sessions/${s.machine_id}/${s.source}/${s.session_id}`, {
+      method: "PUT", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200);
+  };
+  const row = async (id: string) =>
+    (await db.query<any>(`SELECT repo, cwd, cost_usd, paths_checked FROM sessions WHERE session_id = $1`, [id]))[0];
+
+  // Stored by this server, first and again: so already.
+  await put(upload("s1"));
+  assert.equal((await row("s1")).paths_checked, true);
+  await put(upload("s1", { files: [{ path: "src/b.ts", writes: 1 }, { path: "/tmp/x.md", writes: 1 }] }));
+  assert.equal((await row("s1")).paths_checked, true);
+  // An older server stores it again, as it was sent: to be looked at again.
+  await db.query(`UPDATE sessions SET payload = $1::jsonb WHERE session_id = 's1'`, [JSON.stringify(upload("s1", { files: [{ path: "/tmp/x.md", writes: 1 }] }))]);
+  assert.equal((await row("s1")).paths_checked, null);
+  assert.deepEqual(await keepWithinRepository(db), { read: 1, failed: 0 });
+  assert.equal((await row("s1")).paths_checked, true);
+  // What else changes of the row leaves it as it was.
+  await db.query(`UPDATE sessions SET title = 'later' WHERE session_id = 's1'`);
+  assert.equal((await row("s1")).paths_checked, true);
+
+  // An older server filed a session in no repository under where it ran, and a partial estimate that priced nothing as $0.00.
+  await db.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, repo, repo_root, cwd, cost_usd, cost_source, payload)
+     VALUES ('default', 'm1', 'claude-code', 'old', 'ann@example.com', 'metadata', '~/Downloads', NULL, '~/Downloads', 0, 'partial_estimate', $1::jsonb)`,
+    [JSON.stringify({ session: { cwd: "~/Downloads", cost: { total_usd: 0, source: "partial_estimate" }, usage: [{ model: "x", requests: 2, estimated_cost_usd: 0 }] } })],
+  );
+  assert.deepEqual(await row("old"), { repo: null, cwd: "~/Downloads", cost_usd: null, paths_checked: null });
+  // A partial estimate that priced something is what it was.
+  await db.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, repo, cwd, cost_usd, cost_source, payload)
+     VALUES ('default', 'm1', 'claude-code', 'priced', 'ann@example.com', 'metadata', 'github.com/acme/web', '~/src/web', 0, 'partial_estimate', $1::jsonb)`,
+    [JSON.stringify({ session: { cost: { total_usd: 0, source: "partial_estimate" }, usage: [{ model: "y", requests: 1, estimated_cost_usd: 0.5 }] } })],
+  );
+  assert.deepEqual(await row("priced"), { repo: "github.com/acme/web", cwd: "~/src/web", cost_usd: 0, paths_checked: null });
+});

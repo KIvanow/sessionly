@@ -435,7 +435,9 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     // A copy made by `importDemo` (demo.ts). Any other upload of the session makes it its uploader's.
     copied: copy,
     // Of its repository's files only, as made so above: `keepWithinRepository` (db.ts) passes it over.
-    paths_checked: true,
+    // Said as false, which the database keeps as true (`sessions_kept_as_now` in db.ts): a payload
+    // written without it, by a server from before this, is looked at again.
+    paths_checked: false,
   };
   const names = Object.keys(columns);
   const casts: Record<string, string> = {
@@ -449,7 +451,8 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const placeholders = names.map((name, i) => `$${i + 1}${casts[name] ?? ""}`);
   const updates = names
     .filter((name) => !["org_id", "machine_id", "source", "session_id"].includes(name))
-    .map((name) => `${name} = EXCLUDED.${name}`);
+    // As said here, not as the row to insert was kept: that is true already.
+    .map((name) => (name === "paths_checked" ? `${name} = false` : `${name} = EXCLUDED.${name}`));
   // The check above read the row a moment ago. If someone else stored this
   // very session in between, it is theirs: the update is skipped, not won by
   // whoever came last. A copy replaces only a copy.
