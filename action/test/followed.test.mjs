@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { changedLines, madeBy, MOST_COMPARES, outcomeAt, reviewOutcomes, touches } from "../src/followed.mjs";
+
+const sha = (n) => String(n).padStart(40, "0");
+const at = (minute) => `2026-11-10T10:${String(minute).padStart(2, "0")}:00Z`;
+
+// Line 20 of a.ts rewritten, and two lines put in after line 40.
+const PATCH = ["@@ -18,5 +18,5 @@", " a", " b", "-old", "+new", " c", " d", "@@ -40,0 +41,2 @@", "+x", "+y"].join("\n");
+
+test("the lines a patch changes are numbered as in the file before it", () => {
+  // the line written in place of 20 is where 20 was
+  assert.deepEqual(changedLines(PATCH), { removed: [20], after: [40, 40] });
+  // a line of the file that itself starts with - or +
+  assert.deepEqual(changedLines("@@ -3,2 +3,2 @@\n---x\n+++y\n z\n+z2"), { removed: [3], after: [4] });
+  assert.deepEqual(changedLines("@@ -0,0 +1 @@\n+first"), { removed: [], after: [0] });
+});
+
+test("a change within 3 lines either side of the line is near it, one further is not", () => {
+  const file = { filename: "a.ts", status: "modified", patch: PATCH };
+  for (const line of [17, 20, 23, 37, 43]) assert.equal(touches(file, line, line), true, `${line}`);
+  for (const line of [16, 24, 36, 45]) assert.equal(touches(file, line, line), false, `${line}`);
+  // a comment on several lines: from the first to the last
+  assert.equal(touches(file, 5, 16), false);
+  assert.equal(touches(file, 5, 17), true);
+  // a file deleted changed every line of it; one GitHub gave no diff of cannot be told
+  assert.equal(touches({ filename: "a.ts", status: "removed" }, 1, 1), true);
+  assert.equal(touches({ filename: "a.ts", status: "modified" }, 1, 1), null);
+});
+
+test("what followed a place, by the comparison from its commit to the head", () => {
+  const ahead = (files) => ({ status: "ahead", files });
+  const file = { filename: "a.ts", status: "modified", patch: PATCH };
+  assert.equal(outcomeAt(ahead([file]), "a.ts", 20, 20), "changed");
+  assert.equal(outcomeAt(ahead([file]), "a.ts", 30, 30), "unchanged");
+  // another file changed, or none: unchanged
+  assert.equal(outcomeAt(ahead([file]), "b.ts", 20, 20), "unchanged");
+  assert.equal(outcomeAt({ status: "identical", files: [] }, "a.ts", 20, 20), "unchanged");
+  // renamed: the file it was is the one it is now
+  assert.equal(outcomeAt(ahead([{ ...file, filename: "src/a.ts", status: "renamed", previous_filename: "a.ts" }]), "a.ts", 20, 20), "changed");
+  // a rebase or force-push left the commit: not known, not changed
+  assert.equal(outcomeAt({ status: "diverged", files: [file] }, "a.ts", 20, 20), "unknown");
+  // GitHub could not compare, or listed as many files as it lists
+  assert.equal(outcomeAt(null, "a.ts", 20, 20), "unknown");
+  assert.equal(outcomeAt(ahead(Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}`, patch: "" }))), "a.ts", 20, 20), "unknown");
+});
+
+test("a commit is a bot's own when made as it or co-authored by it", () => {
+  const BOT = "coderabbitai[bot]";
+  assert.ok(madeBy({ author: { login: BOT } }, BOT));
+  assert.ok(madeBy({ author: { login: "ann" }, commit: { message: `Apply suggestions from code review\n\nCo-authored-by: ${BOT} <136622811+coderabbitai[bot]@users.noreply.github.com>` } }, BOT));
+  assert.ok(!madeBy({ author: { login: "ann" }, commit: { message: "Co-authored-by: bob <bob@example.com>" } }, BOT));
+  assert.ok(!madeBy({ author: { login: "ann" }, commit: { message: "fix what coderabbitai[bot] said" } }, BOT));
+});
+
+/** A stand-in for GitHub that answers comparisons from `compares` (by `base...tip`) and counts them. */
+function fakeCompare(compares) {
+  const asked = [];
+  return {
+    asked,
+    request: async (method, path) => {
+      const key = /\/compare\/(.+)$/.exec(path)?.[1];
+      asked.push(key);
+      if (!(key in compares)) throw Object.assign(new Error("GitHub answered 404"), { status: 404 });
+      return compares[key];
+    },
+  };
+}
+
+const BOT = "coderabbitai[bot]";
+const user = (login) => ({ login, type: login.endsWith("[bot]") ? "Bot" : "User" });
+const inline = (login, minute, commit, line, more = {}) => ({
+  user: user(login), created_at: at(minute), path: "a.ts", original_commit_id: sha(commit), original_line: line, side: "RIGHT", in_reply_to_id: null, ...more,
+});
+const commit = (n, minute, more = {}) => ({ sha: sha(n), parents: [{ sha: sha(n - 1) }], author: user("ann"), commit: { committer: { date: at(minute) }, message: "work" }, ...more });
+const changedAt = (...lines) => ({
+  status: "ahead",
+  files: [{ filename: "a.ts", status: "modified", patch: lines.map((l) => `@@ -${l},1 +${l},1 @@\n-old\n+new`).join("\n") }],
+});
+
+test("what followed each reviewer's comments that start a thread, by login; the author's, and replies, are no one's", async () => {
+  const pull = { user: { login: "ann" }, head: { sha: sha(4) } };
+  const commits = [commit(1, 0), commit(2, 10), commit(3, 20, { author: user(BOT) }), commit(4, 30)];
+  const comments = [
+    // made on commit 1: line 20 changed by commit 2, line 60 by the bot's own commit 3, line 90 by nothing
+    inline(BOT, 5, 1, 20), inline(BOT, 5, 1, 60), inline(BOT, 6, 1, 90),
+    // a reply, and the author's own: neither counts
+    inline(BOT, 7, 1, 20, { in_reply_to_id: 1 }), inline("ann", 8, 1, 20),
+    // a person's, on a commit a force-push left
+    inline("bob", 9, 9, 20),
+    // on the file as it was before the pull request, or on the whole file: not placed
+    inline("bob", 9, 1, 20, { side: "LEFT" }), inline("bob", 9, 1, null, { subject_type: "file" }),
+  ];
+  const api = fakeCompare({
+    [`${sha(1)}...${sha(4)}`]: changedAt(20, 60),
+    // up to before the bot's commit, only line 20 had changed; with it, line 60 too
+    [`${sha(1)}...${sha(2)}`]: changedAt(20),
+    [`${sha(1)}...${sha(3)}`]: changedAt(20, 60),
+    [`${sha(9)}...${sha(4)}`]: { status: "diverged", files: [] },
+  });
+  const found = await reviewOutcomes(api, "acme/web", { pull, comments, commits }, []);
+  assert.deepEqual(found, {
+    review_outcomes: {
+      [BOT]: { changed: 1, applied: 1, unchanged: 1, unknown: 0 },
+      bob: { changed: 0, applied: 0, unchanged: 0, unknown: 3 },
+    },
+    run_outcomes: {},
+  });
+  // each comparison asked once
+  assert.equal(new Set(api.asked).size, api.asked.length);
+});
+
+test("what followed a local run's findings: from the last commit before it ran, to the head", async () => {
+  const pull = { user: { login: "ann" }, head: { sha: sha(3) } };
+  const commits = [commit(1, 0), commit(2, 30), commit(3, 50)];
+  const runs = [
+    { key: "a".repeat(16), at: at(40), locations: [{ path: "a.ts", line: 12 }, { path: "a.ts", line: 70 }, { path: "b.ts", line: 1 }] },
+    // before the first commit, or at no known time: not known
+    { key: "b".repeat(16), at: "2026-11-10T09:00:00Z", locations: [{ path: "a.ts", line: 12 }] },
+    { key: "c".repeat(16), at: null, locations: [{ path: "a.ts", line: 12 }] },
+  ];
+  const api = fakeCompare({ [`${sha(2)}...${sha(3)}`]: changedAt(10) });
+  const found = await reviewOutcomes(api, "acme/web", { pull, comments: [], commits }, runs);
+  assert.deepEqual(found.run_outcomes, {
+    ["a".repeat(16)]: { changed: 1, unchanged: 2, unknown: 0 },
+    ["b".repeat(16)]: { changed: 0, unchanged: 0, unknown: 1 },
+    ["c".repeat(16)]: { changed: 0, unchanged: 0, unknown: 1 },
+  });
+});
+
+test("no more comparisons than the limits: what is left over is not known", async () => {
+  const pull = { user: { login: "ann" }, head: { sha: sha(999) } };
+  // each comment on a commit of its own
+  const comments = Array.from({ length: MOST_COMPARES + 5 }, (_, i) => inline("bob", 1, i + 1, 10));
+  const compares = Object.fromEntries(comments.map((_, i) => [`${sha(i + 1)}...${sha(999)}`, changedAt(10)]));
+  const api = fakeCompare(compares);
+  const found = await reviewOutcomes(api, "acme/web", { pull, comments, commits: [] }, []);
+  assert.deepEqual(found.review_outcomes.bob, { changed: MOST_COMPARES, applied: 0, unchanged: 0, unknown: 5 });
+  assert.equal(api.asked.length, MOST_COMPARES);
+  // and over a run: what one pull request took, the next does not have
+  const budget = { left: 3 };
+  const short = await reviewOutcomes(fakeCompare(compares), "acme/web", { pull, comments: comments.slice(0, 5), commits: [] }, [], budget);
+  assert.deepEqual([short.review_outcomes.bob, budget.left], [{ changed: 3, applied: 0, unchanged: 0, unknown: 2 }, 0]);
+});

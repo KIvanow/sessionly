@@ -10,6 +10,7 @@ import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs"
 import { RATE_FLOOR, runOutcomes, TRIES, waitOf } from "./outcomes.mjs";
 import { policyOnce } from "./policy.mjs";
 import { fromBefore, oneLine } from "./said.mjs";
+import { MOST_COMPARES_IN_A_RUN, reviewOutcomes } from "./followed.mjs";
 import { buildReport, isSha, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
 
 const on = (value) => /^(true|yes|on|1)$/i.test((value ?? "").trim());
@@ -409,6 +410,24 @@ export async function run(env, { api, deliver = send, server, log = console.log,
       throw Object.assign(err instanceof Error ? err : new Error(String(err)), { sending: true });
     }
   };
+  // What followed review, said with each report and never in its way: what cannot be read is not known.
+  const budget = { left: MOST_COMPARES_IN_A_RUN };
+  const followedOf = async (number, data) => {
+    let runs = [];
+    try {
+      const asked = await server("GET", `/prs/findings?repo=${encodeURIComponent(`${host}/${repo}`)}&number=${number}`);
+      runs = Array.isArray(asked?.runs) ? asked.runs : [];
+    } catch (err) {
+      // A server from before this has no such address: it knows of no finding's place.
+      if (!fromBefore(err)) log(`Where the local review runs' findings point could not be asked for (${oneLine(err)}): what followed them is not known this time.`);
+    }
+    try {
+      return await reviewOutcomes(api, repo, data, runs, budget);
+    } catch (err) {
+      log(`What followed review could not be read (${oneLine(err)}): it is not known this time.`);
+      return {};
+    }
+  };
   /** Read one pull request and report it; what was read comes back with what the server answered. */
   const reportOne = async (number, event, { again = false } = {}) => {
     const data = await readPull(api, repo, number);
@@ -431,7 +450,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         await sendTo(named({ ...opened, ...(isSha(thenHead) ? { head_sha: thenHead } : {}), state: "open", merged_at: null, closed_at: null }));
       }
     }
-    const report = named(buildReport({ ...data, event, host, ignored }));
+    const report = named({ ...buildReport({ ...data, event, host, ignored }), ...(await followedOf(number, data)) });
     const answer = await sendTo(report);
     const attribution = answer.attribution;
     log(`Reported ${report.repo}#${number}: ${attribution.now.agent_lines} of ${attribution.now.lines} added lines matched to a coding agent.`);
