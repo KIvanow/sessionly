@@ -38,6 +38,9 @@ const ODD: [id: string, sent: unknown, kept: unknown][] = [
   ["too-much", [{ day: "2026-11-20", usd: 1e300 }], {}],
   ["not-a-day", [{ day: "Nov 20", usd: 1 }], {}],
   ["no-such-month", [{ day: "2026-13-01", usd: 1 }], {}],
+  // There was no year 0, and a date of it is none.
+  ["year-nought", [{ day: "0000-01-01", usd: 1 }], {}],
+  ["year-one", [{ day: "0001-01-01", usd: 1 }], { "0001-01-01": 1 }],
   ["one-of-them-wrong", [{ day: "2026-11-20", usd: 1 }, { day: 20, usd: 1 }], {}],
 ];
 

@@ -1290,6 +1290,30 @@ const MIGRATIONS: string[] = [
    END $f$`,
   `CREATE TRIGGER sessions_kept_as_now BEFORE INSERT OR UPDATE OF payload, paths_checked, repo, repo_root, cwd, cost_usd, cost_source ON sessions
    FOR EACH ROW EXECUTE FUNCTION sessions_kept_as_now()`,
+  // What a session spent on each day, as above, but for a day of the year 0, which is no date: read as one,
+  // it stopped the upload. It makes the list none, as any other entry that is not a day does. A session it
+  // stopped was not stored, and one it stopped being read is read again (`readCostByDay`).
+  `CREATE OR REPLACE FUNCTION session_cost_by_day(p jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
+     WITH days AS (
+       SELECT d->>'day' AS day,
+              CASE WHEN jsonb_typeof(d->'day') = 'string'
+                        AND d->>'day' ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+                        AND jsonb_typeof(d->'usd') = 'number'
+                   THEN CASE WHEN substr(d->>'day', 1, 4) = '0000' THEN NULL
+                             WHEN (d->>'usd')::numeric >= 0 AND (d->>'usd')::numeric < 1e12
+                                  -- No later day than its month has: the first of the month always is one.
+                                  AND substr(d->>'day', 9, 2)::int <= extract(day FROM (substr(d->>'day', 1, 7) || '-01')::date
+                                                                                         + interval '1 month' - interval '1 day')
+                             THEN (d->>'usd')::numeric END
+              END AS usd
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p #> '{session,cost,by_day}') = 'array'
+                                      THEN p #> '{session,cost,by_day}' ELSE '[]'::jsonb END) AS e(d)
+     )
+     SELECT CASE WHEN (SELECT bool_and(usd IS NOT NULL) FROM days)
+                 THEN coalesce((SELECT jsonb_object_agg(day, usd)
+                                FROM (SELECT day, sum(usd) AS usd FROM days GROUP BY day) AS summed WHERE usd > 0), '{}'::jsonb)
+                 ELSE '{}'::jsonb END
+   $f$`,
 ];
 
 /**
