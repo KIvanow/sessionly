@@ -612,6 +612,44 @@ mod tests {
     }
 
     #[test]
+    fn a_checkpoint_taken_before_0_14_0_is_gone_and_not_taken_again() {
+        let ended = Utc::now();
+        let days = chrono::Duration::days;
+        let (dir, mut ledger, _file) = one_session(ended);
+        measure(&mut ledger, ended + days(2)).unwrap();
+        assert_eq!(kept(&ledger), [("1d".to_string(), 3, 2)]);
+        drop(ledger);
+        // As a ledger before 0.14.0 kept it, when files outside the
+        // repository counted too.
+        let db = dir.path().join("ledger.db");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE old AS SELECT session_id, checkpoint, added, surviving,
+                        measured_at, age_seconds, ended_at FROM rewrite_checkpoints;
+                 DROP TABLE rewrite_checkpoints;
+                 CREATE TABLE rewrite_checkpoints (
+                    session_id TEXT NOT NULL, checkpoint TEXT NOT NULL, added INTEGER NOT NULL,
+                    surviving INTEGER NOT NULL, measured_at TEXT NOT NULL,
+                    age_seconds INTEGER NOT NULL, ended_at TEXT NOT NULL,
+                    PRIMARY KEY (session_id, checkpoint));
+                 INSERT INTO rewrite_checkpoints SELECT * FROM old;
+                 DROP TABLE old;",
+            )
+            .unwrap();
+        let mut ledger = Ledger::open(&db).unwrap();
+        assert_eq!(kept(&ledger), []);
+        // Day 1 is past: it is not measured again.
+        assert_eq!(
+            measure(&mut ledger, ended + days(3)).unwrap().checkpoints,
+            0
+        );
+        assert_eq!(kept(&ledger), []);
+        measure(&mut ledger, ended + days(8)).unwrap();
+        assert_eq!(kept(&ledger), [("7d".to_string(), 3, 8)]);
+    }
+
+    #[test]
     fn a_session_that_went_on_is_aged_from_its_new_end() {
         let ended = Utc::now();
         let days = chrono::Duration::days;

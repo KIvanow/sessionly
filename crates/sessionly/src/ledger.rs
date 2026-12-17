@@ -125,6 +125,12 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 );
 ";
 
+/// The rule a rewrite checkpoint's lines are measured by. 2 (0.14.0): only
+/// the files of the session's repository, as each is now in its checkout.
+/// 1: every file the session changed, outside files and worktree copies
+/// that have gone too.
+const REWRITE_BASIS: i64 = 2;
+
 /// The rewrite measurement of a session as it was at fixed ages after it
 /// ended (`rewrite::CHECKPOINTS`). A row is written once and never changed:
 /// what was there on day 7 cannot be measured again on day 8. Made apart from
@@ -133,7 +139,9 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 /// from: one of another end is of a session that went on since, or whose
 /// end was read again, and goes. `checkpoints_since` is when this ledger began keeping them:
 /// an age a session reached before that was not measured then, and is not
-/// made up later.
+/// made up later. `basis` is the rule the lines were measured by
+/// (`REWRITE_BASIS`): a row of an older one is kept, so that its age is not
+/// measured again, and is never read.
 const CHECKPOINT_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS rewrite_checkpoints (
     session_id  TEXT NOT NULL,
@@ -145,6 +153,7 @@ CREATE TABLE IF NOT EXISTS rewrite_checkpoints (
     age_seconds INTEGER NOT NULL,
     -- when the session had ended, as the age was counted
     ended_at    TEXT NOT NULL,
+    basis       INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (session_id, checkpoint)
 );
 CREATE TABLE IF NOT EXISTS checkpoints_since (
@@ -664,6 +673,8 @@ impl Ledger {
         tx.execute_batch(WORKTREE_TABLES)?;
         // A build from before the agent of a later commit was noted.
         for (table, column, kind) in [
+            // checkpoints kept before it were measured by the first rule
+            ("rewrite_checkpoints", "basis", "INTEGER NOT NULL DEFAULT 1"),
             ("outcome_events", "by_session", "TEXT"),
             ("outcome_events", "by_source", "TEXT"),
             (
@@ -1174,7 +1185,9 @@ impl Ledger {
         {
             let mut ended_at = tx.prepare("SELECT ended_at FROM sessions WHERE session_id = ?1")?;
             let mut insert = tx.prepare(
-                "INSERT OR IGNORE INTO rewrite_checkpoints VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR IGNORE INTO rewrite_checkpoints (session_id, checkpoint, added,
+                    surviving, measured_at, age_seconds, ended_at, basis)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (session_id, added, surviving) in measured {
                 if *added == 0 {
@@ -1201,7 +1214,8 @@ impl Ledger {
                         surviving,
                         now.to_rfc3339(),
                         age,
-                        ended.to_rfc3339()
+                        ended.to_rfc3339(),
+                        REWRITE_BASIS
                     ])? as u64;
                 }
             }
@@ -1210,14 +1224,15 @@ impl Ledger {
         Ok(kept)
     }
 
-    /// The checkpoints kept of a session, the earliest age first.
+    /// The checkpoints kept of a session, the earliest age first. Those
+    /// measured by an older rule than `REWRITE_BASIS` are gone.
     pub fn checkpoints_of(&self, session_id: &str) -> Result<Vec<RewriteCheckpoint>> {
         let mut query = self.conn.prepare(
             "SELECT checkpoint, added, surviving, measured_at, age_seconds, ended_at
-             FROM rewrite_checkpoints WHERE session_id = ?1",
+             FROM rewrite_checkpoints WHERE session_id = ?1 AND basis = ?2",
         )?;
         let mut rows: Vec<RewriteCheckpoint> = query
-            .query_map([session_id], |r| {
+            .query_map(params![session_id, REWRITE_BASIS], |r| {
                 let measured_at: String = r.get(3)?;
                 let ended_at: String = r.get(5)?;
                 let time = |text: &str| {

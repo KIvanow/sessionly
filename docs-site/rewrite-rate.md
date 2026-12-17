@@ -48,6 +48,10 @@ Those compare like with like.
   Sessionly began keeping checkpoints on that machine has none for that age:
   nothing was measured then. It still gets the later ages as it reaches them, and the latest
   figure as before.
+- **Checkpoints taken before 0.14.0 are gone.** Those counted files outside the repository,
+  and copies in worktrees that had been removed. The machine no longer sends them or shows
+  them, and does not measure those ages again, since they are past: such a session has no
+  checkpoint for them, and gets the ages it has still to reach.
 - **Age counts from the session's end.** A session that is resumed starts again from its new
   end, and the checkpoints counted from the end it had before are dropped: they were of a
   session that had not ended. A session with no end recorded has no checkpoints.
