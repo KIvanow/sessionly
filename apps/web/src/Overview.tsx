@@ -4,7 +4,7 @@ import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
 import { DEFAULTS, settingsQuery } from "./comparison.ts";
 import { CostChart } from "./CostChart.tsx";
-import { activeTime, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, keptAt, keptOf, linesKept, MIN_SESSIONS, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd, usdCompact } from "./format.ts";
+import { activeTime, atLeast, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, headlineCost, keptAt, keptOf, linesKept, MIN_SESSIONS, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { NeedsAttention } from "./NeedsAttention.tsx";
 import { useApi } from "./useApi.ts";
@@ -115,7 +115,8 @@ function Headline({ total }: { total: Totals }) {
   const rates = costRates(total);
   const withoutCost = total.sessions_without_cost;
   const partial = rates.floor ? total.sessions_with_cost_partial : 0;
-  const atLeast = rates.floor ? "at least " : "";
+  const figure = headlineCost(total);
+  const floor = rates.floor ? "at least " : "";
   // Half a cent or more of the cost is of sessions with no active time recorded (Cursor's): not in the hour.
   const idle = rates.hour !== null && total.cost_usd - total.cost_usd_active >= 0.005;
   return (
@@ -123,24 +124,26 @@ function Headline({ total }: { total: Totals }) {
       <div className="hero">
         <div>
           <span className="label">Cost</span>
-          {rates.priced > 0 ? <span className="value" title={usd(total.cost_usd)}>{usdCompact(total.cost_usd)}</span> : <span className="value">–</span>}
+          {/* A floor says so above the figure, in small type, so that the figure keeps to one line. */}
+          {figure.floor && <span className="floor">at least</span>}
+          <span className="value" title={figure.title ?? undefined}>{figure.figure}</span>
         </div>
         <dl className="facts">
           <dt>A session</dt>
-          <dd>{rates.session === null ? "–" : `${atLeast}${usd(rates.session)}`}</dd>
+          <dd>{rates.session === null ? "–" : `${floor}${usd(rates.session)}`}</dd>
           {rates.hour !== null && (
             <>
               <dt>An active hour</dt>
-              <dd>{`${atLeast}${usd(rates.hour)}`}</dd>
+              <dd>{`${floor}${usd(rates.hour)}`}</dd>
             </>
           )}
         </dl>
         {inPulls && (
           <dl className="facts where" aria-label="Where the cost went">
             <dt>Merged or open pull requests</dt>
-            <dd>{usd(total.in_pr_usd)}</dd>
+            <dd>{atLeast(rates.floor, total.in_pr_usd)}</dd>
             <dt>Closed without merging</dt>
-            <dd>{usd(total.closed_unmerged_usd)}</dd>
+            <dd>{atLeast(rates.floor, total.closed_unmerged_usd)}</dd>
             <dt>
               {/* Focusable, so that a keyboard or a tap opens what it means too. */}
               <span className="explained" tabIndex={0} aria-describedby={why}>
@@ -150,7 +153,7 @@ function Headline({ total }: { total: Totals }) {
                 </span>
               </span>
             </dt>
-            <dd>{usd(total.not_in_pr_usd)}</dd>
+            <dd>{atLeast(rates.floor, total.not_in_pr_usd)}</dd>
           </dl>
         )}
         <span className="note">

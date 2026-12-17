@@ -47,7 +47,9 @@ used no tokens is not counted either way.
 
 The dashboard shows a cost that leaves requests out as a floor: "at least ~$6.52". The
 session's page names the models without a price. A total, a group or an average that includes
-such a session reads "at least" too. A server keeps no cost for a partial estimate that priced
+such a session reads "at least" too: the cost at the top of the Overview has "at least" above
+it, and so do where that cost went and what a session cost in all beside its share of a pull
+request. A server keeps no cost for a partial estimate that priced
 nothing, which older collectors sent as $0.00, and clears it from the sessions it already holds.
 
 **By branch.** Claude Code writes the branch that was checked out on every row of the

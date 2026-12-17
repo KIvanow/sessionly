@@ -326,3 +326,14 @@ test("a column of the cost chart whose sessions all lack a cost figure has no co
   assert.equal(f.unpriced(spent!), false);
   assert.equal(f.groupCost(spent!), "at least $3.00");
 });
+
+test("the headline cost says at least when a session of it leaves requests out", () => {
+  const total = { cost_usd: 12_940, sessions: 20, sessions_without_cost: 0, active_ms_with_cost: 0, cost_usd_active: 0 };
+  assert.deepEqual(f.headlineCost(total), { figure: "$12.9K", floor: false, title: "$12,940.00" });
+  assert.deepEqual(f.headlineCost({ ...total, sessions_with_cost_partial: 2 }), { figure: "$12.9K", floor: true, title: "at least $12,940.00" });
+  // none with a figure: no cost to show, and nothing to be at least
+  assert.deepEqual(f.headlineCost({ ...total, cost_usd: 0, sessions_without_cost: 20, sessions_with_cost_partial: 0 }), { figure: "–", floor: false, title: null });
+  // where the cost went: each part is at least what it shows, as the whole is
+  assert.equal(f.atLeast(true, 4.5), "at least $4.50");
+  assert.equal(f.atLeast(false, 4.5), "$4.50");
+});
