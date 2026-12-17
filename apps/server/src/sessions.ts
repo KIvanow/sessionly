@@ -24,7 +24,7 @@ import type { OrgDb } from "./db.ts";
 import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 import { SEEN_AT } from "./seen-at.ts";
-import { OUTSIDE_REPO, withinRepository } from "./within-repo.ts";
+import { GOES_UP, OUTSIDE_REPO, withinRepository } from "./within-repo.ts";
 
 export const UNKNOWN = "(unknown)";
 
@@ -1070,15 +1070,18 @@ export async function listFiles(
   limit: number,
 ): Promise<{ files: FileRow[]; total: number }> {
   const { sql, params: asked } = where(viewer, filters);
-  // A file outside the repository is none of its files, nor is any of a home directory kept in git. An
-  // upload is stored without them, and those stored before are made so after the server has started
-  // (`keepWithinRepository` in db.ts): until that has come to a session, they are left out here.
-  const params = [...asked, OUTSIDE_REPO];
-  const outside = `$${params.length}`;
-  const and = `${sql} AND coalesce(payload #>> '{session,repo,root}', '') <> '~' AND`;
+  // A file outside the repository is none of its files, nor is any of a home directory kept in git, nor of
+  // a session in no repository. An upload is stored without them, and those stored before are made so
+  // after the server has started (`keepWithinRepository` in db.ts): until that has come to a session,
+  // they are left out here, with any that has a `..` in it, which may go above the repository.
+  const params = [...asked, OUTSIDE_REPO, GOES_UP];
+  const [outside, goesUp] = [`$${params.length - 1}`, `$${params.length}`];
+  const and = `${sql} AND (paths_checked OR (coalesce(payload #>> '{session,repo,root}', '') <> '~'
+    AND (coalesce(payload #>> '{session,repo,root}', '') <> '' OR coalesce(payload #>> '{session,repo,remote}', '') <> ''))) AND`;
+  const ours = (path: string) => `(paths_checked OR (${path} !~ ${outside} AND ${path} !~ ${goesUp}))`;
   const changed = `sessions CROSS JOIN LATERAL
     jsonb_array_elements(coalesce(payload->'session'->'files', '[]'::jsonb)) AS f
-    ${and} coalesce((f->>'writes')::double precision, 0) > 0 AND f->>'path' !~ ${outside}`;
+    ${and} coalesce((f->>'writes')::double precision, 0) > 0 AND ${ours("f->>'path'")}`;
   const rows = await db.query(
     `SELECT f->>'path' AS path,
             count(DISTINCT machine_id || '/' || source || '/' || session_id) AS sessions,
@@ -1102,7 +1105,7 @@ export async function listFiles(
             bool_and(coalesce((r->>'exists')::boolean, true)) AS exists_now
      FROM sessions CROSS JOIN LATERAL
        jsonb_array_elements(coalesce(payload->'rewrite'->'files', '[]'::jsonb)) AS r
-     ${and} r->>'path' !~ ${outside} GROUP BY 1`,
+     ${and} ${ours("r->>'path'")} GROUP BY 1`,
     params,
   );
   const rewrite = new Map(measured.map((r) => [String(r.path), r]));

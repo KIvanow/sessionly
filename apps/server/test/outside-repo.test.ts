@@ -20,6 +20,53 @@ test("a path from the home directory, the root of the file system or above the r
   }
 });
 
+test("a path that goes above the repository partway is outside it, read without the disk", () => {
+  for (const path of ["a/../../secret.txt", "./../x", "src/./../../x", "a\\..\\..\\x", "a/b/../../../x", "./..", "a/../.."]) {
+    assert.equal(outsideRepo(path), true, path);
+  }
+  for (const path of ["a/../b.rs", "./src/a.rs", "a/b/../../c.rs", "a/..", "./."]) {
+    assert.equal(outsideRepo(path), false, path);
+  }
+  const ran = (cwd: string, root: string | null) =>
+    withinRepository({ schema_version: 1, session: { cwd, repo: root === null ? null : { root, remote: null, branch: null } } } as any).session!.cwd;
+  assert.equal(ran("/srv/web/../private", "/srv/web"), null);
+  assert.equal(ran("/srv/web/./../web-old", "/srv/web"), null);
+  assert.equal(ran("/srv/web/a/../b", "/srv/web"), "/srv/web/a/../b");
+  assert.equal(ran("~/..", null), null);
+  assert.equal(ran("~/../bob/web", "~/src/web"), null);
+  assert.equal(ran("~/src/../notes", null), "~/src/../notes");
+  const lines = (...paths: string[]) => paths.map((path) => ({ path, model: null, hashes: ["0102030405060708"] }));
+  const sent = { schema_version: 1, session: { repo: { root: "~/src/web", remote: null, branch: null } }, lines: lines("src/a.ts", "src/../../x.ts", "~/src/web-wt/../../../etc/a.ts") } as any;
+  assert.deepEqual(withinRepository(sent).lines, lines("src/a.ts"));
+});
+
+test("a session in no repository has no file of one, whatever its paths are", () => {
+  const sent = {
+    schema_version: 1,
+    session: {
+      repo: null,
+      cwd: "~/notes",
+      counts: { files_read: 1, files_changed: 1, lines_added: 3, lines_removed: 0 },
+      files: [{ path: "hello.py", reads: 1, writes: 1, lines_added: 3 }],
+      tool_calls: [{ tool_use_id: "t1", tool: "Write", file_path: "hello.py" }],
+      instruction_files: ["AGENTS.md"],
+    },
+    rewrite: { files_measured: 1, files_rewritten: 0, lines_added: 3, lines_surviving: 3, files: [{ path: "hello.py", lines_added: 3, lines_surviving: 3, exists: true }] },
+    checkpoints: [{ checkpoint: "1d", added: 3, surviving: 3 }],
+    lines: [{ path: "hello.py", model: null, hashes: ["0102030405060708"] }],
+  } as any;
+  const kept = withinRepository(sent);
+  assert.deepEqual(kept.session!.files, []);
+  assert.deepEqual(kept.session!.counts, { files_read: 0, files_changed: 0, lines_added: 0, lines_removed: 0 });
+  assert.deepEqual(kept.session!.tool_calls, [{ tool_use_id: "t1", tool: "Write", file_path: null }]);
+  assert.deepEqual(kept.session!.instruction_files, []);
+  assert.deepEqual([kept.rewrite!.files, kept.rewrite!.files_measured, kept.rewrite!.lines_added], [[], 0, 0]);
+  assert.equal(kept.checkpoints, undefined);
+  assert.deepEqual(kept.lines, []);
+  // Where it ran keeps its own rule.
+  assert.equal(kept.session!.cwd, "~/notes");
+});
+
 test("a file is rewritten below the share the collector counts it so at", () => {
   const rust = readFileSync(new URL("../../../crates/sessionly/src/rewrite.rs", import.meta.url), "utf8");
   assert.match(rust, new RegExp(`pub const REWRITTEN_BELOW: f64 = ${REWRITTEN_BELOW};`));
@@ -75,6 +122,7 @@ test("sessions stored before are made what they would be stored as now, after th
         { path: "src/a.ts", reads: 1, writes: 1, lines_added: 10, lines_removed: 2 },
         { path: "/tmp/attr.kggm/github.diff", writes: 1, lines_added: 2844, created: true },
         { path: scratch, reads: 1, writes: 1, lines_added: 40 },
+        { path: "src/../../secret.txt", writes: 1 },
       ],
       tool_calls: [
         { tool_use_id: "t1", tool: "Edit", file_path: "src/a.ts" },
@@ -113,7 +161,8 @@ test("sessions stored before are made what they would be stored as now, after th
     rewrite: { files_measured: 1, files_rewritten: 0, lines_added: 5, lines_surviving: 5, files: [{ path: "src/b.ts", lines_added: 5, lines_surviving: 5, exists: true }] },
     checkpoints: [{ checkpoint: "7d", ...checkpoint, added: 5, surviving: 5 }],
   };
-  const loose = { session: { cwd: "~/Downloads/x", counts: { files_changed: 1, lines_added: 3 }, files: [{ path: "~/Downloads/x/a.txt", writes: 1, lines_added: 3 }] } };
+  // A relative path of a session in no repository is of wherever it ran.
+  const loose = { session: { cwd: "~/Downloads/x", counts: { files_changed: 2, lines_added: 4 }, files: [{ path: "~/Downloads/x/a.txt", writes: 1, lines_added: 3 }, { path: "hello.py", writes: 1, lines_added: 1 }] } };
   const home = { session: { repo: { root: "~", remote: null, branch: null }, cwd: "~/projects", counts: { files_changed: 1, lines_added: 4 }, files: [{ path: "projects/a.md", writes: 1, lines_added: 4 }] } };
   await old.query(
     `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, repo, repo_root, cwd,
@@ -148,8 +197,8 @@ test("sessions stored before are made what they would be stored as now, after th
     [
       ["clean", "github.com/acme/web", "~/src/web", 1, null, 1],
       ["home", null, null, 1, null, 1],
-      ["loose", null, null, 1, null, 1],
-      ["outside", "github.com/acme/web", "~/src/web", 3, null, 3],
+      ["loose", null, null, 1, null, 2],
+      ["outside", "github.com/acme/web", "~/src/web", 3, null, 4],
     ],
   );
   // Until it is made so, what is read of one leaves out what will be taken out.

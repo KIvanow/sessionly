@@ -46,7 +46,10 @@ Before a record leaves the machine:
   home directory kept in git is no repository. A server stores an upload from an earlier
   Sessionly the same way, working directory too, but for its line hashes under the home
   directory (`~/…`): they are not shown, and are how a worktree's copy of a file is matched to
-  a pull request. Those of a path from the root of the file system are not kept. What a server
+  a pull request. Those of a path from the root of the file system are not kept. A path that
+  goes above the repository partway (`a/../../x`, read as text, not on the disk) is outside
+  it, and a session in no repository keeps no file, line hash or rewrite figure, whatever its
+  paths. What a server
   stored before it did so is made the same once it has started, a few sessions at a time;
   until it has come to a session, what the dashboard shows of it leaves those files out.
 - **A file in another worktree of the repository is the repository's file:** one an agent
