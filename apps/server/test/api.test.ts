@@ -540,7 +540,7 @@ test("what was still there 1, 7 and 30 days after a session ended is kept, and s
     ...more,
   });
   const send = async (token: string, id: string, checkpoints: unknown[] | undefined, overrides: Record<string, unknown> = {}) => {
-    const body = upload(id, { repo: { root: "~/src/kept", remote: repo }, ...overrides });
+    const body = upload(id, { repo: { root: "~/src/kept", remote: repo }, collector_version: "0.14.0", ...overrides });
     const response = await put(token, { ...body, checkpoints } as Upload);
     assert.equal(response.status, 200);
   };
@@ -620,7 +620,7 @@ test("what was still there 1, 7 and 30 days after a session ended is kept, and s
   assert.deepEqual(await kept("k-reread"), []);
 
   // Two first uploads of one session at once: each brings a checkpoint, and both are kept.
-  const twice = (checkpoint: unknown) => put(tokens.ann, { ...upload("k-twice", { repo: { root: "~/src/kept", remote: repo } }), checkpoints: [checkpoint] } as Upload);
+  const twice = (checkpoint: unknown) => put(tokens.ann, { ...upload("k-twice", { repo: { root: "~/src/kept", remote: repo }, collector_version: "0.14.0" }), checkpoints: [checkpoint] } as Upload);
   const both = await Promise.all([twice(at("1d", 19, 1)), twice(at("7d", 15, 7))]);
   assert.deepEqual(both.map((response) => response.status), [200, 200]);
   assert.deepEqual(await kept("k-twice"), [["1d", 19, 1], ["7d", 15, 7]]);
@@ -1055,6 +1055,44 @@ test("of the sessions charged before the way they were charged was kept, only th
   );
 });
 
+test("a checkpoint measured before only the repository's files were is never kept, nor comes back", async () => {
+  const repo = { root: "~/src/basis", remote: "github.com/acme/basis", branch: "main" };
+  const ended = "2026-11-10T10:30:00Z";
+  // As a collector before 0.14 measured it: of a scratch file in /tmp too.
+  const old = { checkpoint: "7d", added: 2854, surviving: 8, measured_at: "2026-11-17T10:30:00Z", age_seconds: 7 * 86_400, ended_at: ended };
+  const now = { checkpoint: "1d", added: 10, surviving: 8, measured_at: "2026-11-11T10:30:00Z", age_seconds: 86_400, ended_at: ended };
+  const send = async (collector_version: string, checkpoints?: unknown[]) =>
+    assert.equal((await put(tokens.ann, { ...upload("basis", { repo, ended_at: ended, collector_version }), ...(checkpoints ? { checkpoints } : {}) } as Upload)).status, 200);
+  const kept = async () => {
+    const [row] = await db.query<{ checkpoints: any; payload: any }>(`SELECT checkpoints, payload FROM sessions WHERE session_id = 'basis'`);
+    const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
+    return [Object.keys(json(row!.checkpoints)), (json(row!.payload).checkpoints ?? []).map((c: any) => c.checkpoint)];
+  };
+
+  await send("0.13.2", [old]);
+  assert.deepEqual(await kept(), [[], []]);
+  await send("0.14.0", [now]);
+  assert.deepEqual(await kept(), [["1d"], ["1d"]]);
+  const [row] = await db.query<{ checkpoints: any }>(`SELECT checkpoints FROM sessions WHERE session_id = 'basis'`);
+  assert.deepEqual((typeof row!.checkpoints === "string" ? JSON.parse(row!.checkpoints) : row!.checkpoints)["1d"], {
+    added: 10, surviving: 8, measured_at: "2026-11-11T10:30:00.000Z", age_seconds: 86_400, ended_at: "2026-11-10T10:30:00.000Z", basis: 2,
+  });
+
+  // A server from before this, beside it while it is replaced, keeps one as it was sent: the next upload does not merge it back.
+  const { checkpoint: _, ...unmarked } = old;
+  await db.query(
+    `UPDATE sessions SET checkpoints = checkpoints || $1::jsonb, payload = jsonb_set(payload, '{checkpoints}', (payload->'checkpoints') || $2::jsonb)
+     WHERE session_id = 'basis'`,
+    [JSON.stringify({ "7d": unmarked }), JSON.stringify([old])],
+  );
+  await send("0.14.0");
+  assert.deepEqual(await kept(), [["1d"], ["1d"]]);
+  // Nor does a collector before 0.14 bring one back.
+  await send("0.13.2", [old]);
+  assert.deepEqual(await kept(), [["1d"], ["1d"]]);
+  assert.equal((await get(tokens.admin, "/summary?by=tool&repo_is=github.com/acme/basis")).body.total.kept_7d.sessions_reached, 0);
+});
+
 test("checkpoints a server from before them kept in the payload are summed after the upgrade", async (t) => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -1078,18 +1116,32 @@ test("checkpoints a server from before them kept in the payload are summed after
     [payload([at("7d", 15), at("30d", 12), at("90d", 1)]), payload([at("7d", 9, "2026-11-01T00:00:00Z")])],
   );
   await old.close();
+  // Up to the server before checkpoints were measured on the repository's files alone.
+  const then = await openDb(url, { migrations: migrationAt("UPDATE sessions SET checkpoints = '{}'::jsonb, paths_checked = NULL") });
+  try {
+    const upgraded = createApp(then, {});
+    const token = await tokenFor(then, { email: "boss@example.com", role: "admin" });
+    const response = await upgraded.request("/api/v1/summary?by=tool", { headers: auth(token) });
+    const total = ((await response.json()) as any).total;
+    assert.deepEqual(total.kept_7d, { lines_added: 20, lines_surviving: 15, sessions_reached: 1, sessions_total: 4 });
+    assert.deepEqual(total.kept_30d, { lines_added: 20, lines_surviving: 12, sessions_reached: 1, sessions_total: 4 });
+    const [row] = await then.query<{ checkpoints: any }>(`SELECT checkpoints FROM sessions WHERE session_id = 'with'`);
+    const kept = typeof row!.checkpoints === "string" ? JSON.parse(row!.checkpoints) : row!.checkpoints;
+    assert.deepEqual(Object.keys(kept).sort(), ["30d", "7d"]);
+    assert.deepEqual(kept["7d"], { added: 20, surviving: 15, measured_at: "2026-12-11T10:30:00Z", age_seconds: 31 * 86_400, ended_at: ended });
+  } finally {
+    await then.close();
+  }
+  // Then: they were measured on every file a session touched, and none is kept.
   const now = await openDb(url);
   t.after(() => now.close());
-  const upgraded = createApp(now, {});
-  const token = await tokenFor(now, { email: "boss@example.com", role: "admin" });
-  const response = await upgraded.request("/api/v1/summary?by=tool", { headers: auth(token) });
-  const total = ((await response.json()) as any).total;
-  assert.deepEqual(total.kept_7d, { lines_added: 20, lines_surviving: 15, sessions_reached: 1, sessions_total: 4 });
-  assert.deepEqual(total.kept_30d, { lines_added: 20, lines_surviving: 12, sessions_reached: 1, sessions_total: 4 });
-  const [row] = await now.query<{ checkpoints: any }>(`SELECT checkpoints FROM sessions WHERE session_id = 'with'`);
-  const kept = typeof row!.checkpoints === "string" ? JSON.parse(row!.checkpoints) : row!.checkpoints;
-  assert.deepEqual(Object.keys(kept).sort(), ["30d", "7d"]);
-  assert.deepEqual(kept["7d"], { added: 20, surviving: 15, measured_at: "2026-12-11T10:30:00Z", age_seconds: 31 * 86_400, ended_at: ended });
+  const rows = await now.query<{ session_id: string; checkpoints: any; paths_checked: boolean | null }>(
+    `SELECT session_id, checkpoints, paths_checked FROM sessions ORDER BY session_id`,
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.session_id, typeof r.checkpoints === "string" ? JSON.parse(r.checkpoints) : r.checkpoints, r.paths_checked]),
+    [["none", {}, null], ["odd", {}, null], ["other-end", {}, null], ["with", {}, null]],
+  );
 });
 
 test("a cost that priced nothing is none, and one that leaves requests out is a floor", async () => {

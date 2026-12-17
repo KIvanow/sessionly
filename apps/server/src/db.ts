@@ -8,8 +8,7 @@ import pg from "pg";
 import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
-import { mergeOutcomes } from "./sessions.ts";
-import { withinRepository } from "./within-repo.ts";
+import { CHECKPOINT_BASIS, mergeOutcomes, storedNow } from "./sessions.ts";
 
 /** Anything a statement can be sent to. */
 export interface Queryable {
@@ -1259,6 +1258,10 @@ const MIGRATIONS: string[] = [
                  ELSE '{}'::jsonb END
    $f$`,
   `UPDATE sessions SET cost_by_day = NULL WHERE cost_by_day IS NOT NULL AND cost_by_day <> '{}'::jsonb`,
+  // Every rewrite checkpoint kept so far was measured before `CHECKPOINT_BASIS` (sessions.ts), on every
+  // file a session touched, a scratch file in `/tmp` too: none is kept. An age that is past is not
+  // measured again. Those in a payload are taken out after the server has started (`keepWithinRepository`).
+  `UPDATE sessions SET checkpoints = '{}'::jsonb, paths_checked = NULL WHERE checkpoints <> '{}'::jsonb`,
 ];
 
 /**
@@ -1685,10 +1688,11 @@ export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: numbe
       );
       for (const { payload: stored, ...key } of rows) {
         const before = ((typeof stored === "string" ? JSON.parse(stored) : stored) ?? {}) as Upload;
-        const set = keptColumns(before, withinRepository(before));
+        const set = keptColumns(before, storedNow(before));
         const names = Object.keys(set);
         await tx.query(
           `UPDATE sessions SET paths_checked = true${names.map((name, i) => `, ${name} = $${i + 5}${name === "payload" || name === "checkpoints" ? "::jsonb" : ""}`).join("")}
+             ${"checkpoints" in set ? "" : `, checkpoints = ${checkpointsOnBasis()}`}
            WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
           [key.org_id, key.machine_id, key.source, key.session_id, ...Object.values(set)],
         );
@@ -1707,7 +1711,7 @@ export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: numbe
 export function checkedRow(row: Record<string, unknown>): Record<string, unknown> {
   if (row.paths_checked === true) return row;
   const before = ((typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) ?? {}) as Upload;
-  const after = withinRepository(before);
+  const after = storedNow(before);
   const set = keptColumns(before, after);
   if (!("payload" in set)) return row;
   return {
@@ -1747,10 +1751,22 @@ function keptColumns(before: Upload, after: Upload): Record<string, unknown> {
       rw_lines_surviving: r?.lines_surviving ?? null,
     });
   }
-  // What it kept at an age was of every file measured, and is not known of the repository's alone.
-  if (!same((u) => u.checkpoints)) set.checkpoints = "{}";
+  // What it kept at an age was of every file measured, and is not known of the repository's alone; or
+  // was measured on before `CHECKPOINT_BASIS` (sessions.ts). Those left are kept as `storeUpload` keeps them.
+  if (!same((u) => u.checkpoints)) {
+    const left = Array.isArray(after.checkpoints) ? after.checkpoints : [];
+    set.checkpoints = JSON.stringify(Object.fromEntries(left.map(({ checkpoint, ...c }) => [checkpoint, c])));
+  }
   return set;
 }
+
+/**
+ * A session's kept checkpoints, as SQL of its row, without those of before
+ * `CHECKPOINT_BASIS` (sessions.ts): a server from before it may have kept
+ * some since this one last looked.
+ */
+const checkpointsOnBasis = () => `(SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(checkpoints) AS kept(k, v)
+  WHERE jsonb_typeof(v->'basis') = 'number' AND (v->>'basis')::numeric >= ${CHECKPOINT_BASIS})`;
 
 // An empty MCP object marks a processed session even when starting context is unknown.
 export function readSessionContext(db: Db, atOnce = 50) {

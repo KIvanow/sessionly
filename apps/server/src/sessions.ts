@@ -24,6 +24,7 @@ import type { OrgDb } from "./db.ts";
 import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 import { SEEN_AT } from "./seen-at.ts";
+import { compareVersions, parseVersion } from "./versions.ts";
 import { GOES_UP, OUTSIDE_REPO, withinRepository } from "./within-repo.ts";
 
 export const UNKNOWN = "(unknown)";
@@ -78,8 +79,51 @@ export function ownerOf(upload: Upload, uploader: Principal): string {
 export const CHECKPOINTS = ["1d", "7d", "30d"] as const;
 const AGE_SECONDS: Record<string, number> = { "1d": 86_400, "7d": 7 * 86_400, "30d": 30 * 86_400 };
 
-/** A checkpoint as it is kept: counts and times, and nothing else an upload may carry with one. */
-type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">>;
+/**
+ * A checkpoint as it is kept: counts and times, and nothing else an upload
+ * may carry with one; and `basis`, what it was measured on, which the
+ * server writes (`CHECKPOINT_BASIS`).
+ */
+type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">> & { basis: number };
+
+/**
+ * What a rewrite checkpoint is measured on now: the repository's files
+ * alone, in the checkout of a worktree that is gone, as Sessionly 0.14.0
+ * (`COUNTED_ON`) and after measures it. One measured before, on every file
+ * a session touched (a scratch file in `/tmp` too), is not kept: an age
+ * that is past is not measured again, so it is simply gone. A kept one
+ * without it is of before.
+ */
+export const CHECKPOINT_BASIS = 2;
+
+/** The first collector whose checkpoints are of `CHECKPOINT_BASIS`. */
+export const COUNTED_ON = "0.14.0";
+
+/** Whether a checkpoint, kept or in a payload, is of `CHECKPOINT_BASIS`. */
+export const ofBasis = (c: unknown): boolean =>
+  typeof c === "object" && c !== null && typeof (c as { basis?: unknown }).basis === "number" && (c as { basis: number }).basis >= CHECKPOINT_BASIS;
+
+/** Whether a collector of this version measures checkpoints on `CHECKPOINT_BASIS`. */
+export function measuresOnBasis(collectorVersion: unknown): boolean {
+  const version = typeof collectorVersion === "string" ? parseVersion(collectorVersion) : null;
+  return version !== null && compareVersions(version, parseVersion(COUNTED_ON)!) >= 0;
+}
+
+/**
+ * A payload as it is kept now: of its repository's files alone
+ * (`withinRepository`), and with only the checkpoints of
+ * `CHECKPOINT_BASIS`. What is read of a session stored before, until it is
+ * made so after the server has started (`keepWithinRepository` in db.ts).
+ */
+export function storedNow(payload: Upload): Upload {
+  const out = { ...withinRepository(payload) };
+  if (Array.isArray(out.checkpoints)) {
+    const kept = out.checkpoints.filter(ofBasis);
+    if (kept.length) out.checkpoints = kept;
+    else delete out.checkpoints;
+  }
+  return out;
+}
 
 /**
  * The checkpoints a session has once an upload is stored, by age. The rule
@@ -91,12 +135,15 @@ type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">>;
  * now, kept or brought, is of a session that went on since, and is none; so
  * a session with no end has none. Of what an upload brings, a measurement
  * taken before the session was as old as the age it is for is not taken.
+ * Nor is any of before `CHECKPOINT_BASIS`: one kept without it, or one an
+ * upload of a collector before `COUNTED_ON` brings.
  */
 export function mergeCheckpoints(kept: unknown, upload: Upload): Record<string, Checkpoint> {
   const ended = Date.parse(upload.session?.ended_at ?? "");
   const out: Record<string, Checkpoint> = {};
   const take = (name: unknown, c: Partial<Checkpoint> | null | undefined) => {
     if (!CHECKPOINTS.includes(name as never) || !c || out[name as string]) return;
+    if (!ofBasis(c)) return;
     if (timeOf(c.ended_at) !== ended) return;
     const at = timeOf(c.measured_at);
     if (Number.isNaN(at) || at - ended < AGE_SECONDS[name as string]! * 1000) return;
@@ -106,11 +153,15 @@ export function mergeCheckpoints(kept: unknown, upload: Upload): Record<string, 
       measured_at: new Date(at).toISOString(),
       age_seconds: count(c.age_seconds),
       ended_at: new Date(ended).toISOString(),
+      basis: CHECKPOINT_BASIS,
     };
   };
   const before = typeof kept === "string" ? JSON.parse(kept) : kept;
   for (const [name, c] of Object.entries((before ?? {}) as Record<string, Checkpoint>)) take(name, c);
-  for (const c of upload.checkpoints ?? []) take(c.checkpoint, c);
+  // What the collector says of what it measured on is its version: one from before measured on every file.
+  if (measuresOnBasis(upload.session?.collector_version)) {
+    for (const c of Array.isArray(upload.checkpoints) ? upload.checkpoints : []) take(c?.checkpoint, { ...c, basis: CHECKPOINT_BASIS });
+  }
   return out;
 }
 
@@ -1055,7 +1106,7 @@ export async function getSession(
   if (!row || (!seesAll(viewer) && row.owner_email !== viewer.email)) return null;
   const payload = (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as Upload;
   // One stored before, not yet made what it would be stored as now (`keepWithinRepository` in db.ts), is shown as that.
-  const upload = row.paths_checked ? payload : withinRepository(payload);
+  const upload = row.paths_checked ? payload : storedNow(payload);
   return { owner_email: row.owner_email, updated_at: iso(row.updated_at) ?? "", upload };
 }
 

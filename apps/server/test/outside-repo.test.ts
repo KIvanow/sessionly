@@ -265,10 +265,11 @@ test("sessions stored before are made what they would be stored as now, after th
   assert.deepEqual([o.payload.lines, o.hashed_lines], [outside.lines.slice(0, 2), 3]);
   assert.deepEqual([o.cwd, o.payload.session.cwd], [null, null]);
 
-  // Nothing outside: as it was.
+  // Nothing outside: as it was, but for its checkpoint, measured as a collector before 0.14 did, on every file.
   const c = by.clean;
-  assert.deepEqual(c.payload, clean);
-  assert.deepEqual([c.files_changed, c.rw_files_measured, Object.keys(c.checkpoints), c.cwd], [1, 1, ["7d"], "~/src/web"]);
+  const { checkpoints: _, ...cleanNow } = clean;
+  assert.deepEqual(c.payload, cleanNow);
+  assert.deepEqual([c.files_changed, c.rw_files_measured, Object.keys(c.checkpoints), c.cwd], [1, 1, [], "~/src/web"]);
 
   // In no repository: filed under none, with no file of one.
   const l = by.loose;
@@ -291,9 +292,31 @@ test("sessions stored before are made what they would be stored as now, after th
      VALUES ('default', 'm1', 'claude-code', 'later', 'ann@example.com', 'metadata', 1, $1::jsonb)`,
     [JSON.stringify({ session: { counts: { files_changed: 1 }, files: [{ path: "../client/a.ts", writes: 1 }] } })],
   );
-  assert.deepEqual(await keepWithinRepository(now), { read: 1, failed: 0 });
+  // And what it keeps of a checkpoint as a collector before 0.14 measured it, beside one this server kept.
+  const onBasis = { added: 5, surviving: 5, measured_at: "2026-11-11T10:30:00Z", age_seconds: 86_400, ended_at: checkpoint.ended_at, basis: 2 };
+  const repo = { root: "~/src/web", remote: "github.com/acme/web", branch: "main" };
+  await now.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, checkpoints, payload) VALUES
+       ('default', 'm1', 'claude-code', 'both', 'ann@example.com', 'metadata', $1::jsonb, $2::jsonb),
+       ('default', 'm1', 'claude-code', 'beside', 'ann@example.com', 'metadata', $1::jsonb, $3::jsonb)`,
+    [
+      JSON.stringify({ "1d": onBasis, "7d": checkpoint }),
+      JSON.stringify({ session: { repo }, checkpoints: [{ checkpoint: "1d", ...onBasis }, { checkpoint: "7d", ...checkpoint }] }),
+      // the payload as this server left it, and the old checkpoint beside it alone
+      JSON.stringify({ session: { repo }, checkpoints: [{ checkpoint: "1d", ...onBasis }] }),
+    ],
+  );
+  assert.deepEqual(await keepWithinRepository(now), { read: 3, failed: 0 });
   const [later] = await now.query<any>(`SELECT files_changed, payload FROM sessions WHERE session_id = 'later'`);
   assert.deepEqual([later.files_changed, json(later.payload).session.files], [0, []]);
+  const kept = await now.query<any>(`SELECT session_id, checkpoints, payload FROM sessions WHERE session_id IN ('both', 'beside') ORDER BY session_id`);
+  assert.deepEqual(
+    kept.map((r) => [r.session_id, json(r.checkpoints), json(r.payload).checkpoints]),
+    [
+      ["beside", { "1d": onBasis }, [{ checkpoint: "1d", ...onBasis }]],
+      ["both", { "1d": onBasis }, [{ checkpoint: "1d", ...onBasis }]],
+    ],
+  );
   const sent = {
     schema_version: 1,
     session: {
