@@ -67,6 +67,17 @@ test("a session in no repository has no file of one, whatever its paths are", ()
   assert.equal(kept.session!.cwd, "~/notes");
 });
 
+test("a cloud sandbox whose home directory is its checkout is a repository, and a person's home directory kept in git none", () => {
+  const at = (more: object) =>
+    ({ schema_version: 1, session: { repo: { root: "~", remote: "github.com/acme/web", branch: "work" }, files: [{ path: "src/a.ts", writes: 1 }], ...more } }) as any;
+  for (const cloud of [{ runtime: { kind: "cloud", id: "cse_1" } }, { machine_id: "cloud" }]) {
+    const kept = withinRepository(at(cloud)).session!;
+    assert.deepEqual([kept.repo?.root, kept.files!.map((f) => f.path)], ["~", ["src/a.ts"]], JSON.stringify(cloud));
+  }
+  const person = withinRepository(at({ machine_id: "m1", runtime: null })).session!;
+  assert.deepEqual([person.repo, person.files], [null, []]);
+});
+
 test("a file is rewritten below the share the collector counts it so at", () => {
   const rust = readFileSync(new URL("../../../crates/sessionly/src/rewrite.rs", import.meta.url), "utf8");
   assert.match(rust, new RegExp(`pub const REWRITTEN_BELOW: f64 = ${REWRITTEN_BELOW};`));
@@ -185,6 +196,15 @@ test("sessions stored before are made what they would be stored as now, after th
       JSON.stringify(home),
     ],
   );
+  // A cloud sandbox whose home directory is the checkout: the collector sends its root as `~`, and it is a repository.
+  const sandbox = {
+    session: { runtime: { kind: "cloud" }, repo: { root: "~", remote: "github.com/acme/web", branch: "work" }, cwd: "~", counts: { files_changed: 1, lines_added: 1 }, files: [{ path: "src/c.ts", writes: 1, lines_added: 1 }] },
+  };
+  await old.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, runtime, repo, repo_root, cwd, files_changed, lines_added, payload)
+     VALUES ('default', 'cloud', 'claude-code', 'sandbox', 'ann@example.com', 'metadata', 'cloud', 'github.com/acme/web', '~', '~', 1, 1, $1::jsonb)`,
+    [JSON.stringify(sandbox)],
+  );
   await old.close();
   const now = await openDb(url);
   t.after(() => now.close());
@@ -199,6 +219,7 @@ test("sessions stored before are made what they would be stored as now, after th
       ["home", null, null, 1, null, 1],
       ["loose", null, null, 1, null, 2],
       ["outside", "github.com/acme/web", "~/src/web", 3, null, 4],
+      ["sandbox", "github.com/acme/web", "~", 1, null, 1],
     ],
   );
   // Until it is made so, what is read of one leaves out what will be taken out.
@@ -210,10 +231,10 @@ test("sessions stored before are made what they would be stored as now, after th
   assert.deepEqual(shown.session.tool_calls.map((c: any) => c.file_path ?? null), ["src/a.ts", null, null]);
   assert.deepEqual(shown.rewrite.files.map((f: any) => f.path), ["src/a.ts"]);
   assert.deepEqual((await read("/sessions/m1/claude-code/home")).upload.session.files, []);
-  assert.deepEqual((await read("/files")).files.map((f: any) => f.path), ["src/a.ts", "src/b.ts"]);
+  assert.deepEqual((await read("/files")).files.map((f: any) => f.path), ["src/a.ts", "src/b.ts", "src/c.ts"]);
 
   // Some at a time; then none is left, and none is looked at again.
-  assert.deepEqual(await keepWithinRepository(now, 1), { read: 4, failed: 0 });
+  assert.deepEqual(await keepWithinRepository(now, 1), { read: 5, failed: 0 });
   assert.deepEqual(await keepWithinRepository(now), { read: 0, failed: 0 });
   const rows = await now.query<any>(
     `SELECT session_id, repo, repo_root, cwd, files_changed, lines_added, lines_removed, rw_files_measured, rw_files_rewritten,
@@ -254,6 +275,9 @@ test("sessions stored before are made what they would be stored as now, after th
   assert.deepEqual([l.repo, l.repo_root, l.files_changed, Number(l.lines_added)], [null, null, 0, 0]);
   assert.deepEqual(l.payload.session.files, []);
   // A home directory kept in git is none either.
+  // A cloud sandbox's is its checkout: as it was.
+  const sb = by.sandbox;
+  assert.deepEqual([sb.repo, sb.repo_root, sb.files_changed, sb.payload], ["github.com/acme/web", "~", 1, sandbox]);
   const h = by.home;
   assert.deepEqual([h.repo, h.repo_root, h.files_changed, Number(h.lines_added)], [null, null, 0, 0]);
   assert.equal(h.payload.session.repo, null);

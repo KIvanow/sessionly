@@ -43,7 +43,8 @@ Before a record leaves the machine:
   own `~/.claude/CLAUDE.md`) is left out of the files, the rewrite figures, the line hashes and
   the instruction files, and the counts of files and lines are of those sent. A tool call that
   named one is sent without its path. A session in no repository is sent with no files, and a
-  home directory kept in git is no repository. A server stores an upload from an earlier
+  home directory kept in git is no repository (a cloud sandbox's home directory that is its
+  checkout is: it is sent as `~`). A server stores an upload from an earlier
   Sessionly the same way, working directory too, but for its line hashes under the home
   directory (`~/…`): they are not shown, and are how a worktree's copy of a file is matched to
   a pull request. Those of a path from the root of the file system are not kept. A path that

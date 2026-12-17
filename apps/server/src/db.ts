@@ -1171,12 +1171,14 @@ const MIGRATIONS: string[] = [
   // Sessions stored before a file outside a session's repository was none of
   // its files. A session in no repository was filed under where it ran, and is
   // filed under none; a home directory kept in git (an older collector sent it
-  // as a repository at `~`) is no repository either. Only these columns here:
-  // what the payloads hold of files outside the repository is taken out after
-  // the server has started (`keepWithinRepository`), which tells a home
-  // directory by the payload's `session.repo.root`, left as it was.
+  // as a repository at `~`) is no repository either, but for a cloud
+  // sandbox's, which may well be its checkout (`inCloud` in within-repo.ts).
+  // Only these columns here: what the payloads hold of files outside the
+  // repository is taken out after the server has started
+  // (`keepWithinRepository`), which tells a home directory by the payload's
+  // `session.repo.root`, left as it was.
   `UPDATE sessions SET repo = NULL WHERE repo_root IS NULL AND repo = cwd`,
-  `UPDATE sessions SET repo = NULL, repo_root = NULL WHERE repo_root = '~'`,
+  `UPDATE sessions SET repo = NULL, repo_root = NULL WHERE repo_root = '~' AND runtime IS DISTINCT FROM 'cloud' AND machine_id <> 'cloud'`,
   // Whether a session holds only what is stored of one now (`withinRepository`
   // in within-repo.ts): true for one stored since, which this server makes so
   // as it stores it. Null: stored before, and made so by `keepWithinRepository`

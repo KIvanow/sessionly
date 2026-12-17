@@ -62,6 +62,10 @@ const inCheckout = (path: string, root: unknown): boolean => {
 
 const n = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
+/** Whether a session ran in the cloud: on a platform's sandbox, as its runtime or its machine says. */
+export const inCloud = (s: { runtime?: { kind?: unknown } | null; machine_id?: unknown }): boolean =>
+  s.runtime?.kind === "cloud" || s.machine_id === "cloud";
+
 /** A list an upload holds, or none: a payload an older server stored may hold anything in its place. */
 const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? value : []);
 
@@ -77,14 +81,17 @@ const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? 
  * files measured, are left out. Where it ran is kept in the repository's
  * checkout or under the home directory only, as the collector sends it.
  * A home directory kept in git (an older collector sent it as a repository
- * at `~`) is no repository, and its files none of one. Applied to an upload
+ * at `~`) is no repository, and its files none of one; but a cloud
+ * sandbox's home directory is its checkout when the collector sends `~`, and
+ * that is one. A session in no repository has no files of one. Applied to an upload
  * as it is stored, and to the sessions stored before (`keepWithinRepository`
  * in db.ts).
  */
 export function withinRepository(upload: Upload): Upload {
   const s = upload.session;
   if (!s) return upload;
-  const home = s.repo?.root === "~";
+  // A cloud sandbox's home directory may well be its checkout, which the collector sends as `~` too.
+  const home = s.repo?.root === "~" && !inCloud(s);
   // A session in no repository has no file of one: a relative path is of wherever it ran (`hello.py`).
   const repository = !home && Boolean(s.repo?.root || s.repo?.remote);
   const inRepo = (path: unknown) => repository && !outsideRepo(path);

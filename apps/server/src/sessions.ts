@@ -1076,7 +1076,7 @@ export async function listFiles(
   // they are left out here, with any that has a `..` in it, which may go above the repository.
   const params = [...asked, OUTSIDE_REPO, GOES_UP];
   const [outside, goesUp] = [`$${params.length - 1}`, `$${params.length}`];
-  const and = `${sql} AND (paths_checked OR (coalesce(payload #>> '{session,repo,root}', '') <> '~'
+  const and = `${sql} AND (paths_checked OR ((coalesce(payload #>> '{session,repo,root}', '') <> '~' OR runtime = 'cloud' OR machine_id = 'cloud')
     AND (coalesce(payload #>> '{session,repo,root}', '') <> '' OR coalesce(payload #>> '{session,repo,remote}', '') <> ''))) AND`;
   const ours = (path: string) => `(paths_checked OR (${path} !~ ${outside} AND ${path} !~ ${goesUp}))`;
   const changed = `sessions CROSS JOIN LATERAL
