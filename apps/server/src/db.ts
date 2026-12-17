@@ -1697,6 +1697,26 @@ export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: numbe
 }
 
 /**
+ * A session's row as `keepWithinRepository` would leave it, for one it has
+ * not come to yet (`paths_checked` not true), as read whole (an export): the
+ * payload, and the columns counted from what it takes out. Any other is as
+ * it is.
+ */
+export function checkedRow(row: Record<string, unknown>): Record<string, unknown> {
+  if (row.paths_checked === true) return row;
+  const before = ((typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) ?? {}) as Upload;
+  const after = withinRepository(before);
+  const set = keptColumns(before, after);
+  if (!("payload" in set)) return row;
+  return {
+    ...row,
+    ...set,
+    payload: typeof row.payload === "string" ? set.payload : after,
+    ...("checkpoints" in set ? { checkpoints: typeof row.checkpoints === "string" ? set.checkpoints : {} } : {}),
+  };
+}
+
+/**
  * What changes of a session's columns as its payload `before` is made
  * `after` by `withinRepository`: nothing where nothing was taken out, and
  * else the payload and the columns `storeUpload` (sessions.ts) counts from
