@@ -524,7 +524,7 @@ impl AgentHomes {
 
 /// Raised when an importer reads more, or differently, from the same files,
 /// so that sessions imported by an older binary are imported again.
-const IMPORT_VERSION: u64 = 15;
+const IMPORT_VERSION: u64 = 16;
 
 fn import_start(import_file: &Path) -> Option<Value> {
     use std::io::BufRead;
@@ -1217,6 +1217,23 @@ mod tests {
             claude_projects: Some(projects.to_path_buf()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_session_imported_by_0_14_0_is_imported_again() {
+        let dir = tempfile::tempdir().unwrap();
+        sample(dir.path());
+        let data = dir.path().join("data");
+        let homes = claude_only(dir.path());
+        assert_eq!(import_all(&homes, &data, &[], &[]).imported, 1);
+        let file = data.join("imported/claude-code/sess-1.jsonl");
+        let saved = fs::read_to_string(&file).unwrap();
+        let (first, rest) = saved.split_once('\n').unwrap();
+        let mut start: Value = serde_json::from_str(first).unwrap();
+        // what 0.14.0's importer recorded
+        start["payload"]["import_version"] = json!(15);
+        fs::write(&file, format!("{start}\n{rest}")).unwrap();
+        assert_eq!(import_all(&homes, &data, &[], &[]).imported, 1);
     }
 
     #[test]
