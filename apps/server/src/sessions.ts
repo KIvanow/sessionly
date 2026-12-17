@@ -788,20 +788,21 @@ const TOTAL_COLUMNS = `
  * `sessions`: the share of its cost of each day it names (`cost_by_day`).
  * Its days are taken only where they can be right: from the day it is seen
  * on (`SEEN_AT`) to the day it was last stored, as a machine's clock that
- * lost its time or is ahead would else put them years away. Else, as for a
- * session that names none or spent nothing it names, all of it is of the
- * day it is seen on.
+ * lost its time or is ahead would else put them years away. A day it
+ * spent nothing on is none of its days, as one a server from before that
+ * kept may name. Else, as for a session that names none or spent nothing
+ * it names, all of it is of the day it is seen on.
  */
 export const SPENT_ON = `CROSS JOIN LATERAL (
     SELECT coalesce(sum((v #>> '{}')::double precision) > 0
                     AND min(k) >= ${GROUP_KEY.day}
                     AND max(k) <= to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), false) AS named,
            sum((v #>> '{}')::double precision) AS usd
-    FROM jsonb_each(coalesce(cost_by_day, '{}'::jsonb)) AS named_days(k, v)
+    FROM jsonb_each(coalesce(cost_by_day, '{}'::jsonb)) AS named_days(k, v) WHERE (v #>> '{}')::double precision > 0
   ) spent_days
   CROSS JOIN LATERAL (
     SELECT k AS day, (v #>> '{}')::double precision / spent_days.usd AS part
-    FROM jsonb_each(cost_by_day) AS named_days(k, v) WHERE spent_days.named
+    FROM jsonb_each(cost_by_day) AS named_days(k, v) WHERE spent_days.named AND (v #>> '{}')::double precision > 0
     UNION ALL
     SELECT ${GROUP_KEY.day}, 1 WHERE NOT spent_days.named
   ) spent_on`;

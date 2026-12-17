@@ -23,7 +23,13 @@ const days = (of: Db, where = "") =>
 const ODD: [id: string, sent: unknown, kept: unknown][] = [
   ["two", [{ day: "2026-11-20", usd: 1.5 }, { day: "2026-11-21", usd: 3 }], { "2026-11-20": 1.5, "2026-11-21": 3 }],
   ["twice", [{ day: "2026-11-20", usd: 1 }, { day: "2026-11-20", usd: 0.5 }], { "2026-11-20": 1.5 }],
-  ["nothing-spent", [{ day: "2026-11-20", usd: 0 }], { "2026-11-20": 0 }],
+  // A day nothing was spent on is none of its days.
+  ["nothing-spent", [{ day: "2026-11-20", usd: 0 }], {}],
+  ["nothing-spent-on-one", [{ day: "2026-11-20", usd: 2 }, { day: "2026-11-21", usd: 0 }], { "2026-11-20": 2 }],
+  ["leap-day", [{ day: "2028-02-29", usd: 1 }], { "2028-02-29": 1 }],
+  ["no-such-day", [{ day: "2026-02-31", usd: 1 }], {}],
+  ["not-a-leap-year", [{ day: "2026-02-29", usd: 1 }], {}],
+  ["thirty-days", [{ day: "2026-11-30", usd: 1 }, { day: "2026-11-31", usd: 1 }], {}],
   ["none", [], {}],
   ["not-a-list", { "2026-11-20": 1 }, {}],
   ["no-amount", [{ day: "2026-11-20" }], {}],

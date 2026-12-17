@@ -1232,6 +1232,31 @@ const MIGRATIONS: string[] = [
   // The machines a token named, found by the token: deleting one deletes them (ON DELETE CASCADE), which
   // would otherwise read every machine of every person.
   `CREATE INDEX machine_tokens_token ON machine_tokens (token_id)`,
+  // What a session spent on each day, as above, but for a day it spent nothing on, which is none of its
+  // days (no session spent on it, none of its cost a floor), and for a day that is not one of the calendar
+  // (`2026-02-31`), which makes the list none as any other entry that is not a day does. Read again of the
+  // sessions kept so far: as they were read, a day of nothing was one of their days.
+  `CREATE OR REPLACE FUNCTION session_cost_by_day(p jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
+     WITH days AS (
+       SELECT d->>'day' AS day,
+              CASE WHEN jsonb_typeof(d->'day') = 'string'
+                        AND d->>'day' ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+                        AND jsonb_typeof(d->'usd') = 'number'
+                   THEN CASE WHEN (d->>'usd')::numeric >= 0 AND (d->>'usd')::numeric < 1e12
+                                  -- No later day than its month has: the first of the month always is one.
+                                  AND substr(d->>'day', 9, 2)::int <= extract(day FROM (substr(d->>'day', 1, 7) || '-01')::date
+                                                                                         + interval '1 month' - interval '1 day')
+                             THEN (d->>'usd')::numeric END
+              END AS usd
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p #> '{session,cost,by_day}') = 'array'
+                                      THEN p #> '{session,cost,by_day}' ELSE '[]'::jsonb END) AS e(d)
+     )
+     SELECT CASE WHEN (SELECT bool_and(usd IS NOT NULL) FROM days)
+                 THEN coalesce((SELECT jsonb_object_agg(day, usd)
+                                FROM (SELECT day, sum(usd) AS usd FROM days GROUP BY day) AS summed WHERE usd > 0), '{}'::jsonb)
+                 ELSE '{}'::jsonb END
+   $f$`,
+  `UPDATE sessions SET cost_by_day = NULL WHERE cost_by_day IS NOT NULL AND cost_by_day <> '{}'::jsonb`,
 ];
 
 /**

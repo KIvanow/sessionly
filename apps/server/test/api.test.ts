@@ -1256,3 +1256,22 @@ test("a costly day is what the cost chart has spent on it, not all of a long ses
   const { days } = (await get(tokens.admin, "/attention?repo_is=github.com/acme/spread")).body;
   assert.deepEqual([days.median_usd, days.threshold_usd, days.over], [40, 120, 0]);
 });
+
+test("a day a session names but spent nothing on is none of its days", async () => {
+  const repo = { root: "~/src/zero", remote: "github.com/acme/zero", branch: "main" };
+  const floor = { total_usd: 50, source: "partial_estimate", unpriced_requests: 1, by_day: [{ day: "2026-08-10", usd: 50 }, { day: "2026-08-11", usd: 0 }] };
+  assert.equal((await put(tokens.ann, upload("zero-a", { repo, started_at: "2026-08-10T10:00:00Z", ended_at: "2026-08-11T10:00:00Z", cost: floor }))).status, 200);
+  assert.equal((await put(tokens.ann, upload("zero-b", { repo, started_at: "2026-08-12T10:00:00Z", ended_at: "2026-08-12T10:00:00Z", cost: { total_usd: 10, source: "recorded" } }))).status, 200);
+  const [kept] = await db.query<{ cost_by_day: unknown }>(`SELECT cost_by_day FROM sessions WHERE session_id = 'zero-a'`);
+  assert.deepEqual(kept!.cost_by_day, { "2026-08-10": 50 });
+  const look = async () => {
+    const chart = (await get(tokens.admin, "/summary?by=day&repo_is=github.com/acme/zero")).body.groups;
+    const { days } = (await get(tokens.admin, "/attention?repo_is=github.com/acme/zero")).body;
+    return [chart.map((g: any) => [g.key, g.cost_usd, g.sessions, g.sessions_with_cost_partial]), days.median_usd];
+  };
+  const expected = [[["2026-08-10", 50, 1, 1], ["2026-08-12", 10, 1, 0]], 30];
+  assert.deepEqual(await look(), expected);
+  // As a server that kept the day of nothing stored it: the same.
+  await db.query(`UPDATE sessions SET cost_by_day = '{"2026-08-10": 50, "2026-08-11": 0}' WHERE session_id = 'zero-a'`);
+  assert.deepEqual(await look(), expected);
+});
