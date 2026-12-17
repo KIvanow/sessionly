@@ -1229,6 +1229,9 @@ const MIGRATIONS: string[] = [
    END $f$`,
   `CREATE TRIGGER sessions_cost_by_day BEFORE INSERT OR UPDATE OF payload ON sessions
    FOR EACH ROW EXECUTE FUNCTION sessions_cost_by_day()`,
+  // The machines a token named, found by the token: deleting one deletes them (ON DELETE CASCADE), which
+  // would otherwise read every machine of every person.
+  `CREATE INDEX machine_tokens_token ON machine_tokens (token_id)`,
 ];
 
 /**

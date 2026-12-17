@@ -670,3 +670,8 @@ test("a session that says no start is seen as it came", async () => {
   const listed = (await call(t.admin, "GET", "/sessions")).body as { sessions: { session_id: string }[] };
   assert.deepEqual(listed.sessions.map((s) => s.session_id), ["n1", "n0"]);
 });
+
+test("the machines a token named are found by the token, as deleting the token looks for them", async () => {
+  const rows = await db.query<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes WHERE tablename = 'machine_tokens'`);
+  assert.ok(rows.some((r) => /\(token_id\)$/.test(r.indexdef)), JSON.stringify(rows));
+});
