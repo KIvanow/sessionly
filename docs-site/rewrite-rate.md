@@ -6,9 +6,11 @@ parent: Command line
 
 # Rewrite rate
 
-How much of what the agent wrote is still there later. For each file a session changed,
-Sessionly keeps the lines the agent added (as hashes) and, on every sync, counts how many are
-still in the file on disk.
+How much of what the agent wrote is still there later. For each file of its repository a
+session changed, Sessionly keeps the lines the agent added (as hashes) and, on every sync,
+counts how many are still in the file on disk. A file outside the repository and its
+worktrees (a scratch file in `/tmp`, a note in the home directory) is not measured, and a
+session in no repository has no rewrite figures.
 
 - **REWRITTEN `1/2`:** one of the two changed files has kept less than half of the agent's lines.
   A deleted file counts as rewritten, and so does one that can no longer be read or has grown
@@ -46,22 +48,33 @@ Those compare like with like.
   Sessionly began keeping checkpoints on that machine has none for that age:
   nothing was measured then. It still gets the later ages as it reaches them, and the latest
   figure as before.
+- **Checkpoints taken before 0.14.0 are gone.** Those counted files outside the repository,
+  and copies in worktrees that had been removed. The machine no longer sends them or shows
+  them, and does not measure those ages again, since they are past: such a session has no
+  checkpoint for them, and gets the ages it has still to reach.
 - **Age counts from the session's end.** A session that is resumed starts again from its new
   end, and the checkpoints counted from the end it had before are dropped: they were of a
   session that had not ended. A session with no end recorded has no checkpoints.
-- If the session's directory is gone on the day, no checkpoint is taken then.
+- A file in a worktree of the repository removed since (an agent's worktree, merged and
+  cleaned up) is measured as its copy in the repository's checkout is: the lines that made it
+  there count as there. If the session's directory is gone on the day, or the checkout a
+  removed worktree's files are measured in, no checkpoint is taken then.
 
 A checkpoint is counts and times: how many tracked lines the agent had added, how many were
 there, when that was measured, how old the session was, and the end of the session that age
 was counted from. It is uploaded with the session
 and holds no paths and no text. A server keeps the ones it has, by the same rule
 as the machine: an upload that brings none, from a machine whose ledger was rebuilt, takes none
-away, and one of a session that has another end now drops them.
+away, and one of a session that has another end now drops them. It keeps none measured by a
+Sessionly before 0.14.0, which measured every file a session touched (a scratch file in `/tmp`
+too): it takes none from an upload of one (it says its version, `collector_version`), and
+those it kept before 0.14.0 are gone after the upgrade. Those a server from before 0.14.0
+keeps while the two run side by side are kept where the session's upload says 0.14.0 or later.
 
 On the dashboard, **By tool** and **By model** have **Kept @7d** and **Kept @30d** beside
 **Lines kept**. Each counts only the sessions measured at that age and says how many that is,
 as `12 of 40 sessions`: 12 were measured at 7 days, of the 40 with measured lines. A dash means
-none has been yet. The overview's own figure is the one at 7 days once any session has one. A
+none has been yet, and below 10 (as on the Compare page) it says **too few** rather than a share. The overview's own figure is the one at 7 days once any session has one. A
 session's page has the row `1d / 7d / 30d / now`.
 
 ## Later commits: reverts and fixes
@@ -222,11 +235,13 @@ within 7 days, of those 7 days old) and **REVERTED@30D**, once a session has tho
 
 On the dashboard, **By tool** and **By model** have **Changed by a fix @7d** and
 **Reverted @30d**, each of the sessions counted at that age, once any is (below 10 sessions, a
-count and **too few**); under the first, which agents made the fixes ("2 by Cursor, 1 by no
+count and **too few**, or a dash when none was); under the first, which agents made the fixes ("2 by Cursor, 1 by no
 agent known"), and in its hover, from 10 sessions, the lines changed by fixes per 1,000 tracked. Each says how many sessions it is
 out of, as **Kept** does; that number also counts sessions with later commits counted and no
 rewrite measurement, so it can be larger than Kept's. A session's page has **Later commits**
-with `1d / 7d / 30d`.
+with `1d / 7d / 30d`. Where none of the session's lines were in a commit read (never committed,
+or only on a branch that was not read), it says so rather than **nothing**: no later commit
+could have changed them. An older sessionly does not say how many landed.
 
 Where a repository has the GitHub Action, merged pull requests get the same counts from the
 branch they were merged into, from the day each was merged (the merge clock): see [Later

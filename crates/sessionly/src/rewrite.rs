@@ -239,7 +239,11 @@ fn git_state(dir: &Path) -> GitState {
 }
 
 /// Measure every changed file of every session against the files on disk and
-/// store the result. A file that is gone counts as fully rewritten, unless the
+/// store the result. Only the files of a session's repository are measured
+/// (see `upload::Paths`): one in `/tmp` or elsewhere in the home directory is
+/// none of the work on it, and a session in no repository has none. One in
+/// a worktree of it that is gone since is measured as its copy in the
+/// checkout is. A file that is gone counts as fully rewritten, unless the
 /// whole directory the session ran in is gone: then nothing can be said and
 /// the previous measurement, if any, is kept. What was measured is also kept
 /// as the checkpoint of each age a session has reached (`CHECKPOINTS`).
@@ -251,10 +255,52 @@ pub fn measure(ledger: &mut Ledger, now: DateTime<Utc>) -> Result<Report> {
     // Sessions with a file that could not be measured now.
     let mut partly: std::collections::HashSet<String> = Default::default();
 
-    for target in ledger.rewrite_targets()? {
-        let path = match &target.base {
-            Some(base) => Path::new(base).join(&target.path),
-            None => Path::new(&target.path).to_path_buf(),
+    let targets = ledger.rewrite_targets()?;
+    // Each session's repository and worktrees, which say which of its files
+    // are the repository's, as they do when it is uploaded.
+    let mut sessions = HashMap::new();
+    for target in &targets {
+        if !sessions.contains_key(&target.session_id) {
+            let session = crate::session::Session {
+                repo: target.repo_root.clone().map(|root| crate::session::Repo {
+                    root,
+                    ..Default::default()
+                }),
+                cwd: target.cwd.clone(),
+                ..Default::default()
+            };
+            let kept = ledger.worktrees_of(&target.session_id)?;
+            sessions.insert(target.session_id.clone(), (session, kept));
+        }
+    }
+    let paths: HashMap<&String, crate::upload::Paths> = sessions
+        .iter()
+        .map(|(id, (session, kept))| (id, crate::upload::Paths::new(session, None, kept)))
+        .collect();
+
+    for target in targets {
+        let of = &paths[&target.session_id];
+        // A file outside its repository is none of the work on it.
+        if !of.inside(&target.path) {
+            continue;
+        }
+        // One in a worktree removed since is the checkout's copy now (its
+        // branch merged, or not): with no checkout either, out of reach.
+        let removed = of.top_of(&target.path).is_some_and(|top| !top.is_dir());
+        let checkout = target
+            .repo_root
+            .as_deref()
+            .map(Path::new)
+            .filter(|root| root.is_dir());
+        let path = match (removed, checkout, &target.base) {
+            (true, Some(root), _) => root.join(of.of(&target.path)),
+            (true, None, _) => {
+                report.unavailable += 1;
+                partly.insert(target.session_id);
+                continue;
+            }
+            (false, _, Some(base)) => Path::new(base).join(&target.path),
+            (false, _, None) => Path::new(&target.path).to_path_buf(),
         };
         let key = path.to_string_lossy().into_owned();
         let lines = current.entry(key).or_insert_with(|| {
@@ -575,6 +621,44 @@ mod tests {
     }
 
     #[test]
+    fn a_checkpoint_taken_before_0_14_0_is_gone_and_not_taken_again() {
+        let ended = Utc::now();
+        let days = chrono::Duration::days;
+        let (dir, mut ledger, _file) = one_session(ended);
+        measure(&mut ledger, ended + days(2)).unwrap();
+        assert_eq!(kept(&ledger), [("1d".to_string(), 3, 2)]);
+        drop(ledger);
+        // As a ledger before 0.14.0 kept it, when files outside the
+        // repository counted too.
+        let db = dir.path().join("ledger.db");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE old AS SELECT session_id, checkpoint, added, surviving,
+                        measured_at, age_seconds, ended_at FROM rewrite_checkpoints;
+                 DROP TABLE rewrite_checkpoints;
+                 CREATE TABLE rewrite_checkpoints (
+                    session_id TEXT NOT NULL, checkpoint TEXT NOT NULL, added INTEGER NOT NULL,
+                    surviving INTEGER NOT NULL, measured_at TEXT NOT NULL,
+                    age_seconds INTEGER NOT NULL, ended_at TEXT NOT NULL,
+                    PRIMARY KEY (session_id, checkpoint));
+                 INSERT INTO rewrite_checkpoints SELECT * FROM old;
+                 DROP TABLE old;",
+            )
+            .unwrap();
+        let mut ledger = Ledger::open(&db).unwrap();
+        assert_eq!(kept(&ledger), []);
+        // Day 1 is past: it is not measured again.
+        assert_eq!(
+            measure(&mut ledger, ended + days(3)).unwrap().checkpoints,
+            0
+        );
+        assert_eq!(kept(&ledger), []);
+        measure(&mut ledger, ended + days(8)).unwrap();
+        assert_eq!(kept(&ledger), [("7d".to_string(), 3, 8)]);
+    }
+
+    #[test]
     fn a_session_that_went_on_is_aged_from_its_new_end() {
         let ended = Utc::now();
         let days = chrono::Duration::days;
@@ -630,15 +714,15 @@ mod tests {
     }
 
     #[test]
-    fn a_session_with_a_file_out_of_reach_has_no_checkpoint_of_the_rest() {
+    fn a_file_in_a_worktree_removed_since_is_measured_in_the_checkout() {
         let ended = Utc::now();
         let days = chrono::Duration::days;
         let (dir, mut ledger, file) = one_session(ended);
-        // It ran in a directory that is gone since, and changed the file here too.
-        let gone = dir.path().join("gone");
+        // It changed a file in a worktree of its repository too, merged into
+        // the checkout and removed since.
+        let gone = dir.path().join(".claude/worktrees/wt");
         let built_from = ledger.fingerprint("s1").unwrap().unwrap();
         let mut session = ledger.get("s1").unwrap().unwrap();
-        session.repo.as_mut().unwrap().root = gone.to_string_lossy().into_owned();
         let there = session.files[0].clone();
         let mut lost = there.clone();
         lost.path = gone.join("b.rs").to_string_lossy().into_owned();
@@ -649,18 +733,86 @@ mod tests {
                 by_model: vec![(None, hashes(&["one();", "two();", "three();"]))],
             },
             FileLines {
-                path: lost.path,
+                path: lost.path.clone(),
                 by_model: vec![(None, hashes(&["four();", "five();"]))],
             },
         ];
-        ledger.upsert(&session, &built_from, &lines).unwrap();
-        // The one file is measured, as before, and is not the session's five lines.
+        let repo = dir.path().join(".git").to_string_lossy().into_owned();
+        let kept = [dir.path(), gone.as_path()]
+            .map(|top| (top.to_string_lossy().into_owned(), repo.clone()))
+            .into();
+        ledger
+            .upsert_with(&session, &built_from, &lines, &kept)
+            .unwrap();
+        fs::write(dir.path().join("b.rs"), "four();\nsix();\n").unwrap();
+        // As an older build measured it: gone with its worktree.
+        let as_gone = RewriteRow {
+            session_id: "s1".into(),
+            path: lost.path.clone(),
+            added: 2,
+            surviving: 0,
+            file_exists: false,
+            branch: None,
+            head: None,
+        };
+        ledger.store_rewrite(&[as_gone], ended + days(1)).unwrap();
+
         let report = measure(&mut ledger, ended + days(8)).unwrap();
         assert_eq!(
             (report.measured, report.unavailable, report.checkpoints),
-            (1, 1, 0)
+            (2, 0, 2)
         );
-        assert!(ledger.checkpoints_of("s1").unwrap().is_empty());
+        let checkpoints = ledger.checkpoints_of("s1").unwrap();
+        assert_eq!(
+            checkpoints
+                .iter()
+                .map(|c| (c.checkpoint.as_str(), c.added, c.surviving))
+                .collect::<Vec<_>>(),
+            [("1d", 5, 4), ("7d", 5, 4)]
+        );
+        let (rows, _) = ledger.rewrite_of("s1").unwrap();
+        let b = rows.iter().find(|row| row.path == lost.path).unwrap();
+        assert_eq!((b.surviving, b.file_exists), (1, true));
+    }
+
+    #[test]
+    fn a_file_outside_the_repository_is_not_measured() {
+        let ended = Utc::now();
+        let days = chrono::Duration::days;
+        let (dir, mut ledger, file) = one_session(ended);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let scratch = elsewhere.path().join("github.diff");
+        fs::write(&scratch, "").unwrap();
+        let built_from = ledger.fingerprint("s1").unwrap().unwrap();
+        let mut session = ledger.get("s1").unwrap().unwrap();
+        let mut other = session.files[0].clone();
+        other.path = scratch.to_string_lossy().into_owned();
+        session.files.push(other.clone());
+        let lines = [
+            FileLines {
+                path: file.to_string_lossy().into_owned(),
+                by_model: vec![(None, hashes(&["one();", "two();", "three();"]))],
+            },
+            FileLines {
+                path: other.path.clone(),
+                by_model: vec![(None, hashes(&["diff --git a b", "index 1"]))],
+            },
+        ];
+        ledger.upsert(&session, &built_from, &lines).unwrap();
+        let report = measure(&mut ledger, ended + days(2)).unwrap();
+        assert_eq!(
+            (report.measured, report.unavailable, report.checkpoints),
+            (1, 0, 1)
+        );
+        // Of the repository's three lines only, all there.
+        assert_eq!(kept(&ledger), [("1d".to_string(), 3, 2)]);
+
+        // In no repository, nothing it changed is measured.
+        session.repo = None;
+        session.cwd = Some(dir.path().to_string_lossy().into_owned());
+        ledger.upsert(&session, &built_from, &lines).unwrap();
+        let report = measure(&mut ledger, ended + days(9)).unwrap();
+        assert_eq!((report.measured, report.checkpoints), (0, 0));
     }
 
     #[test]

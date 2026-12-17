@@ -884,7 +884,9 @@ the run says so once. A finding's file and line reach the Action through the ser
   that wrote it is not uploaded yet.
 - **The file has to be the same one.** A session that worked in a worktree (a folder under
   `worktrees/` or `.worktrees/`, or a checkout elsewhere whose path ends with the file's path
-  in the repository) is matched to the repository's file.
+  in the repository) is matched to the repository's file. Sessionly sends a file of a
+  worktree it knew of by its path in the repository, and leaves out the files of one it did
+  not, which are outside the repository (see [What an upload contains](upload-contents.md)).
 - **The repository** is known to a session by its clone's origin. The pull request's own
   repository, the fork its branch is in, and the names given as `other-names` are all tried.
 - **Survived review** compares the pull request as it was opened with how it ended: of the

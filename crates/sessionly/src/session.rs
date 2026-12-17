@@ -13,9 +13,10 @@
 //! Compatibility: every field has a default, so a reader accepts records
 //! written before a field existed. Unknown fields are ignored.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Bump when the record changes in a way readers must know about.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -165,6 +166,44 @@ pub struct Cost {
     /// holds the one branch.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub by_branch: Vec<BranchCost>,
+    /// `total_usd` by the day (UTC) it was spent on, in day order, where
+    /// the agent says when each response was made (Claude Code, Codex): a
+    /// server then puts a session that went on for days on each of them.
+    /// Shared out as the estimates of the responses made on each day are;
+    /// a response that says no time is put on the day the session
+    /// started. Left out where that is not known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_day: Vec<DayCost>,
+}
+
+/// What a session spent on one day.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct DayCost {
+    /// The day, UTC, as `YYYY-MM-DD`.
+    pub day: String,
+    pub usd: f64,
+}
+
+impl DayCost {
+    /// `total_usd` shared out between the days of `estimates` (what was
+    /// estimated to be spent on each), as they are: what was recorded
+    /// beyond the estimates is spread the same way. Empty when there is
+    /// no estimate to share it out by.
+    pub fn share_out(total_usd: f64, estimates: BTreeMap<NaiveDate, f64>) -> Vec<DayCost> {
+        let all: f64 = estimates.values().sum();
+        if all <= 0.0 {
+            return Vec::new();
+        }
+        estimates
+            .into_iter()
+            .map(|(day, estimate)| DayCost {
+                day: day.format("%Y-%m-%d").to_string(),
+                // To a millionth of a dollar, as `by_branch` is.
+                usd: (total_usd * estimate / all * 1e6).round() / 1e6,
+            })
+            .collect()
+    }
 }
 
 /// What a session spent while one branch was checked out.
@@ -191,6 +230,7 @@ impl Cost {
             untracked_usd: None,
             prompts_covered: None,
             by_branch: Vec::new(),
+            by_day: Vec::new(),
         }
     }
 }
@@ -629,6 +669,11 @@ pub struct OutcomeCheckpoint {
     /// Lines the agent added that are tracked, in the repositories whose
     /// history was read.
     pub lines_tracked: u64,
+    /// Of those, the most that a commit in the history read had landed: 0
+    /// when none did (never committed, or not on the branches read), so
+    /// that no later commit could change them. Null from a build that did
+    /// not note it.
+    pub lines_landed: Option<u64>,
     /// Commits whose subject says they fix something and that changed the
     /// agent's lines: "changed by a fix". Most such fixes are of something
     /// else; this does not say the agent's lines were wrong.

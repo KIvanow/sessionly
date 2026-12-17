@@ -1,5 +1,5 @@
 // How numbers, times and names are shown. Pure functions, tested in test/.
-import type { KeptAt, OutcomeCheckpoint, OutcomesAt, RewriteCheckpoint, RewriteTotals } from "@sessionly/schema";
+import { costIsFloor, MIN_N, pricedNothing, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RewriteCheckpoint, type RewriteTotals, type ToolCall } from "@sessionly/schema";
 
 const whole = new Intl.NumberFormat("en-US");
 
@@ -44,10 +44,35 @@ export function usdCompact(n: number): string {
   return `$${compact(n)}`;
 }
 
-/** A cost that may be missing, or an estimate (marked with ~). */
-export function cost(value: number | null, source: string | null, show: (n: number) => string = usd): string {
+/** A cost that may be missing, or an estimate (marked with ~), or a floor ("at least"): one that leaves requests out. */
+export function cost(value: number | null, source: string | null, show: (n: number) => string = usd, floor = false): string {
   if (value == null) return "–";
-  return source === "recorded" ? show(value) : `~${show(value)}`;
+  return `${floor ? "at least " : ""}${source === "recorded" ? "" : "~"}${show(value)}`;
+}
+
+/**
+ * A session's cost as its record has it. None for a partial estimate that
+ * priced nothing (`pricedNothing` in @sessionly/schema); a floor for one that
+ * leaves requests out (`costIsFloor`).
+ * `unpriced` is the models without a known price it used, where the cost
+ * leaves them out or there is none.
+ */
+export function sessionCost(s: {
+  cost?: { total_usd?: number; source?: string; unpriced_requests?: number } | null;
+  usage?: { model?: string; estimated_cost_usd?: number | null }[];
+}): { usd: number | null; source: string | null; floor: boolean; unpriced: string[] } {
+  const usage = s.usage ?? [];
+  const c = s.cost;
+  const partial = costIsFloor(c);
+  const nothing = pricedNothing(c, usage);
+  const known = c != null && !nothing;
+  // Where a partial estimate priced nothing, none of its models has a price: Codex priced a response with no tokens at nothing.
+  const unpriced = (known && !partial ? [] : usage)
+    .filter((u) => u.model && (nothing || u.estimated_cost_usd == null))
+    .map((u) => u.model!);
+  return known
+    ? { usd: c.total_usd ?? 0, source: c.source ?? null, floor: partial, unpriced }
+    : { usd: null, source: null, floor: false, unpriced };
 }
 
 /** 7000 -> "7s", 843000 -> "14m 3s", 203760000 -> "56h 36m" */
@@ -71,27 +96,58 @@ export function activeTime(ms: number): string {
  * same sessions. `priced` is how many have a cost; with none there is no cost
  * to show, and both are null. No hour where those sessions have no active time.
  */
-export function costRates(total: { cost_usd: number; sessions: number; sessions_without_cost: number; active_ms_with_cost: number; cost_usd_active: number }): {
+export function costRates(total: {
+  cost_usd: number;
+  sessions: number;
+  sessions_without_cost: number;
+  sessions_with_cost_partial?: number;
+  active_ms_with_cost: number;
+  cost_usd_active: number;
+}): {
   priced: number;
   session: number | null;
   hour: number | null;
+  /** Whether a session of them leaves requests out: each is then a floor. */
+  floor: boolean;
 } {
   const priced = Math.max(0, total.sessions - total.sessions_without_cost);
   return {
     priced,
     session: priced > 0 ? total.cost_usd / priced : null,
     hour: priced > 0 && total.active_ms_with_cost > 0 ? total.cost_usd_active / (total.active_ms_with_cost / 3_600_000) : null,
+    floor: priced > 0 && (total.sessions_with_cost_partial ?? 0) > 0,
   };
 }
 
-/** Whether none of a group's sessions has a cost figure: there is then no cost to show, and not one of nothing. */
-export function unpriced(g: { sessions: number; sessions_without_cost: number }): boolean {
-  return g.sessions > 0 && g.sessions_without_cost === g.sessions;
+/**
+ * The cost at the top of the Overview: compact, with the full amount on
+ * hover, and a floor where a session of it leaves requests out. With no
+ * session that has a cost figure, a dash.
+ */
+export function headlineCost(total: Parameters<typeof costRates>[0]): { figure: string; floor: boolean; title: string | null } {
+  const rates = costRates(total);
+  if (rates.priced === 0) return { figure: "–", floor: false, title: null };
+  return { figure: usdCompact(total.cost_usd), floor: rates.floor, title: atLeast(rates.floor, total.cost_usd) };
 }
 
-/** A group's cost, or a dash if none of its sessions has a cost figure. */
-export function groupCost(g: { cost_usd: number; sessions: number; sessions_without_cost: number }): string {
-  return unpriced(g) ? "–" : usd(g.cost_usd);
+/** Dollars, read "at least" where they are a floor. */
+export function atLeast(floor: boolean, n: number): string {
+  return `${floor ? "at least " : ""}${usd(n)}`;
+}
+
+/**
+ * Whether none of a group's sessions has a cost figure: there is then no cost
+ * to show, and not one of nothing. Unless something was spent in it all the
+ * same: by day, a session that started on another day spent on it.
+ */
+export function unpriced(g: { cost_usd?: number; sessions: number; sessions_without_cost: number }): boolean {
+  return g.sessions > 0 && g.sessions_without_cost === g.sessions && !((g.cost_usd ?? 0) > 0);
+}
+
+/** A group's cost, or a dash if none of its sessions has a cost figure. "At least" when one of them leaves requests out. */
+export function groupCost(g: { cost_usd: number; sessions: number; sessions_without_cost: number; sessions_with_cost_partial?: number }): string {
+  if (unpriced(g)) return "–";
+  return `${(g.sessions_with_cost_partial ?? 0) > 0 ? "at least " : ""}${usd(g.cost_usd)}`;
 }
 
 const TOOL_NAMES: Record<string, string> = { "claude-code": "Claude Code", cursor: "Cursor", grok: "Grok", codex: "Codex", opencode: "OpenCode" };
@@ -138,26 +194,33 @@ export function linesKept(r: RewriteTotals | null | undefined): number | null {
 }
 
 /**
+ * Below this many sessions counted at an age, a share of them says little:
+ * shown as "too few". The comparison's least number (`MIN_N`), so that the
+ * two never disagree on whether there are enough.
+ */
+export const MIN_SESSIONS = MIN_N;
+
+/**
  * Share of the agent's lines that were still there at a fixed age, over the
- * sessions measured at that age: "91%", or a dash when none was.
+ * sessions measured at that age: "91%"; "too few" below `MIN_SESSIONS`; a
+ * dash when none was.
  */
 export function keptAt(k: KeptAt | null | undefined): string {
-  return k && k.sessions_reached > 0 ? percent(share(k.lines_surviving, k.lines_added)) : "–";
+  if (!k || k.sessions_reached <= 0) return "–";
+  if (k.sessions_reached < MIN_SESSIONS) return "too few";
+  return percent(share(k.lines_surviving, k.lines_added));
 }
 
-/** How many sessions that figure is of: "12 of 40 sessions". */
+/** How many sessions that figure is of: "12 of 40 sessions"; nothing where there is no session. */
 export function keptOf(k: Pick<KeptAt, "sessions_reached" | "sessions_total"> | null | undefined): string {
-  if (!k) return "";
+  if (!k || k.sessions_total <= 0) return "";
   return `${count(k.sessions_reached)} of ${count(k.sessions_total)} ${k.sessions_total === 1 ? "session" : "sessions"}`;
 }
 
-/** Below this many sessions counted at an age, a share of them says little: shown as a count, "too few". */
-export const MIN_SESSIONS = 10;
-
-/** Of the sessions counted at an age, k of them as a share; below `MIN_SESSIONS`, the count and "too few"; a dash with none. */
+/** Of the sessions counted at an age, k of them as a share; below `MIN_SESSIONS`, the count and "too few", or a dash for none; a dash with none counted. */
 function ofSessions(k: number, o: OutcomesAt | null | undefined): string {
   if (!o || o.sessions_reached <= 0) return "–";
-  if (o.sessions_reached < MIN_SESSIONS) return `${count(k)} (too few)`;
+  if (o.sessions_reached < MIN_SESSIONS) return k > 0 ? `${count(k)} (too few)` : "–";
   return percent(share(k, o.sessions_reached));
 }
 
@@ -198,7 +261,12 @@ export function fixesBy(o: { fix_commits?: number; by_agent?: readonly { source?
   return parts.join(", ");
 }
 
-/** What later commits did to a session's lines by one age, in a few words. */
+/**
+ * What later commits did to a session's lines by one age, in a few words.
+ * Where no commit read had its lines, none could change them: that is said,
+ * not "nothing". A collector that does not say how many landed is taken at
+ * its counts.
+ */
 export function laterWords(o: OutcomeCheckpoint): string {
   const parts: string[] = [];
   if ((o.revert_commits ?? 0) > 0) parts.push(o.relanded ? "reverted, relanded" : "reverted");
@@ -207,7 +275,8 @@ export function laterWords(o: OutcomeCheckpoint): string {
   if (fixes > 0) parts.push(`${count(fixes)} ${fixes === 1 ? "fix" : "fixes"}${by ? ` (${by})` : ""}`);
   const rework = o.rework_commits ?? 0;
   if (rework > 0) parts.push(`${count(rework)} rework`);
-  return parts.length ? parts.join(", ") : "nothing";
+  if (parts.length) return parts.join(", ");
+  return o.lines_landed === 0 ? "its lines were not found in the history read" : "nothing";
 }
 
 /** A count as a server sent it, or 0 for one that is no number. */
@@ -220,6 +289,8 @@ const sentCount = (n: unknown): number => (typeof n === "number" && Number.isFin
 function laterCounts(o: OutcomeCheckpoint): OutcomeCheckpoint {
   return {
     checkpoint: o.checkpoint,
+    // A number, or not said.
+    lines_landed: typeof o.lines_landed === "number" ? o.lines_landed : null,
     fix_commits: sentCount(o.fix_commits),
     rework_commits: sentCount(o.rework_commits),
     revert_commits: sentCount(o.revert_commits),
@@ -280,12 +351,50 @@ export function keptAges(checkpoints: readonly RewriteCheckpoint[] | null | unde
   });
 }
 
+/**
+ * A session's calls by tool, the most called first: `failed` those that
+ * failed, which add up to the session's own count of failures; `unfinished`
+ * those that came to no result of either kind (denied, rejected, interrupted,
+ * no result, or not known), counted apart.
+ */
+export function toolRows(
+  calls: readonly Pick<ToolCall, "tool" | "status" | "duration_ms">[] | null | undefined,
+): { tool: string; calls: number; failed: number; unfinished: number; ms: number }[] {
+  const rows = new Map<string, { tool: string; calls: number; failed: number; unfinished: number; ms: number }>();
+  for (const call of calls ?? []) {
+    const tool = call.tool ?? "?";
+    const row = rows.get(tool) ?? { tool, calls: 0, failed: 0, unfinished: 0, ms: 0 };
+    row.calls += 1;
+    if (call.status === "failed") row.failed += 1;
+    else if (call.status !== "ok") row.unfinished += 1;
+    row.ms += call.duration_ms ?? 0;
+    rows.set(tool, row);
+  }
+  return [...rows.values()].sort((a, b) => b.calls - a.calls);
+}
+
 /** "github.com/acme/web" -> "acme/web"; "~/src/thing" -> "src/thing" */
 export function repoName(repo: string | null): string {
   if (!repo) return "–";
   if (repo === "~") return "home directory";
+  // What sessions in no repository are grouped under (`UNKNOWN` in the server's sessions.ts).
+  if (repo === "(unknown)") return "no repository";
   const parts = repo.split("/").filter((p) => p && p !== "~");
   return parts.slice(-2).join("/") || repo;
+}
+
+/**
+ * How a list of repositories to choose from names each: as `repoName` does,
+ * and in full where two would read the same (`github.com/acme/web` and
+ * `gitlab.com/acme/web`).
+ */
+export function repoChoiceName(repos: readonly string[]): (repo: string) => string {
+  const seen = new Map<string, number>();
+  for (const r of repos) seen.set(repoName(r), (seen.get(repoName(r)) ?? 0) + 1);
+  return (repo) => {
+    const short = repoName(repo);
+    return (seen.get(short) ?? 0) > 1 ? repo : short;
+  };
 }
 
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
@@ -314,6 +423,8 @@ export interface Bucket {
   sessions: number;
   /** Of those, the ones with no cost figure: all of them is no cost to show (`groupCost`). */
   sessions_without_cost: number;
+  /** And the ones whose cost leaves requests out: the cost is then a floor. */
+  sessions_with_cost_partial: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -324,7 +435,7 @@ const DAY_MS = 86_400_000;
  * weeks (starting Monday) so the bars stay readable.
  */
 export function costSeries(
-  days: { key: string; cost_usd: number; sessions: number; sessions_without_cost: number }[],
+  days: { key: string; cost_usd: number; sessions: number; sessions_without_cost: number; sessions_with_cost_partial?: number }[],
   maxBars = 92,
 ): Bucket[] {
   const dated = days
@@ -346,6 +457,7 @@ export function costSeries(
       cost_usd: 0,
       sessions: 0,
       sessions_without_cost: 0,
+      sessions_with_cost_partial: 0,
     });
   }
   for (const d of dated) {
@@ -353,6 +465,7 @@ export function costSeries(
     bucket.cost_usd += d.cost_usd;
     bucket.sessions += d.sessions;
     bucket.sessions_without_cost += d.sessions_without_cost;
+    bucket.sessions_with_cost_partial += d.sessions_with_cost_partial ?? 0;
   }
   return buckets;
 }

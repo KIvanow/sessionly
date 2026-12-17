@@ -7,7 +7,10 @@ import { Tile } from "./Overview.tsx";
 import { useApi } from "./useApi.ts";
 import {
   agentColumns,
+  byDay,
+  changeMachine,
   countTicks,
+  DEFAULT_PERIOD,
   headline,
   installOf,
   machinesOn,
@@ -37,7 +40,7 @@ interface Props {
 
 /** Which agents and versions people and machines run, and who is behind. */
 export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
-  const [period, setPeriod] = useState<Period>("90");
+  const [period, setPeriod] = useState<Period>(DEFAULT_PERIOD);
   const [user, setUser] = useState("");
   const [tool, setTool] = useState("");
   const [chosen, setChosen] = useState<{ agent: string; version: string } | null>(null);
@@ -55,6 +58,7 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
       <label>
         Period
         <select value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
+          <option value="7">Last 7 days</option>
           <option value="30">Last 30 days</option>
           <option value="90">Last 90 days</option>
           <option value="all">All time</option>
@@ -159,10 +163,10 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
           </p>
         </section>
       ) : (
-        <ByAgent agents={data.agents} machines={data.machines} chosen={chosen} onChoose={setChosen} />
+        <ByAgent agents={data.agents} chosen={chosen} onChoose={setChosen} />
       )}
       <Machines inventory={data} columns={columns} chosen={chosen} showUsers={showUsers} onClear={() => setChosen(null)} />
-      <Timeline token={token} filters={filters} agents={columns} agentsOf={data.agents} daily={period === "30"} onSignOut={onSignOut} />
+      <Timeline token={token} filters={filters} agents={columns} agentsOf={data.agents} daily={byDay(period)} onSignOut={onSignOut} />
       <Changes events={data.events} machines={data.machines} showUsers={showUsers} />
       </div>
     </>
@@ -172,12 +176,10 @@ export function Versions({ token, showUsers, users, tools, onSignOut }: Props) {
 /** Each agent's newest version and every version seen, newest first. Choosing one narrows the machines to it. */
 function ByAgent({
   agents,
-  machines,
   chosen,
   onChoose,
 }: {
   agents: InventoryAgent[];
-  machines: InventoryMachine[];
   chosen: { agent: string; version: string } | null;
   onChoose: (chosen: { agent: string; version: string } | null) => void;
 }) {
@@ -196,13 +198,8 @@ function ByAgent({
             {a.newest ? (
               <>
                 Newest seen: <strong>{a.newest}</strong>
-                {a.newest_first_seen && `, first ${relative(a.newest_first_seen)}`}, on {count(a.newest_seen_by)} {a.newest_seen_by === 1 ? "person's machine" : "people's machines"}
+                {a.newest_first_seen && `, first ${relative(a.newest_first_seen)}`}, by {count(a.newest_seen_by)} {a.newest_seen_by === 1 ? "person" : "people"}
               </>
-            ) : a.versions.length > 0 && !machines.some((m) => m.runtime !== "cloud" && installOf(m, a.agent)) ? (
-              // Newest is of people's machines: what a platform runs is its choice, and measured against nothing.
-              "Run only in the cloud here, where the platform chooses the version."
-            ) : a.versions.length > 0 && !machines.some((m) => m.runtime !== "cloud" && installOf(m, a.agent)?.version) ? (
-              "No version recorded on people's machines. Those listed are of the cloud, where the platform chooses."
             ) : a.versions.length > 0 ? (
               "None of its versions can be put in order."
             ) : (
@@ -251,6 +248,7 @@ function Machines({
   showUsers: boolean;
   onClear: () => void;
 }) {
+  // Those on the chosen version; each is named among all of them, as the version changes name it.
   const machines = machinesOn(inventory.machines, chosen);
   return (
     <section className="card" aria-labelledby="versions-machines">
@@ -290,11 +288,11 @@ function Machines({
                   {showUsers && <th scope="row" className="nowrap">{m.owner_email}</th>}
                   {showUsers ? (
                     <td className="nowrap" title={m.runtime === "cloud" ? "All of this person's cloud sessions" : m.machine_id}>
-                      {shortMachine(m)}
+                      {shortMachine(m, inventory.machines)}
                     </td>
                   ) : (
                     <th scope="row" className="nowrap" title={m.runtime === "cloud" ? "All of your cloud sessions" : m.machine_id}>
-                      {shortMachine(m)}
+                      {shortMachine(m, inventory.machines)}
                     </th>
                   )}
                   {columns.map((agent) => (
@@ -610,7 +608,7 @@ function Changes({ events, machines, showUsers }: { events: VersionEvent[]; mach
                   </td>
                   {showUsers && <td className="nowrap">{e.owner_email}</td>}
                   <td className="nowrap" title={e.machine_id}>
-                    {several.has(e.owner_email) || !showUsers ? e.machine_id.slice(0, 8) : "–"}
+                    {several.has(e.owner_email) || !showUsers ? changeMachine(e, machines) : "–"}
                   </td>
                   <td className="nowrap">{toolName(e.agent)}</td>
                   <td className="nowrap">{e.from}</td>

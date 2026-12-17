@@ -348,6 +348,9 @@ main > p { margin: 0; }
   line-height: 1;
   letter-spacing: -0.05em;
 }
+/* A cost that is a floor: "at least" above it, small, so the figure stays on one line. */
+.hero .floor { display: block; margin-top: 8px; font-family: var(--mono); font-size: 14px; color: var(--muted); }
+.hero .floor + .value { margin-top: 2px; }
 .hero .facts { margin: 0; padding-top: 12px; border-top: 1px solid var(--ink); gap: 6px 16px; }
 .hero .facts dd { text-align: right; font-family: var(--mono); font-size: 14px; font-weight: 500; }
 /* Where the cost went: the names are long, so they wrap and the amounts keep to one line. */
@@ -768,3 +771,7 @@ dialog.ask .check input { margin-top: 3px; }
   .card > h2, .card-head { margin: -16px -16px 14px; padding: 12px 16px; }
   .login { padding: 22px 20px 20px; box-shadow: 6px 6px 0 var(--pop); }
 }
+
+/* Needs attention, on the Overview: a heading of its own for each list in it. */
+.attention h3 { margin: 18px 0 0; font-size: 15px; }
+.attention h3:first-of-type { margin-top: 10px; }

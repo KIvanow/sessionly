@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -45,6 +45,9 @@ pub struct Usage {
     /// Requests that used tokens on a model with no known price; `cost_usd`
     /// excludes them.
     pub unpriced_requests: u64,
+    /// Requests on a model with a known price, those that used no tokens
+    /// too. A request that used none on a model with no price is neither.
+    pub priced_requests: u64,
 }
 
 impl Usage {
@@ -91,6 +94,7 @@ impl Usage {
                 };
                 let cost = speed * cost;
                 self.cost_usd += cost;
+                self.priced_requests += 1;
                 Some(cost)
             }
             // `<synthetic>` messages carry no tokens: nothing to price.
@@ -112,11 +116,12 @@ impl Usage {
         self.cache_write_1h += other.cache_write_1h;
         self.cost_usd += other.cost_usd;
         self.unpriced_requests += other.unpriced_requests;
+        self.priced_requests += other.priced_requests;
     }
 
     /// `None` when none of the requests could be priced.
     fn priced_cost(&self) -> Option<f64> {
-        (self.unpriced_requests < self.requests).then_some(self.cost_usd)
+        (self.priced_requests > 0).then_some(self.cost_usd)
     }
 
     pub fn to_json(&self) -> Value {
@@ -195,6 +200,10 @@ pub struct Cost {
     /// order (see `session::Cost::by_branch`). Empty when no response has
     /// an estimate to share it out by.
     pub by_branch: Vec<session::BranchCost>,
+    /// `total_usd` by the UTC day it was spent on, in day order (see
+    /// `session::Cost::by_day`). Empty when no response has an estimate
+    /// to share it out by.
+    pub by_day: Vec<session::DayCost>,
 }
 
 /// One API response, as needed to place it inside or outside the recorded run.
@@ -273,6 +282,7 @@ impl TranscriptSummary {
                 unpriced_requests: total.unpriced_requests,
                 untracked_usd: None,
                 by_branch: self.by_branch(transcript),
+                by_day: self.by_day(transcript),
             };
         };
         // A message without a timestamp can't be placed, so it counts as part
@@ -302,7 +312,16 @@ impl TranscriptSummary {
             untracked_usd: (run_unpriced == 0)
                 .then(|| (rec.total_cost_usd - run_estimate).max(0.0)),
             by_branch: self.by_branch(total_usd),
+            by_day: self.by_day(total_usd),
         }
+    }
+
+    /// True when every response that used tokens was on a model without a
+    /// known price and Claude Code recorded no total: there is no cost to
+    /// give, not a cost of nothing.
+    fn priced_nothing(&self) -> bool {
+        let total = self.total_usage();
+        self.recorded.is_none() && total.unpriced_requests > 0 && total.cost_usd <= 0.0
     }
 
     /// `total_usd` shared out between the branches the responses were made
@@ -328,6 +347,19 @@ impl TranscriptSummary {
                 usd: (total_usd * estimate / all * 1e6).round() / 1e6,
             })
             .collect()
+    }
+
+    /// `total_usd` shared out between the UTC days the responses were made
+    /// on, as their estimates are (`by_branch` does the same by branch). A
+    /// response that says no time is put on the day the session started.
+    fn by_day(&self, total_usd: f64) -> Vec<session::DayCost> {
+        let mut estimates: BTreeMap<NaiveDate, f64> = BTreeMap::new();
+        for message in &self.messages {
+            if let (Some(cost), Some(at)) = (message.cost, message.at.or(self.first_at)) {
+                *estimates.entry(at.date_naive()).or_default() += cost;
+            }
+        }
+        session::DayCost::share_out(total_usd, estimates)
     }
 
     pub fn duration_ms(&self) -> Option<i64> {
@@ -362,7 +394,7 @@ impl TranscriptSummary {
             git_branch: self.git_branch.clone(),
             version: self.version.clone(),
             entrypoint: self.entrypoint.clone(),
-            cost: Some(session::Cost {
+            cost: (!self.priced_nothing()).then_some(session::Cost {
                 total_usd: cost.total_usd,
                 source: cost.source,
                 transcript_estimate_usd: cost.transcript_estimate_usd,
@@ -370,6 +402,7 @@ impl TranscriptSummary {
                 untracked_usd: cost.untracked_usd,
                 prompts_covered: None,
                 by_branch: cost.by_branch,
+                by_day: cost.by_day,
             }),
             usage,
             subagents: self
@@ -1235,6 +1268,58 @@ mod tests {
     }
 
     #[test]
+    fn cost_is_shared_out_by_the_utc_day_of_each_response() {
+        let (_dir, path) = fixture();
+        // The fixture's two responses are on 2026-11-13. A third is made after
+        // midnight UTC, and a fourth says no time: it goes on the day the
+        // session started.
+        append(
+            &path,
+            &assistant(
+                "m9",
+                "claude-opus-5-5",
+                usage(10, 100, 1_000_000, 0, 1_000_000),
+                "2026-11-14T00:30:00.000Z",
+            ),
+        );
+        let mut untimed = assistant(
+            "m8",
+            "claude-haiku-5-5",
+            usage(1_000, 2_000, 0, 1_000, 0),
+            "",
+        );
+        untimed.as_object_mut().unwrap().remove("timestamp");
+        append(&path, &untimed);
+        let days = |cost: &Cost| -> Vec<(String, f64)> {
+            cost.by_day.iter().map(|d| (d.day.clone(), d.usd)).collect()
+        };
+        let estimated = parse(&path).unwrap().cost();
+        assert_eq!(
+            days(&estimated),
+            [
+                ("2026-11-13".into(), 8.20449),
+                ("2026-11-14".into(), 8.20204)
+            ]
+        );
+
+        // What the agent recorded beyond the estimates is spread the same way.
+        append(&path, &cost_state(30.0, Some("2026-11-13T09:59:00Z")));
+        let recorded = parse(&path).unwrap().cost();
+        assert!(close(recorded.total_usd, 30.0));
+        assert_eq!(
+            days(&recorded),
+            [
+                ("2026-11-13".into(), 15.00224),
+                ("2026-11-14".into(), 14.99776)
+            ]
+        );
+        assert_eq!(
+            parse(&path).unwrap().facts().cost.unwrap().by_day,
+            recorded.by_day
+        );
+    }
+
+    #[test]
     fn estimate_is_used_when_higher_than_the_recorded_run() {
         let (_dir, path) = fixture();
         append(&path, &cost_state(0.0, Some("2026-11-13T09:59:00Z")));
@@ -1296,6 +1381,45 @@ mod tests {
         let cost = parse(&path).unwrap().cost();
         assert_eq!(cost.source, CostSource::RecordedAndEstimated);
         assert_eq!(cost.unpriced_requests, 1);
+    }
+
+    #[test]
+    fn a_session_with_nothing_priced_has_no_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        write_jsonl(
+            &path,
+            &[
+                assistant(
+                    "m1",
+                    "claude-future-9",
+                    usage(5, 5, 0, 0, 0),
+                    "2026-11-13T10:00:01.000Z",
+                ),
+                assistant(
+                    "m2",
+                    "<synthetic>",
+                    usage(0, 0, 0, 0, 0),
+                    "2026-11-13T10:00:02.000Z",
+                ),
+            ],
+        );
+        let facts = parse(&path).unwrap().facts();
+        assert_eq!(facts.cost, None);
+        assert_eq!(facts.usage[0].estimated_cost_usd, None);
+    }
+
+    #[test]
+    fn a_message_that_used_no_tokens_prices_nothing_on_a_model_with_no_price() {
+        let mut unknown = Usage::default();
+        unknown.add_message("gpt-9-nova", &json!({ "output_tokens": 0 }));
+        assert_eq!(unknown.priced_cost(), None);
+        unknown.add_message("gpt-9-nova", &json!({ "output_tokens": 10 }));
+        assert_eq!(unknown.priced_cost(), None);
+
+        let mut known = Usage::default();
+        known.add_message("claude-opus-5-5", &json!({ "output_tokens": 0 }));
+        assert_eq!(known.priced_cost(), Some(0.0));
     }
 
     #[test]

@@ -1099,6 +1099,7 @@ impl Acc {
                 untracked_usd: None,
                 prompts_covered: None,
                 by_branch: Vec::new(),
+                by_day: Vec::new(),
             });
         }
         Some(Cost::estimate(

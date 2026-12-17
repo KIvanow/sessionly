@@ -41,7 +41,18 @@ final token counts, even when it appears in several transcript files. A request 
 mode costs twice the usual, and a write to the cache 1.25 times the input price (kept five
 minutes) or twice (kept an hour). Requests to a model that isn't in the price table are left
 out of an estimate and counted in `unpriced_requests`, so an incomplete total is visible as
-such. (Inside a recorded run they need no estimate: Claude Code's total covers them.)
+such. (Inside a recorded run they need no estimate: Claude Code's total covers them.) A session
+none of whose requests could be priced has no cost figure, not a cost of $0.00. A response that
+used no tokens cost $0.00 on a model with a price, and is priced so: a session (or subagent)
+whose responses all used none has a cost of $0.00. On a model with no price it is not counted
+either way, neither priced nor left out.
+
+The dashboard shows a cost that leaves requests out as a floor: "at least ~$6.52". The
+session's page names the models without a price. A total, a group or an average that includes
+such a session reads "at least" too: the cost at the top of the Overview has "at least" above
+it, and so do where that cost went and what a session cost in all beside its share of a pull
+request. A server keeps no cost for a partial estimate that priced
+nothing, which older collectors sent as $0.00, and clears it from the sessions it already holds.
 
 **By branch.** Claude Code writes the branch that was checked out on every row of the
 transcript, so the record also says how much of the cost was spent on each branch
@@ -53,6 +64,16 @@ account for its lines
 nothing else, and it is left out for a session in the cloud, whose sandbox holds one branch,
 and for a session whose transcript was gone before a version that keeps this read it. Other
 agents record one branch for a session, or none.
+
+**By day.** Claude Code and Codex write when each response was made, so the record also says
+how much of the cost was spent on each day, UTC (`cost.by_day`): the total, shared out as the
+estimates of the responses made on each day are, as by branch. A response that says no time
+is put on the day the session started. A server uses it to put a session that went on for
+days on each day it spent money on, and not all on the day it started (see
+[Dashboard](dashboard.md)). It is days and amounts, nothing else. It is left out for
+OpenCode, Cursor and Grok sessions, and for a session whose transcript was gone before a
+version that keeps this read it: a server puts all of such a session's cost on the day it
+started.
 
 The table has Anthropic's models from the Claude 4 models on, OpenAI's models at their API list
 prices (for [Codex](codex.md)), and Cursor's Composer models. A model's name is read without

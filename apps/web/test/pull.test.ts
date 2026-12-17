@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PullFeedback, ReviewValueRow } from "@sessionly/schema";
 import { reviewValueCsv } from "../src/compare.ts";
-import { afterMergeLine, afterMergeName, afterMergeTile, timeline, byOf, countFeedback, feedbackLabel, figureBecause, figureShift, historyEvent, localReviewsLine, matchAll, reviewGaps, reviewNote, reviewTarget, roundsLine, roundsTitle, matchedLine, nameSome, pullCost, pullCostNote, pullHref, pullsCostNote, sessionShare, web, survivingOnce, reviewerName, followedCell, reviewCosts, mergeHoursText, commentOutcomesText, findingOutcomesText } from "../src/pull.ts";
+import { afterMergeLine, afterMergeName, afterMergeTile, timeline, byOf, countFeedback, feedbackLabel, figureBecause, figureShift, historyEvent, localReviewsLine, matchAll, reviewGaps, reviewNote, reviewTarget, roundsLine, roundsTitle, matchedLine, nameSome, pullCost, pullCostNote, pullHref, pullsCostNote, sessionShare, sessionWhole, web, survivingOnce, reviewerName, followedCell, reviewCosts, mergeHoursText, commentOutcomesText, findingOutcomesText } from "../src/pull.ts";
 
 test("a moved agent figure says what it was, and why", () => {
   const history = [
@@ -269,6 +269,16 @@ test("a session's share of what it cost says what is not sure about it", () => {
   assert.deepEqual(sessionShare({ ...s, session: null }), { text: null, why: null });
   // what a share of a line is, is not shown as nothing
   assert.deepEqual(sessionShare({ ...s, cost_share_usd: 0.00004 }), { text: "$0.000040", why: null });
+});
+
+test("what a session cost in all, beside its share, says at least where it leaves requests out", () => {
+  assert.equal(sessionWhole({ cost_usd: 6, cost_source: "recorded" }), "$6.00");
+  assert.equal(sessionWhole({ cost_usd: 6, cost_source: "estimated" }), "~$6.00");
+  assert.equal(sessionWhole({ cost_usd: 6, cost_source: "partial_estimate" }), "at least ~$6.00");
+  assert.equal(sessionWhole({ cost_usd: null, cost_source: null }), "–");
+  assert.equal(sessionWhole({ cost_usd: 10, cost_source: "recorded_and_estimated", unpriced_requests: 2 }), "at least ~$10.00");
+  assert.equal(sessionWhole({ cost_usd: 10, cost_source: "recorded_and_estimated", unpriced_requests: 0 }), "~$10.00");
+  assert.equal(sessionWhole(null), "–");
 });
 
 test("the lines a cost per surviving line divides by are shown beside how many survived, where they differ, with why", () => {

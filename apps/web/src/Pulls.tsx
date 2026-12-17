@@ -2,7 +2,7 @@ import type { LinesBy, PullList, PullMatches, PullOutcomesAt, PullOutcomesBy, Pu
 import { useEffect, useState } from "react";
 import { api, ApiError, query, samePullFilters } from "./api.ts";
 import { scopeParams, type Scope } from "./App.tsx";
-import { average, count, dateTime, dayLabel, modelName, percent, repoName, share, shareOf, toolName } from "./format.ts";
+import { average, count, dateTime, dayLabel, modelName, percent, repoChoiceName, repoName, share, shareOf, toolName } from "./format.ts";
 import { compareShares, COMPARED, outcomesCsv, reviewValueCsv, shareText } from "./compare.ts";
 import { saveFile } from "./download.ts";
 import { Loader } from "./Loader.tsx";
@@ -30,6 +30,7 @@ const writer = (by: LinesBy) => `${toolName(by.tool)}${by.model ? ` · ${modelNa
 export function Pulls({ token, scope, setScope, repos, readOnly = false, onSignOut }: Props) {
   const [state, setState] = useState("merged");
   const [offset, setOffset] = useState(0);
+  const repoLabel = repoChoiceName(repos);
   useEffect(() => setOffset(0), [state, scope]);
   const params = { since: scopeParams(scope, true).since, repo: scope.repo || undefined, state: state || undefined };
   const filters = query(params);
@@ -88,7 +89,11 @@ export function Pulls({ token, scope, setScope, repos, readOnly = false, onSignO
           Repository
           <select value={scope.repo} disabled={busy} onChange={(e) => setScope({ ...scope, repo: e.target.value })}>
             <option value="">All repositories</option>
-            {repos.map((r) => <option key={r}>{r}</option>)}
+            {repos.map((r) => (
+              <option key={r} value={r} title={r}>
+                {repoLabel(r)}
+              </option>
+            ))}
           </select>
         </label>
         <label>

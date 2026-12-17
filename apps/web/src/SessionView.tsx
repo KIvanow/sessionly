@@ -1,9 +1,26 @@
 import type { SessionDetail } from "@sessionly/schema";
-import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, share, toolName, usd } from "./format.ts";
+import { useId } from "react";
+import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, sessionCost, share, toolName, toolRows, usd } from "./format.ts";
 import { reviewTarget } from "./pull.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
 import { useApi } from "./useApi.ts";
+
+/** The tools' column of calls that neither succeeded nor failed, with what it counts. */
+function NotCompletedHead() {
+  const why = useId();
+  return (
+    <th scope="col" className="num">
+      {/* Focusable, so that a keyboard or a tap opens what it means too. */}
+      <span className="explained" tabIndex={0} aria-describedby={why}>
+        <span>Not completed</span>
+        <span className="explanation" role="tooltip" id={why}>
+          Calls that neither succeeded nor failed: denied or rejected before they ran, interrupted, or with no result recorded.
+        </span>
+      </span>
+    </th>
+  );
+}
 
 /** One session, as it was uploaded. */
 export function SessionView({ token, address, onSignOut }: { token: string; address: string; onSignOut: () => void }) {
@@ -19,6 +36,8 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
   const later = laterAges(outcomes);
   const measuredAt = ages.filter((age) => age.lines != null);
   const counts = s.counts ?? {};
+  // None where nothing was priced; a floor where requests were left out.
+  const spent = sessionCost(s);
   const hasText = s.content === "previews";
   // Cursor records the end of only some turns: its absence says nothing.
   const noEnd = s.source === "cursor" ? "–" : "no end recorded";
@@ -28,15 +47,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
       ? ""
       : `; covers ${count(s.cost.prompts_covered)} of ${counted(counts.prompts ?? 0, "prompt")}: only what the hooks saw`;
 
-  const tools = new Map<string, { calls: number; notOk: number; ms: number }>();
-  for (const call of s.tool_calls ?? []) {
-    const row = tools.get(call.tool ?? "?") ?? { calls: 0, notOk: 0, ms: 0 };
-    row.calls += 1;
-    row.notOk += call.status === "ok" ? 0 : 1;
-    row.ms += call.duration_ms ?? 0;
-    tools.set(call.tool ?? "?", row);
-  }
-  const toolRows = [...tools.entries()].sort((a, b) => b[1].calls - a[1].calls);
+  const tools = toolRows(s.tool_calls);
   const changed = (s.files ?? []).filter((f) => (f.writes ?? 0) > 0);
   const kept = new Map((rewrite?.files ?? []).map((f) => [f.path, f]));
 
@@ -54,8 +65,8 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
       <section className="tiles" aria-label="Totals">
         <Tile
           label="Cost"
-          value={s.cost ? cost(s.cost.total_usd ?? 0, s.cost.source ?? null) : "–"}
-          note={s.cost ? (s.cost.source ?? "").replaceAll("_", " ") : "unknown"}
+          value={cost(spent.usd, spent.source, usd, spent.floor)}
+          note={spent.source == null ? "unknown" : spent.source.replaceAll("_", " ")}
         />
         <Tile
           label="Active time"
@@ -122,21 +133,23 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
               value={`the cloud${s.runtime.id ? ` (${s.runtime.id})` : ""}${s.entrypoint ? `, started from ${s.entrypoint}` : ""}`}
             />
           )}
-          <Fact label="Repository" value={`${repoName(s.repo?.remote ?? s.repo?.root ?? s.cwd ?? null)}${s.repo?.branch ? ` (${s.repo.branch})` : ""}`} />
+          <Fact label="Repository" value={`${repoName(s.repo?.remote ?? s.repo?.root ?? null)}${s.repo?.branch ? ` (${s.repo.branch})` : ""}`} />
           <Fact label="Started" value={dateTime(s.started_at)} />
           <Fact label="Time" value={`${(s.active_ms ?? 0) > 0 ? `${duration(s.active_ms ?? 0)} active, ` : ""}${duration(s.duration_ms ?? 0)} from first to last activity`} />
           <Fact
             label="Cost"
             value={
-              s.cost
-                ? `${cost(s.cost.total_usd ?? 0, s.cost.source ?? null)} (${(s.cost.source ?? "").replaceAll("_", " ")}${covered})`
+              spent.usd != null
+                ? `${cost(spent.usd, spent.source, usd, spent.floor)} (${(spent.source ?? "").replaceAll("_", " ")}${covered})`
                 : s.source === "cursor" && s.runtime
                   ? "unknown: Cursor's cloud agents do not report usage to hooks"
                   : s.source === "cursor"
                     ? "unknown: Cursor reports usage only to hooks, and they saw none of this session"
-                    : s.source === "codex" || s.source === "opencode"
-                      ? "unknown: no tokens on a model with a known price"
-                      : "unknown"
+                    : spent.unpriced.length > 0
+                      ? `unknown: no tokens on a model with a known price (${spent.unpriced.join(", ")})`
+                      : s.source === "codex" || s.source === "opencode"
+                        ? "unknown: no tokens on a model with a known price"
+                        : "unknown"
             }
           />
           <Fact label="Models" value={(s.models ?? []).join(", ") || "–"} />
@@ -176,8 +189,11 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
           />
           <Fact label="Captured" value={`from ${s.captured_by === "transcript" ? "the transcript" : "hooks"}, uploaded as ${s.content}`} />
         </dl>
-        {s.cost && (s.cost.unpriced_requests ?? 0) > 0 && (
-          <p className="muted">The cost leaves out {counted(s.cost.unpriced_requests ?? 0, "request")} to models without a known price.</p>
+        {spent.floor && (
+          <p className="muted">
+            The cost leaves out {(s.cost?.unpriced_requests ?? 0) > 0 ? counted(s.cost?.unpriced_requests ?? 0, "request") : "requests"} to models without a known price
+            {spent.unpriced.length > 0 ? ` (${spent.unpriced.join(", ")})` : ""}: it is at least what is shown.
+          </p>
         )}
         {s.cost && s.source === "cursor" && (
           <p className="muted">The cost is the turns' tokens at API list prices, not what Cursor bills.</p>
@@ -294,7 +310,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
         </section>
       )}
 
-      {toolRows.length > 0 && (
+      {tools.length > 0 && (
         <section className="card">
           <h2>Tools</h2>
           <div className="scroll">
@@ -303,16 +319,18 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                 <tr>
                   <th scope="col">Tool</th>
                   <th scope="col" className="num">Calls</th>
-                  <th scope="col" className="num">Without a successful result</th>
+                  <th scope="col" className="num">Failed</th>
+                  <NotCompletedHead />
                   <th scope="col" className="num">Total time</th>
                 </tr>
               </thead>
               <tbody>
-                {toolRows.map(([tool, row]) => (
-                  <tr key={tool}>
-                    <th scope="row">{tool}</th>
+                {tools.map((row) => (
+                  <tr key={row.tool}>
+                    <th scope="row">{row.tool}</th>
                     <td className="num">{count(row.calls)}</td>
-                    <td className="num">{count(row.notOk)}</td>
+                    <td className="num">{count(row.failed)}</td>
+                    <td className="num">{count(row.unfinished)}</td>
                     <td className="num">{duration(row.ms)}</td>
                   </tr>
                 ))}

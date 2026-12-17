@@ -721,11 +721,13 @@ impl Worktrees {
 }
 
 /// What reading a session's history in its repositories found: how many
-/// were read, and while none failed, the events and which refs were read.
-type Read = (usize, Option<(Vec<OutcomeEvent>, &'static str)>);
+/// were read, and while none failed, the events, how many of its lines a
+/// commit landed, and which refs were read.
+type Read = (usize, Option<(Vec<OutcomeEvent>, f64, &'static str)>);
 
-/// What a reading of one repository found.
-type Found = Result<(Vec<OutcomeEvent>, &'static str), Stop>;
+/// What a reading of one repository found: the events, and how many of
+/// each session's lines a commit landed, by target.
+type Found = Result<(Vec<OutcomeEvent>, HashMap<usize, f64>, &'static str), Stop>;
 
 /// Where the files in `dir` are read: in the nearest directory above it
 /// with a `.git`, with the paths from there; or, in a worktree Claude Code
@@ -1249,16 +1251,19 @@ pub fn measure(
             _ if unavailable.contains(&index) => None,
             (None, _) => None,
             (Some(n), Some((done, result))) if done == *n => {
-                result.map(|(events, scope)| (events, scope.to_string()))
+                result.map(|(events, landed, scope)| (events, landed, scope.to_string()))
             }
             // Not every repository was read on this sync.
             _ => continue,
         };
+        let tracked = tracked.get(&index).copied().unwrap_or(0);
         scans.push(OutcomeScan {
             session_id: target.session_id.clone(),
             ended_at: target.ended_at,
-            read: result,
-            tracked: tracked.get(&index).copied().unwrap_or(0),
+            read: result.map(|(events, landed, scope)| {
+                (events, (landed.round() as u64).min(tracked), scope)
+            }),
+            tracked,
         });
     }
     ledger.store_outcome_scans(&scans, now)?;
@@ -1280,7 +1285,7 @@ pub fn measure(
             }
             windows.push((
                 target.session_id.clone(),
-                window(&events, target, name, seconds, tracked, now),
+                window(&events, target, name, seconds, tracked, target.landed, now),
             ));
         }
     }
@@ -1300,10 +1305,11 @@ fn note(
     for s in group.iter().map(|k| &sessions[*k]) {
         let entry = read
             .entry(s.target)
-            .or_insert((0, Some((Vec::new(), HEAD_AND_DEFAULT))));
+            .or_insert((0, Some((Vec::new(), 0.0, HEAD_AND_DEFAULT))));
         entry.0 += 1;
         match (found, &mut entry.1) {
-            (Ok((events, scope)), Some((kept, kept_scope))) => {
+            (Ok((events, landed, scope)), Some((kept, kept_landed, kept_scope))) => {
+                *kept_landed += landed.get(&s.target).copied().unwrap_or(0.0);
                 let id = &targets[s.target].session_id;
                 for event in events.iter().filter(|e| &e.session_id == id) {
                     // The same commit in two clones of one repository.
@@ -1343,6 +1349,7 @@ fn window(
     name: &str,
     seconds: i64,
     tracked: u64,
+    landed: Option<u64>,
     now: DateTime<Utc>,
 ) -> OutcomeCheckpoint {
     let ended = target.ended_at;
@@ -1354,6 +1361,7 @@ fn window(
     OutcomeCheckpoint {
         checkpoint: name.to_string(),
         lines_tracked: tracked,
+        lines_landed: landed,
         fix_commits: of("fix").count() as u64,
         likely_fix_commits: of("fix").filter(|e| e.strength >= LIKELY_FIX).count() as u64,
         lines_fixed: of("fix").map(|e| e.lines).sum(),
@@ -1448,7 +1456,7 @@ fn scan(
     targets: &[OutcomeTarget],
     words_of: &Words,
     deadline: Instant,
-) -> Result<(Vec<OutcomeEvent>, &'static str), Stop> {
+) -> Found {
     let wrote_in: BTreeSet<&PathBuf> = scanning.iter().flat_map(|s| &s.roots).collect();
     let root = *wrote_in.first().ok_or(Stop::Failed)?;
     let in_root = |at: &Path, args: &[&str], input: Option<&[u8]>, most: usize, lazy: bool| {
@@ -1534,7 +1542,7 @@ fn scan(
         // branch checked out) is read when it has one.
         let any = run(&["for-each-ref", "--count=1"], None, 4096)?;
         return if any.iter().all(u8::is_ascii_whitespace) {
-            Ok((Vec::new(), HEAD_ONLY))
+            Ok((Vec::new(), HashMap::new(), HEAD_ONLY))
         } else {
             Err(Stop::Failed)
         };
@@ -1616,10 +1624,8 @@ fn scan(
     };
 
     let scanned: HashSet<usize> = scanning.iter().map(|s| s.target).collect();
-    Ok((
-        attribute(&commits, sessions, targets, words_of, &scanned, deadline)?,
-        scope,
-    ))
+    let (events, landed) = attribute(&commits, sessions, targets, words_of, &scanned, deadline)?;
+    Ok((events, landed, scope))
 }
 
 /// What a reading reads: the commits on `refs` from `since` to `until`
@@ -2282,7 +2288,7 @@ fn attribute(
     words_of: &Words,
     scanned: &HashSet<usize>,
     deadline: Instant,
-) -> Result<Vec<OutcomeEvent>, Stop> {
+) -> Result<(Vec<OutcomeEvent>, HashMap<usize, f64>), Stop> {
     let graph = Graph::of(commits);
     // A commit of a session's time lands its lines with less only when no
     // commit read lands them as the first walk does: two of its lines in
@@ -2292,14 +2298,21 @@ fn attribute(
         &graph, sessions, targets, words_of, scanned, &none, deadline,
     )?;
     let less: HashSet<usize> = first.wanted.difference(&first.strict).copied().collect();
-    let mut events = if less.is_empty() {
-        first.events
+    let walked = if less.is_empty() {
+        first
     } else {
         walk(
             &graph, sessions, targets, words_of, scanned, &less, deadline,
         )?
-        .events
     };
+    // By target, of the sessions read.
+    let landed: HashMap<usize, f64> = walked
+        .landed
+        .iter()
+        .filter(|(i, _)| scanned.contains(&sessions[**i].target))
+        .map(|(i, n)| (sessions[*i].target, *n))
+        .collect();
+    let mut events = walked.events;
     // The same change made on two branches (a fix cherry-picked, or
     // backported whatever its subject says) counts once, as the first made,
     // whichever git walked first. Made again on one, after it was undone
@@ -2360,17 +2373,27 @@ fn attribute(
             })
             .and_then(|(_, c)| DateTime::from_timestamp(c.at, 0));
     }
-    Ok(events.into_iter().map(|(_, _, e)| e).collect())
+    Ok((events.into_iter().map(|(_, _, e)| e).collect(), landed))
 }
 
 /// What a walk of the commits found: per session, the commits that touched
-/// it, each with what it changed; and which sessions a commit landed as
+/// it, each with what it changed; which sessions a commit landed as
 /// `attribute` says, and which ones a commit of their time would land with
-/// less, that a walk lands that way only when told to (`less`).
+/// less, that a walk lands that way only when told to (`less`); and per
+/// session a commit landed, the most of its lines a history had at once.
 struct Walked {
     events: Vec<(usize, u64, OutcomeEvent)>,
     strict: HashSet<usize>,
     wanted: HashSet<usize>,
+    landed: HashMap<usize, f64>,
+}
+
+/// Of each session a history landed, the most of its lines one had so far.
+fn most_landed(landed: &mut HashMap<usize, f64>, theirs: &Has) {
+    for (i, held) in theirs.iter().filter(|(_, h)| h.landed) {
+        let most = landed.entry(*i).or_insert(0.0);
+        *most = most.max(held.total);
+    }
 }
 
 /// One walk of `attribute`'s: sessions in `less` are landed with less.
@@ -2452,6 +2475,7 @@ fn walk(
     // their time would land with less.
     let mut strict: HashSet<usize> = HashSet::new();
     let mut wanted: HashSet<usize> = HashSet::new();
+    let mut most: HashMap<usize, f64> = HashMap::new();
 
     // Per session, the commits that touched it, each with what it changed.
     let mut events: Vec<(usize, u64, OutcomeEvent)> = Vec::new();
@@ -2477,6 +2501,7 @@ fn walk(
             }
         }
         if commit.parents.len() > 1 {
+            most_landed(&mut most, &theirs);
             has.insert(sha, theirs);
             continue;
         }
@@ -2725,6 +2750,7 @@ fn walk(
                 held_mut(&mut theirs, i).early.extend(new);
             }
         }
+        most_landed(&mut most, &theirs);
         has.insert(sha, theirs);
         if lost.is_empty() {
             continue;
@@ -2809,6 +2835,7 @@ fn walk(
         events,
         strict,
         wanted,
+        landed: most,
     })
 }
 
@@ -3219,6 +3246,24 @@ mod tests {
         assert_eq!(week.scope, HEAD_ONLY);
         assert!(!week.late);
         assert!(world.at("s1", "30d").is_none(), "not 30 days old yet");
+    }
+
+    #[test]
+    fn the_lines_a_commit_landed_are_counted_and_none_where_none_did() {
+        let (mut world, _) = written();
+        world.measure(T0 + 2 * DAY);
+        assert_eq!(world.at("s1", "1d").unwrap().lines_landed, Some(4));
+
+        // Its lines never committed: nothing later changed them, as none is there.
+        let mut world = World::new();
+        world.commit("f.js", "// base line one\n", "init", T0);
+        world.session("s1", T0, T0 + 2 * HOUR, &[("f.js", AGENT)]);
+        world.measure(T0 + 2 * DAY);
+        let day = world.at("s1", "1d").unwrap();
+        assert_eq!(
+            (day.lines_tracked, day.lines_landed, day.fix_commits),
+            (4, Some(0), 0)
+        );
     }
 
     #[test]
@@ -5510,6 +5555,7 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
                 scope: None,
                 failures: 0,
                 tracked: None,
+                landed: None,
                 kept: Vec::new(),
             })
             .collect();
@@ -5562,7 +5608,7 @@ INSERT INTO outcome_checkpoints VALUES ('old','7d',1,0,0,0,0,0,0,0,0,'2026-01-01
             "{:?}",
             started.elapsed()
         );
-        assert_eq!(events, Ok(Vec::new()));
+        assert_eq!(events, Ok((Vec::new(), HashMap::new())));
     }
 
     #[cfg(unix)]

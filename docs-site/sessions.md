@@ -19,7 +19,28 @@ ID        TOOL         STARTED (UTC)      ACTIVE      COST  FILES         LINES 
 6c6a61b0  Claude Code  2026-11-13 18:10      15s     $0.29      1         +1 -0        0/1  e2e2      Do these steps in order, one tool call each, and keep go…
 ```
 
-A cost shown with `~` is an estimate, or includes one. Filters combine, and text filters match
+A cost shown with `~` is an estimate, or includes one. Active time is how long the agent was at
+work: each prompt's turn, from when it was sent to when the agent stopped. A turn with no stop
+(interrupted, or cut off) counts up to the last thing done in it before the next prompt, and
+not past a pause of more than 30 minutes between the end of one thing done and the start of
+the next (a tool call that runs longer is one thing done). Work a background task set going,
+under an id of its own or none, counts with such a turn only when it follows within 5 minutes;
+work under the turn's own id counts as the turn's, and a stop under that id ends the turn there,
+the wait before it included. A turn the person interrupted is
+over where it was interrupted, and what a background task does after it is not counted with
+it, however soon it follows, nor does a stop the background task's turn ends with make it
+completed. Claude Code's hooks show an interruption only when it stops a tool call: in a
+session captured by them, a turn interrupted while the agent was writing, with no tool running,
+counts as a turn with no stop: background work within 5 minutes is included, and when the
+background task reports under that turn's own id, all of it up to the task's stop, however long
+after. A Claude Code session
+read from its transcript (by `sessionly import`, when no capture saw it start) shows every
+interruption. Work that goes on after a
+turn ended, with no prompt (a background task that finished, or a cloud agent's follow-up whose
+prompt was not captured), counts from its start to its own latest stop, or to the last thing
+done in it when it has none; the wait before it does not.
+
+Filters combine, and text filters match
 substrings ignoring case:
 
 | Option | Keeps sessions |
@@ -86,3 +107,8 @@ Subagents
 ```
 
 A repository with an `origin` remote is shown as `host/owner/repo`.
+
+Under Tools, "without a successful result" counts every call that did not succeed: those that
+failed, and those denied, rejected, interrupted or with no result recorded. The session's page
+on the dashboard has them apart, under **Failed** and **Not completed**. Activity counts only
+those that failed, as the dashboard does.

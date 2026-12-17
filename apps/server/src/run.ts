@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp, type Accounts, type Extension, type Hosting, type Options } from "./app.ts";
 import { PROVIDER_LABELS, PROVIDER_NAMES, providerSettings } from "./auth.ts";
-import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, misset, openDb, readAgentVersions, readSessionContext, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
+import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, keepWithinRepository, misset, openDb, readAgentVersions, readCostByDay, readSessionContext, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
 import { tidy } from "./limits.ts";
 import { type PullAt, type SessionAt, splitReviews, UNCHARGED, UNSPLIT, unsplitPulls, UNWEIGHED, weighKeptSome } from "./pulls.ts";
 import { telemetryFrom } from "./telemetry.ts";
@@ -259,10 +259,12 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
       : undefined,
   });
 
-  // Sessions from before their line hashes were counted, and from before the agent's version was kept beside
-  // the payload: read now, beside the requests. One after the other, the first time and each time after:
-  // each holds the sessions it reads, and passes over those the other holds. What could not be read (a
-  // statement that failed, the database gone for a moment) is tried again later, both together.
+  // Sessions from before only their repository's files were stored, from before their line hashes were
+  // counted, and from before the agent's version or what they spent on each day was kept beside the
+  // payload: read now, beside the requests. One after the other, the
+  // first time and each time after: each holds the sessions it reads, and passes over those the others hold.
+  // What could not be read (a statement that failed, the database gone for a moment) is tried again later,
+  // all together.
   const reading = () => {
     const left = (what: string, read: () => Promise<{ failed: number }>) =>
       read()
@@ -272,10 +274,12 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
           return true;
         });
     void (async () => {
+      const unchecked = await left("taking out files outside sessions' repositories", () => keepWithinRepository(db));
       const uncounted = await left("counting sessions' line hashes", () => countHashedLines(db));
       const unversioned = await left("reading sessions' agent versions", () => readAgentVersions(db));
       const unread = await left("reading MCP and first requests", () => readSessionContext(db));
-      if (uncounted || unversioned || unread) setTimeout(reading, 10 * 60_000).unref();
+      const undated = await left("reading what sessions spent on each day", () => readCostByDay(db));
+      if (unchecked || uncounted || unversioned || unread || undated) setTimeout(reading, 10 * 60_000).unref();
     })();
   };
   reading();
@@ -295,6 +299,19 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   };
   keepingOutcomes();
   setInterval(keepingOutcomes, 60 * 60_000).unref();
+
+  // Sessions a server from before this stored again while it ran beside this one (a rolling upgrade, or
+  // one gone back to): looked at again every hour (`sessions_kept_as_now` in db.ts marks them). One at a time.
+  let checking = false;
+  setInterval(() => {
+    if (checking) return;
+    checking = true;
+    void keepWithinRepository(db)
+      .catch((err) => console.error("taking out files outside sessions' repositories failed:", err))
+      .finally(() => {
+        checking = false;
+      });
+  }, 60 * 60_000).unref();
 
   // Pull requests' sessions kept before what their opening lines still there
   // count as was, or before what each contributed and is charged was, or

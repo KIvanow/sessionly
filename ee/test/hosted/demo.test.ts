@@ -58,6 +58,7 @@ function session(id: string, remote: string, lines: number[] = [1, 2, 3]) {
       schema_version: 1,
       source: "claude-code",
       machine_id: "m1",
+      collector_version: "0.14.0",
       session_id: id,
       content: "previews",
       title: "SECRET the title says what was asked",
@@ -68,7 +69,7 @@ function session(id: string, remote: string, lines: number[] = [1, 2, 3]) {
       cwd: "/home/ann/SECRET-client/web",
       repo: { root: "/home/ann/SECRET-client/web", remote, branch: "work" },
       models: ["claude-opus-5-5"],
-      cost: { total_usd: 6, source: "recorded" },
+      cost: { total_usd: 6, source: "recorded", by_branch: [{ branch: "SECRET-branch", usd: 6 }], by_day: [{ day: "2026-11-10", usd: 6, note: "SECRET" } as never] },
       counts: { prompts: 1, tool_calls: 2, files_changed: 2, lines_added: 3 },
       prompts: [
         { prompt_id: "p1", at: "2026-11-10T09:00:00Z", ended_at: "2026-11-10T09:30:00Z", outcome: "completed", error: "SECRET error", text: { sha256: "a".repeat(64), chars: 31, preview: "SECRET here is my token sly_abc" } },
@@ -91,13 +92,13 @@ function session(id: string, remote: string, lines: number[] = [1, 2, 3]) {
       subagents: [{ agent_id: "a1", agent_type: "Explore", description: "SECRET what it was sent to find", tool_calls: 4 }],
       instruction_files: ["CLAUDE.md", "~/.claude/SECRET.md"],
     },
-    rewrite: { files_measured: 2, files: [{ path: "src/a.ts", lines_added: 3, lines_surviving: 3 }, { path: "/home/ann/SECRET-client/x.ts" }] },
+    rewrite: { files_measured: 2, files: [{ path: "src/a.ts", lines_added: 3, lines_surviving: 3 }, { path: "notes/SECRET-client/x.ts" }] },
     lines: [
       { path: "src/a.ts", model: "claude-opus-5-5", hashes: lines.map(h) },
       { path: "notes/SECRET-plan.md", model: null, hashes: [h(900)] },
     ],
     checkpoints: [{ checkpoint: "7d", added: 3, surviving: 2, measured_at: "2026-11-17T10:00:00.000Z", age_seconds: 604_800, ended_at: "2026-11-10T10:00:00.000Z" }],
-    outcomes: [{ checkpoint: "7d", lines_tracked: 3, fix_commits: 1, likely_fix_commits: 1, lines_fixed: 2, rework_commits: 0, lines_reworked: 0, revert_commits: 0, lines_reverted: 0, relanded: false, computed_at: "2026-11-17T10:00:00.000Z", age_seconds: 604_800, ended_at: "2026-11-10T10:00:00.000Z", late: false, scope: "head_and_default", by_agent: [{ source: "cursor", fix_commits: 1, likely_fix_commits: 1, lines_fixed: 2, rework_commits: 0, lines_reworked: 0, revert_commits: 0, lines_reverted: 0 }] }],
+    outcomes: [{ checkpoint: "7d", lines_tracked: 3, lines_landed: 3, fix_commits: 1, likely_fix_commits: 1, lines_fixed: 2, rework_commits: 0, lines_reworked: 0, revert_commits: 0, lines_reverted: 0, relanded: false, computed_at: "2026-11-17T10:00:00.000Z", age_seconds: 604_800, ended_at: "2026-11-10T10:00:00.000Z", late: false, scope: "head_and_default", by_agent: [{ source: "cursor", fix_commits: 1, likely_fix_commits: 1, lines_fixed: 2, rework_commits: 0, lines_reworked: 0, revert_commits: 0, lines_reverted: 0 }] }],
   };
 }
 
@@ -171,7 +172,7 @@ test("a session as it is shown holds nothing that was typed or run, and nothing 
   // who, when, with what and for how much stay
   assert.deepEqual(
     [s.user, s.models, s.cost, s.repo, s.content, s.title, s.cwd],
-    [{ name: "Ann", email: "ann@example.com" }, ["claude-opus-5-5"], { total_usd: 6, source: "recorded" }, { remote: REPO, branch: null }, "metadata", null, null],
+    [{ name: "Ann", email: "ann@example.com" }, ["claude-opus-5-5"], { total_usd: 6, source: "recorded", by_day: [{ day: "2026-11-10", usd: 6 }] }, { remote: REPO, branch: null }, "metadata", null, null],
   );
   assert.deepEqual(s.prompts, [{ prompt_id: "p1", at: "2026-11-10T09:00:00Z", ended_at: "2026-11-10T09:30:00Z", outcome: "completed" }]);
   assert.deepEqual(s.tool_calls!.map((t: any) => [t.tool, t.status, t.file_path]), [["Edit", "ok", "src/a.ts"], ["Bash", "failed", null], ["Skill", "ok", null], ["Skill", "ok", null]]);
@@ -356,7 +357,16 @@ test("one repository's sessions are copied into another organisation, and copied
   const keptAt = async (token: string) => (await call(token, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.kept_7d;
   assert.deepEqual(await keptAt(demo.admin), { lines_added: 6, lines_surviving: 4, sessions_reached: 2, sessions_total: 2 });
   assert.deepEqual(await keptAt(demo.admin), await keptAt(work.admin));
-  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.checkpoints, session("s1", REPO).checkpoints);
+  // as measured by a collector from 0.14.0, which the server says it was (`basis`)
+  const onBasis = session("s1", REPO).checkpoints.map((c) => ({ ...c, basis: 2 }));
+  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.checkpoints, onBasis);
+  // uploaded again by an older collector, which brings none: those kept stay, and are copied
+  const older = session("s2", REPO, [4, 5]);
+  older.session.collector_version = "0.13.2";
+  delete (older as { checkpoints?: unknown }).checkpoints;
+  assert.equal((await put(older)).status, 200);
+  await copy();
+  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s2")).body.upload.checkpoints, onBasis);
   assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.outcomes, session("s1", REPO).outcomes);
   assert.deepEqual((await call(demo.admin, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.outcomes_7d, (await call(work.admin, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.outcomes_7d);
   const pull = (await call(demo.admin, "GET", `/prs/detail?repo=${REPO}&number=1`)).body;

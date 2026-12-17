@@ -175,6 +175,10 @@ const costOf = (c: Cost | null | undefined): Cost | null =>
         unpriced_requests: c.unpriced_requests,
         untracked_usd: c.untracked_usd,
         prompts_covered: c.prompts_covered,
+        // What it spent on each day, which the cost per day shows; not by branch, as no branch is shown.
+        ...(Array.isArray(c.by_day)
+          ? { by_day: c.by_day.filter((d) => d && typeof d === "object").map((d) => ({ day: d.day, usd: d.usd })) }
+          : {}),
       }
     : null;
 
@@ -366,11 +370,14 @@ export function shown(upload: Upload, rules: Rules, key?: string): Upload {
       measured_at: c.measured_at,
       age_seconds: c.age_seconds,
       ended_at: c.ended_at,
+      // What it was measured on, as the server kept it: a copy takes it at its word.
+      ...(typeof (c as { basis?: unknown }).basis === "number" ? { basis: (c as { basis: number }).basis } : {}),
     })),
     // What later commits did to its lines, in counts: not which commits, nor their files.
     outcomes: (Array.isArray(upload.outcomes) ? upload.outcomes : []).filter((o) => o && typeof o === "object").map((o) => ({
       checkpoint: o.checkpoint,
       lines_tracked: o.lines_tracked,
+      lines_landed: o.lines_landed,
       fix_commits: o.fix_commits,
       likely_fix_commits: o.likely_fix_commits,
       lines_fixed: o.lines_fixed,

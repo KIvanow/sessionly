@@ -6,7 +6,7 @@
 // What leaves is the catalogue below. A table that belongs to an organisation
 // is either in it or named in `OMITTED_FROM_EXPORT`. A test fails when a new
 // one is neither.
-import type { OrgDb } from "./db.ts";
+import { checkedRow, type OrgDb } from "./db.ts";
 
 /** How many rows one transaction reads. Full session payloads are the large ones. */
 const PAGE = 50;
@@ -54,6 +54,8 @@ interface TableExport {
   /** The cursor `afterSql` reads, null for each value on the first page. */
   blank: null[];
   cursorOf: (row: Record<string, unknown>) => unknown[];
+  /** A row as it is written, where that is not as it is read. */
+  shape?: (row: Record<string, unknown>) => Record<string, unknown>;
 }
 
 const text = (value: unknown) => String(value);
@@ -80,6 +82,8 @@ const EXPORTED: TableExport[] = [
     afterSql: "$2::text IS NULL OR (machine_id, source, session_id) > ($2, $3, $4)",
     blank: [null, null, null],
     cursorOf: (row) => [text(row.machine_id), text(row.source), text(row.session_id)],
+    // One stored before only its repository's files were, and not made so yet, as it would be stored now.
+    shape: checkedRow,
   },
   {
     type: "pull_request",
@@ -167,6 +171,16 @@ const EXPORTED: TableExport[] = [
     cursorOf: (row) => [text(row.owner_email), text(row.repo)],
   },
   {
+    // Which token each of a person's machines uploaded with, and when it last did.
+    type: "machine_token",
+    table: "machine_tokens",
+    columns: "*",
+    order: "owner_email, machine_id, token_id",
+    afterSql: "$2::text IS NULL OR (owner_email, machine_id, token_id) > ($2, $3, $4)",
+    blank: [null, null, null],
+    cursorOf: (row) => [text(row.owner_email), text(row.machine_id), text(row.token_id)],
+  },
+  {
     type: "token",
     table: "tokens",
     columns: TOKENS,
@@ -199,7 +213,7 @@ async function* tableLines(
         [db.orgId, ...cursor],
       ),
     );
-    for (const row of rows) yield line(spec.type, row);
+    for (const row of rows) yield line(spec.type, spec.shape ? spec.shape(row) : row);
     const last = rows.at(-1);
     if (rows.length < PAGE || !last) return;
     const next = spec.cursorOf(last);

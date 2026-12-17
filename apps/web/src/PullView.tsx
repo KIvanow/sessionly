@@ -2,7 +2,7 @@ import type { LocalReviewRun, PullAfterMerge, PullCi, PullDetail, PullHead, Pull
 import { useState } from "react";
 import { api, ApiError, query } from "./api.ts";
 import { ActionNotice } from "./ActionNotice.tsx";
-import { afterMergeLine, afterMergeName, afterMergeTile, arrivalWords, ciOf, ciWords, commitHref, headsOf, mergeCiWords, laterKind, laterOf, laterTile, signalName, tenths, timeline, type By, byOf, commentOutcomesText, countFeedback, feedbackLabel, findingOutcomesText, figureShift, historyEvent, localReviewsLine, matchedLine, reviewGaps, reviewNote, reviewTarget, roundsLine, pullCost, pullCostNote, sessionShare, web } from "./pull.ts";
+import { afterMergeLine, afterMergeName, afterMergeTile, arrivalWords, ciOf, ciWords, commitHref, headsOf, mergeCiWords, laterKind, laterOf, laterTile, signalName, tenths, timeline, type By, byOf, commentOutcomesText, countFeedback, feedbackLabel, findingOutcomesText, figureShift, historyEvent, localReviewsLine, matchedLine, reviewGaps, reviewNote, reviewTarget, roundsLine, pullCost, pullCostNote, sessionShare, sessionWhole, web } from "./pull.ts";
 import { cost, count, dateTime, duration, modelName, usd, percent, repoName, share, shareOf, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
@@ -573,7 +573,7 @@ function SessionRow({ s, lines, arrival }: { s: PullSession; lines: number; arri
       <td className="num" title={its.why ?? undefined}>
         {its.text != null ? (
           <>
-            {its.text} <span className="muted">of {cost(known?.cost_usd ?? null, known?.cost_source ?? null)}</span>
+            {its.text} <span className="muted">of {sessionWhole(known)}</span>
           </>
         ) : s.uncounted ? (
           <span className="muted">not known yet</span>

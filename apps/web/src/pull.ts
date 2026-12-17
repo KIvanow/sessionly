@@ -1,7 +1,7 @@
 // A pull request's page: where it is, how current its figures are, and its
 // reviews and comments counted by whose they are.
-import type { CiState, CommentOutcomes, FindingOutcomes, LocalReviewRun, LocalReviews, MergeHours, ReviewValueRow, OutcomeAge, OutcomeKind, PullCi, PullCost, PullDetail, PullFeedback, PullHead, PullMatches, PullOutcomeCommit, PullOutcomes, PullOutcomesAt, PullOutcomesCi, PullOutcomeWindow, PullReviewer, PullRow, PullSession, ReviewSplit } from "@sessionly/schema";
-import { count, dateTime, usd, usdEach } from "./format.ts";
+import { costIsFloor as costIsFloorOf, MIN_N, type CiState, type CommentOutcomes, type FindingOutcomes, type LocalReviewRun, type LocalReviews, type MergeHours, type ReviewValueRow, type OutcomeAge, type OutcomeKind, type PullCi, type PullCost, type PullDetail, type PullFeedback, type PullHead, type PullMatches, type PullOutcomeCommit, type PullOutcomes, type PullOutcomesAt, type PullOutcomesCi, type PullOutcomeWindow, type PullReviewer, type PullRow, type PullSession, type ReviewSplit } from "@sessionly/schema";
+import { cost, count, dateTime, usd, usdEach } from "./format.ts";
 
 /** Whether a cost is a floor: a session of it has no cost figure, or one that leaves requests out. */
 export const costIsFloor = (c: Pick<PullCost, "sessions_without_cost" | "sessions_with_cost_partial">): boolean =>
@@ -138,6 +138,15 @@ export function sessionShare(s: Pick<PullSession, "cost_share_usd" | "uncounted"
     text: `${estimated ? "~" : ""}${usdEach(s.cost_share_usd)}`,
     why: s.unshared ? "it has lines in other pull requests, perhaps these: an estimate until they are shared out" : null,
   };
+}
+
+/**
+ * What a session cost in all, beside its share: "at least" where it leaves
+ * requests out, a partial estimate or one with requests it could not price.
+ */
+export function sessionWhole(s: Pick<NonNullable<PullSession["session"]>, "cost_usd" | "cost_source" | "unpriced_requests"> | null): string {
+  if (!s) return "–";
+  return cost(s.cost_usd, s.cost_source, usd, costIsFloorOf({ source: s.cost_source, unpriced_requests: s.unpriced_requests }));
 }
 
 /** The small print under the cost of several pull requests. */
@@ -468,8 +477,8 @@ export function afterMergeTile(
   return { value: "–", part: null, note: "not counted: a scheduled run of the Action does it, for lines whose sessions are kept" };
 }
 
-/** Below this many pull requests reached, no rate is shown beside another's: too few to compare. */
-export const MIN_PULLS = 10;
+/** Below this many pull requests reached, no rate is shown beside another's: too few to compare. The comparison's least number. */
+export const MIN_PULLS = MIN_N;
 
 const SIGNALS: Record<string, string> = {
   revert_sha: "names the merge commit",
