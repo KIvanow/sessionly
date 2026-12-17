@@ -45,6 +45,9 @@ pub struct Usage {
     /// Requests that used tokens on a model with no known price; `cost_usd`
     /// excludes them.
     pub unpriced_requests: u64,
+    /// Requests on a model with a known price, those that used no tokens
+    /// too. A request that used none on a model with no price is neither.
+    pub priced_requests: u64,
 }
 
 impl Usage {
@@ -91,6 +94,7 @@ impl Usage {
                 };
                 let cost = speed * cost;
                 self.cost_usd += cost;
+                self.priced_requests += 1;
                 Some(cost)
             }
             // `<synthetic>` messages carry no tokens: nothing to price.
@@ -112,11 +116,12 @@ impl Usage {
         self.cache_write_1h += other.cache_write_1h;
         self.cost_usd += other.cost_usd;
         self.unpriced_requests += other.unpriced_requests;
+        self.priced_requests += other.priced_requests;
     }
 
     /// `None` when none of the requests could be priced.
     fn priced_cost(&self) -> Option<f64> {
-        (self.unpriced_requests < self.requests).then_some(self.cost_usd)
+        (self.priced_requests > 0).then_some(self.cost_usd)
     }
 
     pub fn to_json(&self) -> Value {
@@ -1398,6 +1403,19 @@ mod tests {
         let facts = parse(&path).unwrap().facts();
         assert_eq!(facts.cost, None);
         assert_eq!(facts.usage[0].estimated_cost_usd, None);
+    }
+
+    #[test]
+    fn a_message_that_used_no_tokens_prices_nothing_on_a_model_with_no_price() {
+        let mut unknown = Usage::default();
+        unknown.add_message("gpt-9-nova", &json!({ "output_tokens": 0 }));
+        assert_eq!(unknown.priced_cost(), None);
+        unknown.add_message("gpt-9-nova", &json!({ "output_tokens": 10 }));
+        assert_eq!(unknown.priced_cost(), None);
+
+        let mut known = Usage::default();
+        known.add_message("claude-opus-5-5", &json!({ "output_tokens": 0 }));
+        assert_eq!(known.priced_cost(), Some(0.0));
     }
 
     #[test]

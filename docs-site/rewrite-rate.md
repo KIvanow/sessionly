@@ -48,12 +48,17 @@ Those compare like with like.
   Sessionly began keeping checkpoints on that machine has none for that age:
   nothing was measured then. It still gets the later ages as it reaches them, and the latest
   figure as before.
+- **Checkpoints taken before 0.14.0 are gone.** Those counted files outside the repository,
+  and copies in worktrees that had been removed. The machine no longer sends them or shows
+  them, and does not measure those ages again, since they are past: such a session has no
+  checkpoint for them, and gets the ages it has still to reach.
 - **Age counts from the session's end.** A session that is resumed starts again from its new
   end, and the checkpoints counted from the end it had before are dropped: they were of a
   session that had not ended. A session with no end recorded has no checkpoints.
-- If the session's directory is gone on the day, or a worktree of the repository it changed
-  files in, no checkpoint is taken then. A file in a worktree removed since is not counted as
-  rewritten: what was measured of it last stays.
+- A file in a worktree of the repository removed since (an agent's worktree, merged and
+  cleaned up) is measured as its copy in the repository's checkout is: the lines that made it
+  there count as there. If the session's directory is gone on the day, or the checkout a
+  removed worktree's files are measured in, no checkpoint is taken then.
 
 A checkpoint is counts and times: how many tracked lines the agent had added, how many were
 there, when that was measured, how old the session was, and the end of the session that age

@@ -56,14 +56,34 @@ pub fn relative_path(path: &str, repo_root: Option<&str>, home: Option<&str>) ->
 /// Whether a path as `Paths::of` has it is outside the session's repository
 /// and its worktrees: left from the home directory (`~/…`) or from the root
 /// of the file system (`/tmp/…`, `C:\…`), or relative but above the
-/// repository (`../client/x.rs`, `..`), as an agent may name a file. Only a
-/// path relative to the repository and inside it is a file of it. The server
-/// tells them apart the same way (`OUTSIDE_REPO` in apps/server/src/within-repo.ts).
+/// repository (`../client/x.rs`, `..`), as an agent may name a file, or on
+/// the way (`a/../../secret`, `./../x`: `.` and `..` are taken as they read,
+/// with nothing on the disk looked at). Only a path relative to the
+/// repository and inside it is a file of it. The server tells them apart
+/// the same way (`OUTSIDE_REPO` in apps/server/src/within-repo.ts).
 pub fn outside(path: &str) -> bool {
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    let above = path == ".." || path.starts_with("../") || path.starts_with("..\\");
-    drive || above || path.starts_with(['/', '\\', '~'])
+    drive || path.starts_with(['/', '\\', '~']) || escapes(path)
+}
+
+/// Whether a relative path goes above where it starts, on the way or at
+/// its end, with `.` and `..` taken as they read.
+fn escapes(path: &str) -> bool {
+    let mut depth = 0i64;
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => depth += 1,
+        }
+    }
+    false
 }
 
 /// A session's paths as uploaded: as `relative_path` has them, but a file in
@@ -168,7 +188,32 @@ impl<'a> Paths<'a> {
     /// Whether `path` is a file of the session's repository: in its checkout
     /// or in a worktree of it kept for the session.
     pub fn inside(&self, path: &str) -> bool {
-        !outside(&self.of(path))
+        self.keeps(&self.of(path))
+    }
+
+    /// Whether a path as `of` has it is a file of the session's repository.
+    /// A session in none has no file of one, however its agent named it
+    /// (`hello.py`, relative to where it ran).
+    pub fn keeps(&self, path: &str) -> bool {
+        self.has_repository() && !outside(path)
+    }
+
+    /// Whether the lines of a file, its path as `of` has it, go with the
+    /// session's: those of the repository's files, and of one under the
+    /// home directory (`~/…`), which may be a worktree or a clone of it this
+    /// machine does not know (removed before a sync saw it, or from before
+    /// worktrees were kept) and a server matches to a pull request by what
+    /// its path ends in. Not one from the root of the file system, nor one
+    /// that goes above the home directory.
+    fn keeps_lines(&self, path: &str) -> bool {
+        match path.strip_prefix("~/") {
+            Some(rest) => self.has_repository() && !escapes(rest),
+            None => self.keeps(path),
+        }
+    }
+
+    fn has_repository(&self) -> bool {
+        self.root.is_some() || self.mapped()
     }
 
     /// The top of the kept worktree `path` is in, if it is in one.
@@ -242,7 +287,7 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
             file.path = paths.of(&file.path);
             file
         })
-        .filter(|file| !outside(&file.path));
+        .filter(|file| paths.keeps(&file.path));
     // A file edited in two worktrees is one file of the repository.
     s.files = paths.merged(
         files,
@@ -267,24 +312,28 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
             .file_path
             .as_deref()
             .map(|p| paths.of(p))
-            .filter(|p| !outside(p));
+            .filter(|p| paths.keeps(p));
     }
     let mut seen = HashSet::new();
     s.instruction_files = std::mem::take(&mut s.instruction_files)
         .into_iter()
         .map(|path| paths.of(&path))
-        .filter(|path| !outside(path))
+        .filter(|path| paths.keeps(path))
         .filter(|path| !paths.mapped() || seen.insert(path.clone()))
         .collect();
     let home = paths.home;
     // The repository root and working directory are only shortened to `~/…`:
-    // relative to the repository they would both be ".". Where it ran is sent
-    // only in the repository's checkout or under the home directory: anywhere
-    // else (a scratch directory in `/tmp`, whose name may hold the user's
-    // name and the repository's folder) it is no place of the repository's.
-    s.cwd = s.cwd.as_deref().and_then(|p| ran_in(p, paths.root, home));
+    // relative to the repository they would both be ".". On a person's
+    // machine they are sent only under the home directory: anywhere else (a
+    // scratch directory in `/tmp`, whose name may hold the user's name and
+    // the repository's folder, or a checkout in one) the checkout goes by its
+    // folder's name, and where it ran not at all. A cloud sandbox holds
+    // nothing of the person's: there both go as they are, so that a server
+    // can tell where it ran (its tokens cannot read the stop rules).
+    let cloud = s.runtime.is_some() || s.machine_id == crate::runtime::CLOUD_MACHINE_ID;
+    s.cwd = s.cwd.as_deref().and_then(|p| ran_in(p, home, cloud));
     if let Some(repo) = &mut s.repo {
-        repo.root = relative_path(&repo.root, None, home);
+        repo.root = checkout_of(&repo.root, home, cloud);
     }
 
     if content == Content::Metadata {
@@ -307,12 +356,31 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
 }
 
 /// The directory a session ran in as it is sent: shortened to `~/…` under
-/// the home directory, and as it is in the repository's checkout elsewhere;
-/// anywhere else, none.
-fn ran_in(cwd: &str, root: Option<&str>, home: Option<&str>) -> Option<String> {
+/// the home directory, and anywhere else none, but in the cloud.
+fn ran_in(cwd: &str, home: Option<&str>, cloud: bool) -> Option<String> {
     let short = relative_path(cwd, None, home);
-    let in_checkout = root.is_some_and(|root| !outside(&relative_path(cwd, Some(root), None)));
-    (in_checkout || short == "~" || short.starts_with("~/")).then_some(short)
+    (cloud || under_home(&short)).then_some(short)
+}
+
+/// A repository's checkout as it is sent: shortened to `~/…` under the home
+/// directory, and anywhere else by its folder's name only (`wt`), but in the
+/// cloud.
+fn checkout_of(root: &str, home: Option<&str>, cloud: bool) -> String {
+    let short = relative_path(root, None, home);
+    if cloud || under_home(&short) {
+        return short;
+    }
+    let name = root
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    name.to_string()
+}
+
+/// Whether a path as `relative_path` has it is the home directory or in it.
+fn under_home(short: &str) -> bool {
+    short == "~" || short.starts_with("~/")
 }
 
 /// The latest rewrite measurement of a session, with paths as in the
@@ -341,7 +409,7 @@ fn rewrite_measurement(
             lines_surviving: r.surviving,
             exists: r.file_exists,
         })
-        .filter(|f| content == Content::Local || !outside(&f.path))
+        .filter(|f| content == Content::Local || paths.keeps(&f.path))
         .collect();
     let there: HashSet<String> = files
         .iter()
@@ -383,15 +451,15 @@ fn rewrite_measurement(
 /// hashes, with paths as in the uploaded record: those of one model in one file together, whichever
 /// worktree they were written in: a line added in each is listed in each,
 /// as `AddedLines` says, and as the files' and the rewrite measurement's
-/// counts add up what was done in each.
+/// counts add up what was done in each. Those of a file under the home
+/// directory outside the repository go too (see `Paths::keeps_lines`).
 fn added_lines(ledger: &Ledger, session: &Session, paths: &Paths) -> Result<Vec<AddedLines>> {
     let lines = ledger
         .lines_of(&session.session_id)?
         .into_iter()
         .filter_map(|file| {
             let path = paths.of(&file.path);
-            // Only the repository's files, as the session's files are.
-            (!outside(&path)).then_some((path, file))
+            paths.keeps_lines(&path).then_some((path, file))
         })
         .flat_map(|(path, file)| {
             file.by_model
@@ -502,6 +570,11 @@ mod tests {
             "..",
             "../client/x.rs",
             r"..\client\x.rs",
+            // above it on the way, however it begins
+            "a/../../secret.txt",
+            "./../secret",
+            r"a\..\..\secret",
+            "a/./b/../../../x",
         ] {
             assert!(outside(path), "{path}");
         }
@@ -512,6 +585,8 @@ mod tests {
             "..rc",
             "...",
             "a/../b.rs",
+            "./src/a.rs",
+            "a/b/../../c",
             "a~b",
         ] {
             assert!(!outside(path), "{path}");
@@ -714,17 +789,30 @@ mod tests {
             assert_eq!(record.tool_calls[1].file_path, None);
             assert_eq!(record.instruction_files, ["CLAUDE.md"]);
         }
-        // A session in no repository has no file of one.
-        let loose = Session {
+        // A file named into the repository and out of it again.
+        let mut escaping = s.clone();
+        escaping.files[0].path = "/home/ann/src/web/a/../../secret.txt".into();
+        escaping.tool_calls[1].file_path = Some("./../secret.txt".into());
+        let record = redact_at_home(&escaping, Content::Metadata);
+        assert!(record.files.is_empty());
+        assert_eq!(record.tool_calls[1].file_path, None);
+        // A session in no repository has no file of one, as an agent names
+        // it too (relative to where it ran).
+        let mut loose = Session {
             repo: None,
             ..s.clone()
         };
+        loose.files.push(touched("hello.py", 0, 1, 3, 0));
+        loose.tool_calls[1].file_path = Some("hello.py".into());
+        loose.instruction_files.push("CLAUDE.md".into());
         let record = redact_at_home(&loose, Content::Metadata);
         assert!(record.files.is_empty());
         assert_eq!(
             (record.counts.files_changed, record.counts.lines_added),
             (0, 0)
         );
+        assert_eq!(record.tool_calls[1].file_path, None);
+        assert!(record.instruction_files.is_empty());
         // Kept on the machine: every file, as it was.
         assert_eq!(redact_at_home(&s, Content::Local).files.len(), 4);
     }
@@ -748,14 +836,15 @@ mod tests {
         assert_eq!(ran("/tmp/x", None), None);
         assert_eq!(ran(r"D:\scratch", None), None);
         assert_eq!(ran("/srv/web-old", Some("/srv/web")), None);
-        // In the repository's checkout, as its folder is sent; under the home directory, as `~/…`.
+        // A checkout outside the home directory may be in one too: neither
+        // it nor a directory in it is sent.
+        assert_eq!(ran("/srv/web/sub", Some("/srv/web")), None);
+        let wt = format!("{scratch}/wt");
+        assert_eq!(ran(&wt, Some(&wt)), None);
+        // Under the home directory, as `~/…`.
         assert_eq!(
-            ran("/srv/web/sub", Some("/srv/web")).as_deref(),
-            Some("/srv/web/sub")
-        );
-        assert_eq!(
-            ran("/srv/web", Some("/srv/web")).as_deref(),
-            Some("/srv/web")
+            ran("/home/ann/src/web/sub", Some("/home/ann/src/web")).as_deref(),
+            Some("~/src/web/sub")
         );
         assert_eq!(
             ran("/home/ann/Downloads", None).as_deref(),
@@ -773,6 +862,76 @@ mod tests {
         assert_eq!(
             redact_at_home(&s, Content::Local).cwd.as_deref(),
             Some(scratch)
+        );
+    }
+
+    #[test]
+    fn a_checkout_outside_the_home_directory_is_sent_by_its_name_only() {
+        let checkout = |root: &str, remote: Option<&str>| {
+            let s = Session {
+                cwd: Some(root.into()),
+                repo: Some(Repo {
+                    root: root.into(),
+                    remote: remote.map(String::from),
+                    branch: Some("main".into()),
+                }),
+                ..local_record()
+            };
+            redact_at_home(&s, Content::Metadata).repo.unwrap()
+        };
+        let wt = "/tmp/claude-1000/-home-ann-projects-web/0f3c/scratchpad/wt";
+        let repo = checkout(wt, None);
+        assert_eq!((repo.root.as_str(), repo.remote), ("wt", None));
+        let repo = checkout(wt, Some("github.com/acme/web"));
+        assert_eq!(
+            (repo.root.as_str(), repo.remote.as_deref()),
+            ("wt", Some("github.com/acme/web"))
+        );
+        assert_eq!(checkout(r"D:\code\web", None).root, "web");
+        assert_eq!(checkout("/home/ann/src/web", None).root, "~/src/web");
+        assert_eq!(checkout("/home/ann", None).root, "~");
+        // Kept on the machine: as it was.
+        let s = Session {
+            repo: Some(Repo {
+                root: wt.into(),
+                ..Default::default()
+            }),
+            ..local_record()
+        };
+        assert_eq!(redact_at_home(&s, Content::Local).repo.unwrap().root, wt);
+    }
+
+    #[test]
+    fn a_cloud_session_sends_where_it_ran_wherever_that_is() {
+        let ran = |cwd: &str, root: &str| {
+            let s = Session {
+                machine_id: crate::runtime::CLOUD_MACHINE_ID.into(),
+                runtime: Some(Runtime {
+                    kind: RuntimeKind::Cloud,
+                    id: Some("cse_1".into()),
+                }),
+                cwd: Some(cwd.into()),
+                repo: Some(Repo {
+                    root: root.into(),
+                    ..Default::default()
+                }),
+                ..local_record()
+            };
+            let sent = redact_at_home(&s, Content::Metadata);
+            (sent.cwd, sent.repo.unwrap().root)
+        };
+        assert_eq!(
+            ran("/tmp/notes", "/workspace"),
+            (Some("/tmp/notes".into()), "/workspace".into())
+        );
+        assert_eq!(
+            ran("/workspace/sub", "/workspace"),
+            (Some("/workspace/sub".into()), "/workspace".into())
+        );
+        // a sandbox whose home directory is the checkout
+        assert_eq!(
+            ran("/home/ann/sub", "/home/ann"),
+            (Some("~/sub".into()), "~".into())
         );
     }
 
@@ -861,22 +1020,31 @@ pub fn session_excluded(session: &Session, ran_in: Option<&str>, rules: &[String
 /// The repository `text` names, as a server files sessions.
 ///
 /// A directory that exists is the repository it is in: the origin remote,
-/// if it has one, otherwise the path shortened to `~/…`. Anything else is
+/// if it has one, otherwise the path shortened to `~/…`. A home directory
+/// kept in git is none: a folder in it is named by its path. Anything else is
 /// already a name, such as `github.com/owner/name` or `~/Documents`.
 pub fn repository_name(text: &str) -> Result<String> {
-    let path = expand_home(text.trim());
+    name_in(text, crate::paths::home_dir().as_deref())
+}
+
+/// `repository_name` with `home` the home directory.
+fn name_in(text: &str, home: Option<&std::path::Path>) -> Result<String> {
+    let path = expand_home(text.trim(), home);
     let resolved = if path.is_dir() {
         // `.` and `Documents` are directories too: named from the root of
         // the file system, as sessions are, or they would match none.
         let path = absolute(&path);
-        let root = crate::git::repo_root(&path).unwrap_or(path);
-        if let Some(remote) = crate::git::origin_remote(&root) {
+        // A home directory kept in git is no repository, as a session's is
+        // worked out: a folder in it is named by its path.
+        let repo = crate::normalize::repo_of(&path, home, false);
+        if let Some(remote) = repo.as_deref().and_then(crate::git::origin_remote) {
             remote
         } else {
+            let root = repo.unwrap_or(path);
             // The directory the command runs in is named as the file system
             // knows it, which need not be how the home directory is named
             // (on macOS `/var` is a link to `/private/var`): both are tried.
-            let home = crate::paths::home_dir();
+            let home = home.map(std::path::Path::to_path_buf);
             let real = home.as_deref().and_then(|dir| dir.canonicalize().ok());
             let root = root.to_string_lossy();
             [home, real]
@@ -928,12 +1096,12 @@ fn absolute(path: &std::path::Path) -> std::path::PathBuf {
 /// `~/…` and `~` from the home directory. Anything else is used as given,
 /// so a name like `github.com/owner/name` is not looked up as a path
 /// unless that path exists.
-fn expand_home(text: &str) -> std::path::PathBuf {
-    let Some(home) = crate::paths::home_dir() else {
+fn expand_home(text: &str, home: Option<&std::path::Path>) -> std::path::PathBuf {
+    let Some(home) = home else {
         return std::path::PathBuf::from(text);
     };
     if text == "~" {
-        return home;
+        return home.to_path_buf();
     }
     text.strip_prefix("~/")
         .map(|rest| home.join(rest))
@@ -1890,6 +2058,79 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             .unwrap()
             .lines
             .is_none());
+
+        // A clone or a worktree under the home directory this machine does
+        // not know as the repository's: its lines go, by its `~/…` path,
+        // for a server to match by what the path ends in. Not one that
+        // leaves the home directory, nor the files or the counts.
+        let home = crate::paths::home_dir().unwrap();
+        let clone = home.join("tmp/web-clean/src/a.rs");
+        let away = format!("{}/../elsewhere/a.rs", home.to_string_lossy());
+        let mut wider = session.clone();
+        let mut more = lines.to_vec();
+        for (path, hash) in [(clone.to_string_lossy().into_owned(), 6), (away, 7)] {
+            wider.files.push(FileTouched {
+                path: path.clone(),
+                writes: 1,
+                ..Default::default()
+            });
+            more.push(FileLines {
+                path,
+                by_model: vec![(None, vec![hash])],
+            });
+        }
+        ledger.upsert(&wider, &built_from, &more).unwrap();
+        let on = build(&ledger, &wider, Content::Metadata, true, true).unwrap();
+        let mut sent: Vec<_> = on
+            .lines
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.path, l.hashes.len()))
+            .collect();
+        sent.sort();
+        assert_eq!(
+            sent,
+            [
+                ("src/a.rs".to_string(), 1),
+                ("src/a.rs".to_string(), 2),
+                ("~/tmp/web-clean/src/a.rs".to_string(), 1),
+            ]
+        );
+        let files: Vec<_> = on.session.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(files, ["src/a.rs"]);
+
+        // In no repository, its files named as an agent may name them
+        // (relative to where it ran): none of their lines, nor a measurement.
+        let loose = Session {
+            session_id: "loose".into(),
+            repo: None,
+            cwd: Some("/w/notes".into()),
+            files: vec![FileTouched {
+                path: "hello.py".into(),
+                writes: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let named = [FileLines {
+            path: "hello.py".into(),
+            by_model: vec![(None, vec![5])],
+        }];
+        ledger.upsert(&loose, &built_from, &named).unwrap();
+        let measured = crate::ledger::RewriteRow {
+            session_id: "loose".into(),
+            path: "hello.py".into(),
+            added: 1,
+            surviving: 1,
+            file_exists: true,
+            branch: None,
+            head: None,
+        };
+        ledger.store_rewrite(&[measured], Utc::now()).unwrap();
+        let sent = build(&ledger, &loose, Content::Metadata, true, true).unwrap();
+        assert_eq!(sent.lines, Some(vec![]));
+        assert_eq!(sent.rewrite.map(|r| r.files.len()), Some(0));
+        assert!(sent.session.files.is_empty());
     }
 
     #[test]
@@ -2352,5 +2593,54 @@ mod repo_rules {
         assert!(repository_name("has\u{85}a control").is_err());
         assert!(repository_name(&"😀".repeat(1024)).is_ok());
         assert!(repository_name(&"😀".repeat(1025)).is_err());
+    }
+
+    #[test]
+    fn a_folder_of_a_home_directory_kept_in_git_is_named_by_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(home.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+        };
+        git(&["init", "--quiet", "--initial-branch", "main"]);
+        git(&["remote", "add", "origin", "git@github.com:ann/dotfiles.git"]);
+        let downloads = home.path().join("Downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        // That remote is everything in the home directory: sessions in a
+        // folder of it are filed under no repository, and stopped by the folder.
+        assert_eq!(
+            name_in(&downloads.to_string_lossy(), Some(home.path())).unwrap(),
+            "~/Downloads"
+        );
+        assert_eq!(
+            name_in("~/Downloads", Some(home.path())).unwrap(),
+            "~/Downloads"
+        );
+        // A clone in it is its own repository, named by its remote.
+        let clone = downloads.join("web");
+        std::fs::create_dir(&clone).unwrap();
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["init", "--quiet", "--initial-branch", "main"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["remote", "add", "origin", "git@github.com:acme/web.git"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            name_in(&clone.to_string_lossy(), Some(home.path())).unwrap(),
+            "github.com/acme/web"
+        );
     }
 }

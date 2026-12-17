@@ -22,9 +22,13 @@ ID        TOOL         STARTED (UTC)      ACTIVE      COST  FILES         LINES 
 A cost shown with `~` is an estimate, or includes one. Active time is how long the agent was at
 work: each prompt's turn, from when it was sent to when the agent stopped. A turn with no stop
 (interrupted, or cut off) counts up to the last thing done in it before the next prompt, and
-not past a pause of more than 30 minutes. Work that goes on after a turn ended, with no
-prompt (a background task that finished, or a cloud agent's follow-up whose prompt was not
-captured), counts from its start to its own stop; the wait before it does not.
+not past a pause of more than 30 minutes between the end of one thing done and the start of
+the next (a tool call that runs longer is one thing done). Work a background task set going
+counts with such a turn only when it follows within 5 minutes; a turn the person interrupted is
+over, and what a background task does after it is not counted. Work that goes on after a
+turn ended, with no prompt (a background task that finished, or a cloud agent's follow-up whose
+prompt was not captured), counts from its start to its own latest stop, or to the last thing
+done in it when it has none; the wait before it does not.
 
 Filters combine, and text filters match
 substrings ignoring case:

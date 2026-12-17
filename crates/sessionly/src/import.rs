@@ -73,6 +73,13 @@ fn is_prompt(row: &Value) -> bool {
     }
 }
 
+/// True for the row Claude Code writes when the person interrupts a turn.
+fn is_interrupt(row: &Value) -> bool {
+    text_of(&row["message"]["content"])
+        .trim_start()
+        .starts_with("[Request interrupted")
+}
+
 /// A tool result reduced to what normalizing reads, plus its original size.
 fn slim_result(result: &Value) -> Value {
     let mut slim = json!({ "_bytes": result.to_string().len() });
@@ -278,6 +285,14 @@ fn read_file(
                 out.push(at, "UserPromptSubmit", payload);
             }
             Some("user") => {
+                // The person stopped the turn: it writes no duration row, and
+                // is over. What a background task does after it is not its.
+                if agent.is_none() && is_interrupt(&row) {
+                    open_turn = None;
+                    answered_at = None;
+                    asked = None;
+                    taken_up = false;
+                }
                 if let Some(mut command) =
                     crate::reviews::command_row(&row).filter(|_| agent.is_none())
                 {
@@ -509,7 +524,7 @@ impl AgentHomes {
 
 /// Raised when an importer reads more, or differently, from the same files,
 /// so that sessions imported by an older binary are imported again.
-const IMPORT_VERSION: u64 = 15;
+const IMPORT_VERSION: u64 = 16;
 
 fn import_start(import_file: &Path) -> Option<Value> {
     use std::io::BufRead;
@@ -1205,6 +1220,23 @@ mod tests {
     }
 
     #[test]
+    fn a_session_imported_by_0_14_0_is_imported_again() {
+        let dir = tempfile::tempdir().unwrap();
+        sample(dir.path());
+        let data = dir.path().join("data");
+        let homes = claude_only(dir.path());
+        assert_eq!(import_all(&homes, &data, &[], &[]).imported, 1);
+        let file = data.join("imported/claude-code/sess-1.jsonl");
+        let saved = fs::read_to_string(&file).unwrap();
+        let (first, rest) = saved.split_once('\n').unwrap();
+        let mut start: Value = serde_json::from_str(first).unwrap();
+        // what 0.14.0's importer recorded
+        start["payload"]["import_version"] = json!(15);
+        fs::write(&file, format!("{start}\n{rest}")).unwrap();
+        assert_eq!(import_all(&homes, &data, &[], &[]).imported, 1);
+    }
+
+    #[test]
     fn saved_import_is_small_and_refreshes_when_the_transcript_grows() {
         let dir = tempfile::tempdir().unwrap();
         let transcript = sample(dir.path());
@@ -1801,6 +1833,67 @@ mod tests {
         let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
         assert_eq!(s.prompts.len(), 1);
         assert_eq!(s.active_ms, 4_000 + 4_000);
+    }
+
+    #[test]
+    fn an_interrupted_turn_is_over_and_takes_no_later_background_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/interrupted.jsonl");
+        let at = |mut row: Value, time: &str| {
+            row["timestamp"] = json!(format!("2026-11-01T{time}.000Z"));
+            row
+        };
+        write_rows(
+            &path,
+            &[
+                user(0, "p1", json!("go"), json!({ "turnOrigin": "human" })),
+                tool_use(1, "t1", "Bash", json!({ "command": "make &" })),
+                result(2, "t1", json!({}), json!({})),
+                user(
+                    3,
+                    "p1",
+                    json!([{ "type": "text", "text": "[Request interrupted by user]" }]),
+                    json!({}),
+                ),
+                at(
+                    user(
+                        0,
+                        "n1",
+                        json!("<task-notification>done</task-notification>"),
+                        json!({ "turnOrigin": "task_notification" }),
+                    ),
+                    "13:00:00",
+                ),
+                at(
+                    tool_use(0, "t2", "Bash", json!({ "command": "make test" })),
+                    "13:00:10",
+                ),
+                at(
+                    user(
+                        0,
+                        "n1",
+                        json!([{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]),
+                        json!({}),
+                    ),
+                    "13:00:50",
+                ),
+                at(
+                    json!({ "type": "system", "subtype": "turn_duration" }),
+                    "13:01:00",
+                ),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let stops: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["hook"] == "Stop" || e["hook"] == "TurnResumed")
+            .map(|e| &e["payload"]["prompt_id"])
+            .collect();
+        assert_eq!(stops, [&json!("n1")]);
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.prompts.len(), 1);
+        assert_eq!(s.prompts[0].outcome, None);
+        assert_eq!(s.active_ms, 2_000);
     }
 
     #[test]

@@ -43,9 +43,10 @@ sessionly disconnect                               # stop uploading, forget the 
 
 - `sessionly exclude ~/Documents` stops that repository and deletes the sessions you already
   submitted from it. A directory is named by its origin remote when it has one, otherwise by
-  its `~/…` path. A session in no repository is stopped by the folder it ran in. Outside your
-  home directory and the session's repository (`/tmp/…`) that folder is neither sent nor kept
-  by the server, so only `sessionly upload` can tell: it does, before sending, and a session
+  its `~/…` path. A home directory kept in git is no repository, as for sessions: a folder in
+  it (`~/Downloads`) is named by its path, not that remote. A session in no repository is stopped by the folder it ran in. Outside your
+  home directory (`/tmp/…`, `/srv/web`) that folder, and a checkout's, is not sent from your
+  machine, so only `sessionly upload` can tell: it does, before sending, and a session
   the server already has from there is not deleted by stopping it. A path also covers folders inside it (`~/Downloads` stops
   `~/Downloads/notes` and leaves `~/Downloads-backup`), including a clone in there that has a
   remote; a remote such as `github.com/owner/name` is only itself. Only your sessions are
@@ -57,7 +58,9 @@ sessionly disconnect                               # stop uploading, forget the 
   whether or not that machine uploaded anything in between. Until then what was deleted stays
   gone.
 - Sessions from a cloud environment are stopped the same way: the server refuses them for the
-  person they are filed under. An environment's token only uploads: it cannot ask what the
+  person they are filed under. A cloud session sends the folder it ran in as it is
+  (`/tmp/notes` too), so a folder stopped there is told by the server. An environment's token
+  only uploads: it cannot ask what the
   server still has, so a cloud session deleted this way comes back only if it goes on after
   its repository is allowed again.
 

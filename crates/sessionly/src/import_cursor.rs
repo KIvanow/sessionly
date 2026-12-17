@@ -565,7 +565,8 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
         // A turn taken up again after it was cut short comes without its
         // prompt: its calls belong to the prompt before.
         let own_prompt = !turn.prompt.trim().is_empty() || prompts == 0;
-        if turn.prompt.trim().is_empty() && turn.tools.is_empty() {
+        // One with no prompt that only edited files is still work done.
+        if turn.prompt.trim().is_empty() && turn.tools.is_empty() && turn.edits.is_empty() {
             continue;
         }
         if own_prompt {
@@ -1555,6 +1556,55 @@ mod tests {
         let s = crate::normalize::from_events(&events, facts.as_ref(), CURSOR).unwrap();
         assert_eq!((s.prompts.len(), s.tool_calls.len()), (1, 2));
         assert_eq!(s.active_ms, 3_000 + 5_000);
+    }
+
+    #[test]
+    fn a_cloud_agents_turn_that_only_edited_is_kept() {
+        use crate::cursor_hooks::tests::{event, write};
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("raw/cursor/bc-e1.jsonl");
+        let cloud = |mut event: Value| {
+            event["payload"]["workspace_roots"] = json!(["/workspace"]);
+            event["runtime"] = json!({ "kind": "cloud" });
+            event
+        };
+        let shell = |second, hook| {
+            cloud(event(
+                second,
+                hook,
+                "g1",
+                json!({ "tool_use_id": "s1", "tool_name": "Shell", "tool_input": { "command": "ls" } }),
+            ))
+        };
+        write(
+            &capture,
+            &[
+                cloud(event(
+                    1,
+                    "beforeSubmitPrompt",
+                    "g1",
+                    json!({ "prompt": "go" }),
+                )),
+                shell(2, "preToolUse"),
+                shell(3, "postToolUse"),
+                cloud(event(4, "stop", "g1", json!({ "status": "completed" }))),
+                cloud(event(
+                    20,
+                    "afterFileEdit",
+                    "run-2",
+                    json!({ "file_path": "/workspace/a.rs",
+                            "edits": [{ "old_string": "", "new_string": "fn a() {}\nfn b() {}\n" }] }),
+                )),
+                cloud(event(21, "stop", "run-2", json!({ "status": "completed" }))),
+            ],
+        );
+        let (events, facts) = session_from_hooks(&capture).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), CURSOR).unwrap();
+        assert_eq!((s.prompts.len(), s.tool_calls.len()), (1, 2));
+        assert_eq!(s.files.len(), 1);
+        assert_eq!(s.files[0].path, "/workspace/a.rs");
+        assert_eq!((s.counts.lines_added, s.counts.lines_removed), (2, 0));
+        assert_eq!(s.active_ms, 3_000 + 1_000);
     }
 
     #[test]
