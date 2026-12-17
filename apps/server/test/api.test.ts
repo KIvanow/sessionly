@@ -1078,10 +1078,12 @@ test("a checkpoint measured before only the repository's files were is never kep
     added: 10, surviving: 8, measured_at: "2026-11-11T10:30:00.000Z", age_seconds: 86_400, ended_at: "2026-11-10T10:30:00.000Z", basis: 2,
   });
 
-  // A server from before this, beside it while it is replaced, keeps one as it was sent: the next upload does not merge it back.
+  // A server from before this, beside it while it is replaced, keeps one as it was sent, with the payload of the
+  // collector that sent it: the next upload does not merge it back.
   const { checkpoint: _, ...unmarked } = old;
   await db.query(
-    `UPDATE sessions SET checkpoints = checkpoints || $1::jsonb, payload = jsonb_set(payload, '{checkpoints}', (payload->'checkpoints') || $2::jsonb)
+    `UPDATE sessions SET checkpoints = checkpoints || $1::jsonb,
+                         payload = jsonb_set(jsonb_set(payload, '{checkpoints}', (payload->'checkpoints') || $2::jsonb), '{session,collector_version}', '"0.13.2"')
      WHERE session_id = 'basis'`,
     [JSON.stringify({ "7d": unmarked }), JSON.stringify([old])],
   );
@@ -1338,6 +1340,15 @@ test("a costly day says how many sessions started on it, and which session spent
   ]);
 });
 
+test("what needs attention, its sessions, days and models, is read as of one moment", async () => {
+  const asked: (boolean | undefined)[] = [];
+  const watched: Db = { ...db, asOrg: (org, fn, options) => (asked.push(options?.snapshot), db.asOrg(org, fn, options)) };
+  const token = await tokenFor(db, { email: "boss@example.com", role: "admin" });
+  const response = await createApp(watched).request("/api/v1/attention", { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(asked, [true]);
+});
+
 test("a model with no price is one a session priced nothing on, and not one a recorded total covers or a request of no tokens", async () => {
   const repo = { root: "~/src/unpriced", remote: "github.com/acme/unpriced", branch: "main" };
   const at = "2026-10-20T10:00:00Z";
@@ -1363,10 +1374,32 @@ test("a model with no price is one a session priced nothing on, and not one a re
         { model: "gpt-6.4-spark", requests: 2, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, estimated_cost_usd: null },
       ],
     }),
+    // A recorded total with an estimate beside it of what ran outside it: the recorded total covers a model with no
+    // estimate of its own where the session left no request out.
+    upload("unp-covered", {
+      repo, started_at: at, ended_at: at,
+      cost: { total_usd: 10, source: "recorded_and_estimated", unpriced_requests: 0 },
+      usage: [
+        { model: "claude-fable-5-2", requests: 6, input_tokens: 10, output_tokens: 50, estimated_cost_usd: null },
+        { model: "claude-opus-5-5", requests: 1, input_tokens: 10, output_tokens: 50, estimated_cost_usd: 1 },
+      ],
+    }),
+    // And where it did leave requests out, its model with no price is one.
+    upload("unp-outside", {
+      repo, started_at: at, ended_at: at,
+      cost: { total_usd: 10, source: "recorded_and_estimated", unpriced_requests: 4 },
+      usage: [
+        { model: "claude-opus-5-5", requests: 1, input_tokens: 10, output_tokens: 50, estimated_cost_usd: 1 },
+        { model: "grok-9", requests: 4, input_tokens: 10, output_tokens: 50, estimated_cost_usd: null },
+      ],
+    }),
   ];
   for (const s of sessions) assert.equal((await put(tokens.ann, s)).status, 200);
   const { body } = await get(tokens.admin, "/attention?repo_is=github.com/acme/unpriced");
-  assert.deepEqual(body.unpriced_models, [{ model: "gpt-6.3-astra", requests: 5, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" }]);
+  assert.deepEqual(body.unpriced_models, [
+    { model: "gpt-6.3-astra", requests: 5, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" },
+    { model: "grok-9", requests: 4, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" },
+  ]);
 });
 
 test("a day a session names but spent nothing on is none of its days", async () => {

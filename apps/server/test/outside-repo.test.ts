@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { REWRITTEN_BELOW } from "@sessionly/schema";
 import { createApp } from "../src/app.ts";
-import { keepWithinRepository, migrationAt, openDb, type Db, type Queryable } from "../src/db.ts";
+import { checkedRow, keepWithinRepository, migrationAt, openDb, type Db, type Queryable } from "../src/db.ts";
 import { outsideRepo, withinRepository } from "../src/within-repo.ts";
 import { testDb, testDbUrl, tokenFor } from "./helpers.ts";
 
@@ -65,6 +65,53 @@ test("a session in no repository has no file of one, whatever its paths are", ()
   assert.deepEqual(kept.lines, []);
   // Where it ran keeps its own rule.
   assert.equal(kept.session!.cwd, "~/notes");
+});
+
+test("a session in no repository counts no file and no rewrite, though it lists none, and one in a repository keeps what it said", async (t) => {
+  const measured_at = "2026-11-17T10:30:00Z";
+  const figures = {
+    session: { cwd: "~/notes", counts: { prompts: 2, files_read: 1, files_changed: 2, lines_added: 30, lines_removed: 4 } },
+    rewrite: { measured_at, files_measured: 2, files_rewritten: 1, lines_added: 30, lines_surviving: 10 },
+    checkpoints: [{ checkpoint: "1d", added: 30, surviving: 10 }],
+  };
+  for (const files of [undefined, []]) {
+    const sent = {
+      schema_version: 1,
+      session: { ...figures.session, repo: null, ...(files ? { files } : {}) },
+      rewrite: { ...figures.rewrite, ...(files ? { files } : {}) },
+      checkpoints: figures.checkpoints,
+    } as any;
+    const kept = withinRepository(sent);
+    assert.deepEqual(kept.session!.counts, { prompts: 2, files_read: 0, files_changed: 0, lines_added: 0, lines_removed: 0 }, String(files));
+    assert.deepEqual(kept.rewrite, { measured_at, files: [], files_measured: 0, files_rewritten: 0, lines_added: 0, lines_surviving: 0 }, String(files));
+    assert.equal(kept.checkpoints, undefined);
+  }
+  // An older collector's figures with no files listed, of a repository: what it said.
+  const inRepo = { schema_version: 1, session: { ...figures.session, repo: { root: "~/src/web", remote: null, branch: null } }, rewrite: figures.rewrite, checkpoints: figures.checkpoints } as any;
+  assert.deepEqual(withinRepository(inRepo), inRepo);
+
+  // Stored before: the database finds it has something to take out, and its columns are counted again.
+  const db = await testDb();
+  t.after(() => db.close());
+  await db.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, files_changed, lines_added, lines_removed,
+                           rw_files_measured, rw_files_rewritten, rw_lines_added, rw_lines_surviving, payload)
+     VALUES ('default', 'm1', 'claude-code', 'counted', 'ann@example.com', 'metadata', 2, 30, 4, 2, 1, 30, 10, $1::jsonb),
+            ('default', 'm1', 'claude-code', 'in-repo', 'ann@example.com', 'metadata', 2, 30, 4, 2, 1, 30, 10, $2::jsonb)`,
+    [JSON.stringify({ session: figures.session, rewrite: figures.rewrite }), JSON.stringify({ session: inRepo.session, rewrite: figures.rewrite })],
+  );
+  assert.deepEqual(await keepWithinRepository(db), { read: 2, failed: 0 });
+  const rows = await db.query<any>(
+    `SELECT session_id, files_changed, lines_added, lines_removed, rw_files_measured, rw_files_rewritten, rw_lines_added, rw_lines_surviving
+     FROM sessions ORDER BY session_id`,
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.session_id, ...Object.values(r).slice(1).map(Number)]),
+    [
+      ["counted", 0, 0, 0, 0, 0, 0, 0],
+      ["in-repo", 2, 30, 4, 2, 1, 30, 10],
+    ],
+  );
 });
 
 test("a cloud sandbox whose home directory is its checkout is a repository, and a person's home directory kept in git none", () => {
@@ -449,4 +496,79 @@ test("what a server from before this writes beside it is looked at again, and fi
     [JSON.stringify({ session: { cost: { total_usd: 0, source: "partial_estimate" }, usage: [{ model: "y", requests: 1, estimated_cost_usd: 0.5 }] } })],
   );
   assert.deepEqual(await row("priced"), { repo: "github.com/acme/web", cwd: "~/src/web", cost_usd: 0, paths_checked: null });
+});
+
+test("an export of a session not looked at yet keeps the checkpoints it would keep, as text or as an object", () => {
+  const checkpoint = { added: 2854, surviving: 8, measured_at: "2026-11-17T10:30:00Z", age_seconds: 7 * 86_400, ended_at: "2026-11-10T10:30:00Z" };
+  const onBasis = { added: 5, surviving: 5, measured_at: "2026-11-11T10:30:00Z", age_seconds: 86_400, ended_at: checkpoint.ended_at, basis: 2 };
+  const repo = { root: "~/src/web", remote: "github.com/acme/web", branch: "main" };
+  const column = { "1d": onBasis, "7d": checkpoint };
+  // The payload as this server left it, and the old checkpoint beside it alone; and one that has both.
+  const beside = { session: { repo }, checkpoints: [{ checkpoint: "1d", ...onBasis }] };
+  const both = { session: { repo }, checkpoints: [{ checkpoint: "1d", ...onBasis }, { checkpoint: "7d", ...checkpoint }] };
+  const json = (value: unknown) => (typeof value === "string" ? JSON.parse(value) : value);
+  for (const asText of [true, false]) {
+    const row = (payload: object) => ({
+      session_id: "s", paths_checked: null,
+      checkpoints: asText ? JSON.stringify(column) : column,
+      payload: asText ? JSON.stringify(payload) : payload,
+    });
+    const b = checkedRow(row(beside));
+    assert.deepEqual([typeof b.checkpoints, json(b.checkpoints), json(b.payload)], [asText ? "string" : "object", { "1d": onBasis }, beside], `beside ${asText}`);
+    const o = checkedRow(row(both));
+    assert.deepEqual([typeof o.checkpoints, json(o.checkpoints), json(o.payload).checkpoints], [asText ? "string" : "object", { "1d": onBasis }, beside.checkpoints], `both ${asText}`);
+  }
+});
+
+test("a checkpoint a server from before kept without what it was measured on is kept where a collector from 0.14.0 measured it", async (t) => {
+  const db = await testDb();
+  t.after(() => db.close());
+  const app = createApp(db);
+  const token = await tokenFor(db, { email: "ann@example.com", role: "member" });
+  const json = (value: unknown) => (typeof value === "string" ? JSON.parse(value) : value);
+  const repo = { root: "~/src/web", remote: "github.com/acme/web", branch: "main" };
+  // As a server from before kept it: in the column and the payload, with no `basis`.
+  const checkpoint = { added: 12, surviving: 9, measured_at: "2026-11-11T10:30:00Z", age_seconds: 86_400, ended_at: "2026-11-10T10:30:00Z" };
+  const session = (id: string, version: string, more: object = {}) => ({
+    schema_version: 1, source: "claude-code", machine_id: "m1", session_id: id, content: "metadata", collector_version: version,
+    started_at: "2026-11-10T10:00:00Z", ended_at: "2026-11-10T10:30:00Z", repo, files: [{ path: "src/a.ts", writes: 1 }], ...more,
+  });
+  const rows: [string, string, object][] = [
+    ["new", "0.14.0", {}],
+    ["new-outside", "0.14.0", { files: [{ path: "src/a.ts", writes: 1 }, { path: "/tmp/x.md", writes: 1 }] }],
+    ["old", "0.13.1", {}],
+  ];
+  for (const [id, version, more] of rows) {
+    await db.query(
+      `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, collector_version, checkpoints, payload)
+       VALUES ('default', 'm1', 'claude-code', $1, 'ann@example.com', 'metadata', $2, $3::jsonb, $4::jsonb)`,
+      [id, version, JSON.stringify({ "1d": checkpoint }), JSON.stringify({ schema_version: 1, session: session(id, version, more), checkpoints: [{ checkpoint: "1d", ...checkpoint }] })],
+    );
+  }
+  // What is read of them before the pass.
+  const shown = async (id: string) =>
+    (await (await app.request(`/api/v1/sessions/m1/claude-code/${id}`, { headers: { authorization: `Bearer ${token}` } })).json()) as any;
+  assert.deepEqual((await shown("new")).upload.checkpoints, [{ checkpoint: "1d", ...checkpoint }]);
+  assert.equal((await shown("old")).upload.checkpoints, undefined);
+
+  assert.deepEqual(await keepWithinRepository(db), { read: 3, failed: 0 });
+  const kept = await db.query<any>(`SELECT session_id, checkpoints, payload FROM sessions ORDER BY session_id`);
+  assert.deepEqual(
+    kept.map((r) => [r.session_id, json(r.checkpoints), json(r.payload).checkpoints]),
+    [
+      ["new", { "1d": checkpoint }, [{ checkpoint: "1d", ...checkpoint }]],
+      ["new-outside", { "1d": checkpoint }, [{ checkpoint: "1d", ...checkpoint }]],
+      ["old", {}, undefined],
+    ],
+  );
+
+  // Uploaded again by a collector that sends none: the one kept stays, as of `CHECKPOINT_BASIS`.
+  const put = await app.request("/api/v1/sessions/m1/claude-code/new", {
+    method: "PUT",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ schema_version: 1, session: session("new", "0.14.0") }),
+  });
+  assert.equal(put.status, 200);
+  const [again] = await db.query<any>(`SELECT checkpoints FROM sessions WHERE session_id = 'new'`);
+  assert.deepEqual(json(again.checkpoints), { "1d": { ...checkpoint, measured_at: "2026-11-11T10:30:00.000Z", ended_at: "2026-11-10T10:30:00.000Z", basis: 2 } });
 });

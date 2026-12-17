@@ -141,12 +141,12 @@ export function sessionShare(s: Pick<PullSession, "cost_share_usd" | "uncounted"
 }
 
 /**
- * What a session cost in all, beside its share: "at least" where it is a
- * partial estimate. (The row has no count of its requests with no price.)
+ * What a session cost in all, beside its share: "at least" where it leaves
+ * requests out, a partial estimate or one with requests it could not price.
  */
-export function sessionWhole(s: Pick<NonNullable<PullSession["session"]>, "cost_usd" | "cost_source"> | null): string {
+export function sessionWhole(s: Pick<NonNullable<PullSession["session"]>, "cost_usd" | "cost_source" | "unpriced_requests"> | null): string {
   if (!s) return "–";
-  return cost(s.cost_usd, s.cost_source, usd, costIsFloorOf({ source: s.cost_source }));
+  return cost(s.cost_usd, s.cost_source, usd, costIsFloorOf({ source: s.cost_source, unpriced_requests: s.unpriced_requests }));
 }
 
 /** The small print under the cost of several pull requests. */

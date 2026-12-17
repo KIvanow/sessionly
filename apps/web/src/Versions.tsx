@@ -248,6 +248,7 @@ function Machines({
   showUsers: boolean;
   onClear: () => void;
 }) {
+  // Those on the chosen version; each is named among all of them, as the version changes name it.
   const machines = machinesOn(inventory.machines, chosen);
   return (
     <section className="card" aria-labelledby="versions-machines">
@@ -287,11 +288,11 @@ function Machines({
                   {showUsers && <th scope="row" className="nowrap">{m.owner_email}</th>}
                   {showUsers ? (
                     <td className="nowrap" title={m.runtime === "cloud" ? "All of this person's cloud sessions" : m.machine_id}>
-                      {shortMachine(m, machines)}
+                      {shortMachine(m, inventory.machines)}
                     </td>
                   ) : (
                     <th scope="row" className="nowrap" title={m.runtime === "cloud" ? "All of your cloud sessions" : m.machine_id}>
-                      {shortMachine(m, machines)}
+                      {shortMachine(m, inventory.machines)}
                     </th>
                   )}
                   {columns.map((agent) => (

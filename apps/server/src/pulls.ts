@@ -2622,6 +2622,7 @@ async function sharesIn(db: OrgDb, chosen: { sql: string; params: unknown[] }, f
               active_ms: num(row.active_ms),
               cost_usd: whole,
               cost_source: (row.cost_source as string) ?? null,
+              unpriced_requests: num(row.unpriced_requests),
               primary_model: (row.primary_model as string) ?? null,
               prompts: num(row.prompts),
             }
@@ -3053,7 +3054,7 @@ async function withSessions(
     .join(", ");
   const rows = await db.query(
     `SELECT machine_id, source, session_id, owner_email, runtime, title, started_at, active_ms, cost_usd,
-            cost_source, primary_model, prompts
+            cost_source, unpriced_requests, primary_model, prompts
      FROM sessions WHERE org_id = $1 AND (machine_id, source, session_id) IN (${keys})`,
     params,
   );
@@ -3072,6 +3073,7 @@ async function withSessions(
             active_ms: num(row.active_ms),
             cost_usd: row.cost_usd == null ? null : Number(row.cost_usd),
             cost_source: (row.cost_source as string) ?? null,
+            unpriced_requests: num(row.unpriced_requests),
             primary_model: (row.primary_model as string) ?? null,
             prompts: num(row.prompts),
           }

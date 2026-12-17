@@ -99,9 +99,18 @@ export const CHECKPOINT_BASIS = 2;
 /** The first collector whose checkpoints are of `CHECKPOINT_BASIS`. */
 export const COUNTED_ON = "0.14.0";
 
-/** Whether a checkpoint, kept or in a payload, is of `CHECKPOINT_BASIS`. */
-export const ofBasis = (c: unknown): boolean =>
-  typeof c === "object" && c !== null && typeof (c as { basis?: unknown }).basis === "number" && (c as { basis: number }).basis >= CHECKPOINT_BASIS;
+/**
+ * Whether a checkpoint, kept or in a payload, is of `CHECKPOINT_BASIS`: it
+ * says so, or says nothing of it and the collector of the payload it was
+ * kept with (`collectorVersion`) measures on it. A server from before this
+ * keeps one as it was sent, without `basis`, beside this one.
+ */
+export const ofBasis = (c: unknown, collectorVersion?: unknown): boolean => {
+  if (typeof c !== "object" || c === null) return false;
+  const basis = (c as { basis?: unknown }).basis;
+  if (basis === undefined) return measuresOnBasis(collectorVersion);
+  return typeof basis === "number" && basis >= CHECKPOINT_BASIS;
+};
 
 /** Whether a collector of this version measures checkpoints on `CHECKPOINT_BASIS`. */
 export function measuresOnBasis(collectorVersion: unknown): boolean {
@@ -118,7 +127,7 @@ export function measuresOnBasis(collectorVersion: unknown): boolean {
 export function storedNow(payload: Upload): Upload {
   const out = { ...withinRepository(payload) };
   if (Array.isArray(out.checkpoints)) {
-    const kept = out.checkpoints.filter(ofBasis);
+    const kept = out.checkpoints.filter((c) => ofBasis(c, payload.session?.collector_version));
     if (kept.length) out.checkpoints = kept;
     else delete out.checkpoints;
   }
@@ -135,16 +144,21 @@ export function storedNow(payload: Upload): Upload {
  * now, kept or brought, is of a session that went on since, and is none; so
  * a session with no end has none. Of what an upload brings, a measurement
  * taken before the session was as old as the age it is for is not taken.
- * Nor is any of before `CHECKPOINT_BASIS`: one kept without it, or one an
+ * Nor is any of before `CHECKPOINT_BASIS`: one kept without it, unless the
+ * collector of the payload kept with it (`keptBy`) measures on it, or one an
  * upload of a collector before `COUNTED_ON` brings, but for one a copy
  * (`copied`) brings that says it is of it.
  */
-export function mergeCheckpoints(kept: unknown, upload: Upload, { copied = false }: { copied?: boolean } = {}): Record<string, Checkpoint> {
+export function mergeCheckpoints(
+  kept: unknown,
+  upload: Upload,
+  { copied = false, keptBy }: { copied?: boolean; keptBy?: unknown } = {},
+): Record<string, Checkpoint> {
   const ended = Date.parse(upload.session?.ended_at ?? "");
   const out: Record<string, Checkpoint> = {};
-  const take = (name: unknown, c: Partial<Checkpoint> | null | undefined) => {
+  const take = (name: unknown, c: Partial<Checkpoint> | null | undefined, by?: unknown) => {
     if (!CHECKPOINTS.includes(name as never) || !c || out[name as string]) return;
-    if (!ofBasis(c)) return;
+    if (!ofBasis(c, by)) return;
     if (timeOf(c.ended_at) !== ended) return;
     const at = timeOf(c.measured_at);
     if (Number.isNaN(at) || at - ended < AGE_SECONDS[name as string]! * 1000) return;
@@ -158,7 +172,7 @@ export function mergeCheckpoints(kept: unknown, upload: Upload, { copied = false
     };
   };
   const before = typeof kept === "string" ? JSON.parse(kept) : kept;
-  for (const [name, c] of Object.entries((before ?? {}) as Record<string, Checkpoint>)) take(name, c);
+  for (const [name, c] of Object.entries((before ?? {}) as Record<string, Checkpoint>)) take(name, c, keptBy);
   // What the collector says of what it measured on is its version: one from before measured on every file.
   // A copy this server made (`importDemo`) brings what it kept, which says what it was measured on.
   const onBasis = measuresOnBasis(upload.session?.collector_version);
@@ -339,10 +353,12 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     runtime: string | null;
     prompts: number;
     checkpoints: unknown;
+    kept_by: string | null;
     outcomes: unknown;
     outcomes_in_payload: string | null;
   }>(
-    `SELECT owner_email, runtime, prompts, checkpoints, outcomes, (payload->'outcomes')::text AS outcomes_in_payload
+    `SELECT owner_email, runtime, prompts, checkpoints, payload #>> '{session,collector_version}' AS kept_by,
+            outcomes, (payload->'outcomes')::text AS outcomes_in_payload
      FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
     key,
@@ -361,7 +377,7 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const usage = s.usage ?? [];
   const rewrite = upload.rewrite ?? null;
   // Kept in the payload too, which is what the session's page reads and what a copy is made from (demo.ts).
-  const checkpoints = mergeCheckpoints(existing?.checkpoints, upload, { copied: copy });
+  const checkpoints = mergeCheckpoints(existing?.checkpoints, upload, { copied: copy, keptBy: existing?.kept_by });
   // Those a server from before outcomes kept are in the payload alone until
   // `keepOutcomesFromPayloads` gets to the row, beside those kept here before
   // when it ran beside this one or was gone back to: kept already, by the

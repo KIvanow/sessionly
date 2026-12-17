@@ -1250,10 +1250,15 @@ export interface PullSession {
    * session has no lines in it now. Left out by a server from before this.
    */
   red_on_arrival?: boolean | null;
-  session: Pick<
-    SessionRow,
-    "owner_email" | "runtime" | "title" | "started_at" | "active_ms" | "cost_usd" | "cost_source" | "primary_model" | "prompts"
-  > | null;
+  session:
+    | (Pick<
+        SessionRow,
+        "owner_email" | "runtime" | "title" | "started_at" | "active_ms" | "cost_usd" | "cost_source" | "primary_model" | "prompts"
+      > & {
+        /** Requests its cost leaves out, as `SessionRow`'s: its cost is then a floor. Left out by a server from before this. */
+        unpriced_requests?: number;
+      })
+    | null;
 }
 
 /**

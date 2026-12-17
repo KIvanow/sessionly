@@ -8,8 +8,8 @@ import pg from "pg";
 import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
-import { CHECKPOINT_BASIS, mergeOutcomes, storedNow } from "./sessions.ts";
-import { FROM_ROOT, GOES_UP, OUTSIDE_REPO } from "./within-repo.ts";
+import { CHECKPOINT_BASIS, COUNTED_ON, mergeOutcomes, ofBasis, storedNow } from "./sessions.ts";
+import { FILE_COUNTS, FROM_ROOT, GOES_UP, OUTSIDE_REPO, REWRITE_FIGURES } from "./within-repo.ts";
 
 /** Anything a statement can be sent to. */
 export interface Queryable {
@@ -1290,6 +1290,30 @@ const MIGRATIONS: string[] = [
    END $f$`,
   `CREATE TRIGGER sessions_kept_as_now BEFORE INSERT OR UPDATE OF payload, paths_checked, repo, repo_root, cwd, cost_usd, cost_source ON sessions
    FOR EACH ROW EXECUTE FUNCTION sessions_kept_as_now()`,
+  // What a session spent on each day, as above, but for a day of the year 0, which is no date: read as one,
+  // it stopped the upload. It makes the list none, as any other entry that is not a day does. A session it
+  // stopped was not stored, and one it stopped being read is read again (`readCostByDay`).
+  `CREATE OR REPLACE FUNCTION session_cost_by_day(p jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
+     WITH days AS (
+       SELECT d->>'day' AS day,
+              CASE WHEN jsonb_typeof(d->'day') = 'string'
+                        AND d->>'day' ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+                        AND jsonb_typeof(d->'usd') = 'number'
+                   THEN CASE WHEN substr(d->>'day', 1, 4) = '0000' THEN NULL
+                             WHEN (d->>'usd')::numeric >= 0 AND (d->>'usd')::numeric < 1e12
+                                  -- No later day than its month has: the first of the month always is one.
+                                  AND substr(d->>'day', 9, 2)::int <= extract(day FROM (substr(d->>'day', 1, 7) || '-01')::date
+                                                                                         + interval '1 month' - interval '1 day')
+                             THEN (d->>'usd')::numeric END
+              END AS usd
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p #> '{session,cost,by_day}') = 'array'
+                                      THEN p #> '{session,cost,by_day}' ELSE '[]'::jsonb END) AS e(d)
+     )
+     SELECT CASE WHEN (SELECT bool_and(usd IS NOT NULL) FROM days)
+                 THEN coalesce((SELECT jsonb_object_agg(day, usd)
+                                FROM (SELECT day, sum(usd) AS usd FROM days GROUP BY day) AS summed WHERE usd > 0), '{}'::jsonb)
+                 ELSE '{}'::jsonb END
+   $f$`,
 ];
 
 /**
@@ -1755,7 +1779,7 @@ export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: numbe
  * anything out of the payload `p`, as SQL that reads it in the database:
  * true for one with a path outside the repository or with a `..` in it,
  * of a home directory kept in git, of a session in no repository that
- * names a file, run from the root of the file system, or with a checkpoint
+ * names a file or counts one, run from the root of the file system, or with a checkpoint
  * of before `CHECKPOINT_BASIS`. False only where nothing would be. `re` are
  * the parameters holding `OUTSIDE_REPO`, `GOES_UP` (within-repo.ts) and
  * `FROM_ROOT`.
@@ -1769,9 +1793,13 @@ function mayTakeOut(p: string, [outside, goesUp, fromRoot]: string[]): string {
   const cloud = `(${p} #>> '{session,runtime,kind}' = 'cloud' OR ${p} #>> '{session,machine_id}' = 'cloud')`;
   const home = `coalesce(${p} #> '{session,repo,root}' = '"~"'::jsonb AND NOT coalesce(${cloud}, false), false)`;
   const repository = `(coalesce(${text(`${p} #> '{session,repo,root}'`)}, '') <> '' OR coalesce(${text(`${p} #> '{session,repo,remote}'`)}, '') <> '')`;
+  // A figure it counts again: one that is a number other than 0.
+  const counted = (of: string, names: readonly string[]) =>
+    `(${names.map((name) => `CASE WHEN jsonb_typeof(${p} #> '{${of},${name}}') = 'number' THEN (${p} #>> '{${of},${name}}')::numeric <> 0 ELSE false END`).join(" OR ")})`;
   return `(${home} OR NOT ${repository} AND (
       jsonb_array_length(${list("{session,files}")}) > 0 OR jsonb_array_length(${list("{session,instruction_files}")}) > 0
       OR jsonb_array_length(${list("{rewrite,files}")}) > 0 OR jsonb_array_length(${list("{lines}")}) > 0
+      OR ${counted("session,counts", FILE_COUNTS)} OR ${counted("rewrite", REWRITE_FIGURES)} OR jsonb_array_length(${list("{checkpoints}")}) > 0
       OR ${any("{session,tool_calls}", "coalesce(x->'file_path', 'null'::jsonb) <> 'null'::jsonb")})
     OR ${any("{session,files}", `NOT ${ours("x->'path'")}`)}
     OR ${any("{session,tool_calls}", `NOT ${ours("x->'file_path'")}`)}
@@ -1779,7 +1807,7 @@ function mayTakeOut(p: string, [outside, goesUp, fromRoot]: string[]): string {
     OR ${any("{rewrite,files}", `NOT ${ours("x->'path'")}`)}
     OR ${any("{lines}", `coalesce(${text("x->'path'")} ~ ${fromRoot} OR ${text("x->'path'")} ~ ${goesUp}, false)`)}
     OR NOT coalesce(${cloud}, false) AND coalesce(${text(`${p} #> '{session,cwd}'`)} ~ ${fromRoot} OR ${text(`${p} #> '{session,cwd}'`)} ~ ${goesUp}, false)
-    OR ${any("{checkpoints}", `NOT CASE WHEN jsonb_typeof(x->'basis') = 'number' THEN (x->>'basis')::numeric >= ${CHECKPOINT_BASIS} ELSE false END`)})`;
+    OR ${any("{checkpoints}", `NOT ${onBasis("x", p)}`)})`;
 }
 
 /**
@@ -1793,12 +1821,18 @@ export function checkedRow(row: Record<string, unknown>): Record<string, unknown
   const before = ((typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) ?? {}) as Upload;
   const after = storedNow(before);
   const set = keptColumns(before, after);
-  if (!("payload" in set)) return row;
+  // Those kept of `CHECKPOINT_BASIS`, whether the payload changes or not (`checkpointsOnBasis`), or those
+  // its payload keeps where it does, each as the row holds them.
+  const column = (typeof row.checkpoints === "string" ? JSON.parse(row.checkpoints) : row.checkpoints) ?? {};
+  const left =
+    "checkpoints" in set
+      ? JSON.parse(set.checkpoints as string)
+      : Object.fromEntries(Object.entries(column).filter(([, c]) => ofBasis(c, before.session?.collector_version)));
   return {
     ...row,
     ...set,
-    payload: typeof row.payload === "string" ? set.payload : after,
-    ...("checkpoints" in set ? { checkpoints: typeof row.checkpoints === "string" ? set.checkpoints : {} } : {}),
+    ...("payload" in set ? { payload: typeof row.payload === "string" ? set.payload : after } : {}),
+    ...(row.checkpoints == null ? {} : { checkpoints: typeof row.checkpoints === "string" ? JSON.stringify(left) : left }),
   };
 }
 
@@ -1846,7 +1880,24 @@ function keptColumns(before: Upload, after: Upload): Record<string, unknown> {
  * some since this one last looked.
  */
 const checkpointsOnBasis = () => `(SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(checkpoints) AS kept(k, v)
-  WHERE CASE WHEN jsonb_typeof(v->'basis') = 'number' THEN (v->>'basis')::numeric >= ${CHECKPOINT_BASIS} ELSE false END)`;
+  WHERE ${onBasis("v", "payload")})`;
+
+/**
+ * Whether the checkpoint `c` kept with the payload `p` is of
+ * `CHECKPOINT_BASIS`, as SQL: `ofBasis` (sessions.ts). One without `basis`
+ * is where the payload's collector measures on it (`measuresOnBasis`), its
+ * version read as a collector writes it: numbers with dots between, and
+ * after a `-` what it is before.
+ */
+function onBasis(c: string, p: string): string {
+  const version = `regexp_match(${p} #>> '{session,collector_version}', '^[vV]?([0-9]{1,15})\\.([0-9]{1,15})(?:\\.([0-9]{1,15}))?(-[0-9A-Za-z.-]+)?(?:\\+\\S*)?(?:\\s.*)?$')`;
+  const core = `ARRAY[m[1], m[2], coalesce(m[3], '0')]::numeric[]`;
+  const from = `ARRAY[${COUNTED_ON.split(".").map(Number).join(", ")}]::numeric[]`;
+  // No version is none: an array with a null in it is greater than any without.
+  const measures = `coalesce((SELECT m IS NOT NULL AND (${core} > ${from} OR ${core} = ${from} AND m[4] IS NULL) FROM ${version} AS version(m)), false)`;
+  return `CASE WHEN jsonb_typeof(${c}->'basis') = 'number' THEN (${c}->>'basis')::numeric >= ${CHECKPOINT_BASIS}
+               WHEN ${c}->'basis' IS NULL THEN ${measures} ELSE false END`;
+}
 
 // An empty MCP object marks a processed session even when starting context is unknown.
 export function readSessionContext(db: Db, atOnce = 50) {

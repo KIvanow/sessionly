@@ -1594,6 +1594,12 @@ test("what was spent on a pull request: its sessions' cost, split by the lines e
   const partial = (await detail(10)).cost;
   assert.deepEqual([partial.usd, partial.estimated, partial.sessions_without_cost, partial.sessions_with_cost_partial], [1, true, 0, 1]);
   assert.equal((await call(tokens.admin, "GET", "/prs/summary?repo=acme/cost")).body.total.pulls_with_cost_missing, before + 1);
+  // a recorded total with an estimate beside it that leaves requests out: its session says how many, so its page says at least
+  await upload("c-both", "m.ts", range(9700, 4), { total_usd: 10, source: "recorded_and_estimated", unpriced_requests: 2 });
+  await call(tokens.ci, "PUT", "/prs", report({ repo, number: 12, files: [file("m.ts", ...range(9700, 4))] }));
+  const both = (await detail(12)).sessions[0].session;
+  assert.deepEqual([both.cost_usd, both.cost_source, both.unpriced_requests], [10, "recorded_and_estimated", 2]);
+  assert.equal((await detail(10)).sessions[0].session.unpriced_requests, 3);
 
   // a session that only pushed review fixes is in what was spent, and not in what the first version cost
   await upload("c-lost", "k.ts", range(9500, 4), { total_usd: 4, source: "recorded" }, `${repo}-2`);
