@@ -275,6 +275,8 @@ test("what a session cost in all, beside its share, says at least where it leave
   assert.equal(sessionWhole({ cost_usd: 6, cost_source: "estimated" }), "~$6.00");
   assert.equal(sessionWhole({ cost_usd: 6, cost_source: "partial_estimate" }), "at least ~$6.00");
   assert.equal(sessionWhole({ cost_usd: null, cost_source: null }), "–");
+  assert.equal(sessionWhole({ cost_usd: 10, cost_source: "recorded_and_estimated", unpriced_requests: 2 }), "at least ~$10.00");
+  assert.equal(sessionWhole({ cost_usd: 10, cost_source: "recorded_and_estimated", unpriced_requests: 0 }), "~$10.00");
   assert.equal(sessionWhole(null), "–");
 });
 
