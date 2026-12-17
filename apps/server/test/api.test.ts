@@ -1340,6 +1340,15 @@ test("a costly day says how many sessions started on it, and which session spent
   ]);
 });
 
+test("what needs attention, its sessions, days and models, is read as of one moment", async () => {
+  const asked: (boolean | undefined)[] = [];
+  const watched: Db = { ...db, asOrg: (org, fn, options) => (asked.push(options?.snapshot), db.asOrg(org, fn, options)) };
+  const token = await tokenFor(db, { email: "boss@example.com", role: "admin" });
+  const response = await createApp(watched).request("/api/v1/attention", { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(asked, [true]);
+});
+
 test("a model with no price is one a session priced nothing on, and not one a recorded total covers or a request of no tokens", async () => {
   const repo = { root: "~/src/unpriced", remote: "github.com/acme/unpriced", branch: "main" };
   const at = "2026-10-20T10:00:00Z";
