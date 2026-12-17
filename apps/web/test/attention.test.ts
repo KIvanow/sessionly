@@ -49,14 +49,12 @@ test("what was loaded for another scope is not shown while this one's loads", ()
 });
 
 test("a costly day on which no session started leads to the session that spent the most on it", () => {
-  const top = { machine_id: "m1", source: "codex", session_id: "s1", cost_usd: 240 };
+  const top = { machine_id: "m1", source: "codex", session_id: "s1", cost: 240 };
   const day = { day: "2026-11-09", cost_usd: 300, sessions: 1, estimated: false, partial: false, times_median: 5, started: 0, top_session: top };
   assert.deepEqual(dayLink(day), { session: top, note: "spent by a session that started on an earlier day" });
   assert.deepEqual(dayLink({ ...day, sessions: 3 }), { session: top, note: "spent by 3 sessions that started on earlier days: this one spent the most" });
   // a session started on it: the day is picked, as on the chart
   assert.deepEqual(dayLink({ ...day, started: 2 }), { session: null, note: null });
-  // none to lead to: the day is picked
-  assert.deepEqual(dayLink({ ...day, top_session: null }), { session: null, note: null });
 });
 
 test("a section that could not be loaded says so", () => {

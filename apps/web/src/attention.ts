@@ -20,8 +20,8 @@ export function current<T>(loaded: { data: T | null; dataPath: string | null }, 
  * it, so a day spent on only by sessions that started before leads to the one
  * that spent the most, and says so; any other is picked, as on the chart.
  */
-export function dayLink(d: Pick<CostlyDay, "sessions" | "started" | "top_session">): { session: CostlyDay["top_session"]; note: string | null } {
-  if (d.started > 0 || !d.top_session) return { session: null, note: null };
+export function dayLink(d: Pick<CostlyDay, "sessions" | "started" | "top_session">): { session: CostlyDay["top_session"] | null; note: string | null } {
+  if (d.started > 0) return { session: null, note: null };
   const note =
     d.sessions > 1
       ? `spent by ${count(d.sessions)} sessions that started on earlier days: this one spent the most`
