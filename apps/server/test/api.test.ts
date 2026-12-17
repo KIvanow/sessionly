@@ -1078,10 +1078,12 @@ test("a checkpoint measured before only the repository's files were is never kep
     added: 10, surviving: 8, measured_at: "2026-11-11T10:30:00.000Z", age_seconds: 86_400, ended_at: "2026-11-10T10:30:00.000Z", basis: 2,
   });
 
-  // A server from before this, beside it while it is replaced, keeps one as it was sent: the next upload does not merge it back.
+  // A server from before this, beside it while it is replaced, keeps one as it was sent, with the payload of the
+  // collector that sent it: the next upload does not merge it back.
   const { checkpoint: _, ...unmarked } = old;
   await db.query(
-    `UPDATE sessions SET checkpoints = checkpoints || $1::jsonb, payload = jsonb_set(payload, '{checkpoints}', (payload->'checkpoints') || $2::jsonb)
+    `UPDATE sessions SET checkpoints = checkpoints || $1::jsonb,
+                         payload = jsonb_set(jsonb_set(payload, '{checkpoints}', (payload->'checkpoints') || $2::jsonb), '{session,collector_version}', '"0.13.2"')
      WHERE session_id = 'basis'`,
     [JSON.stringify({ "7d": unmarked }), JSON.stringify([old])],
   );

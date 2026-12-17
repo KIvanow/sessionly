@@ -8,7 +8,7 @@ import pg from "pg";
 import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
-import { CHECKPOINT_BASIS, mergeOutcomes, storedNow } from "./sessions.ts";
+import { CHECKPOINT_BASIS, COUNTED_ON, mergeOutcomes, storedNow } from "./sessions.ts";
 import { FROM_ROOT, GOES_UP, OUTSIDE_REPO } from "./within-repo.ts";
 
 /** Anything a statement can be sent to. */
@@ -1779,7 +1779,7 @@ function mayTakeOut(p: string, [outside, goesUp, fromRoot]: string[]): string {
     OR ${any("{rewrite,files}", `NOT ${ours("x->'path'")}`)}
     OR ${any("{lines}", `coalesce(${text("x->'path'")} ~ ${fromRoot} OR ${text("x->'path'")} ~ ${goesUp}, false)`)}
     OR NOT coalesce(${cloud}, false) AND coalesce(${text(`${p} #> '{session,cwd}'`)} ~ ${fromRoot} OR ${text(`${p} #> '{session,cwd}'`)} ~ ${goesUp}, false)
-    OR ${any("{checkpoints}", `NOT CASE WHEN jsonb_typeof(x->'basis') = 'number' THEN (x->>'basis')::numeric >= ${CHECKPOINT_BASIS} ELSE false END`)})`;
+    OR ${any("{checkpoints}", `NOT ${onBasis("x", p)}`)})`;
 }
 
 /**
@@ -1846,7 +1846,24 @@ function keptColumns(before: Upload, after: Upload): Record<string, unknown> {
  * some since this one last looked.
  */
 const checkpointsOnBasis = () => `(SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(checkpoints) AS kept(k, v)
-  WHERE CASE WHEN jsonb_typeof(v->'basis') = 'number' THEN (v->>'basis')::numeric >= ${CHECKPOINT_BASIS} ELSE false END)`;
+  WHERE ${onBasis("v", "payload")})`;
+
+/**
+ * Whether the checkpoint `c` kept with the payload `p` is of
+ * `CHECKPOINT_BASIS`, as SQL: `ofBasis` (sessions.ts). One without `basis`
+ * is where the payload's collector measures on it (`measuresOnBasis`), its
+ * version read as a collector writes it: numbers with dots between, and
+ * after a `-` what it is before.
+ */
+function onBasis(c: string, p: string): string {
+  const version = `regexp_match(${p} #>> '{session,collector_version}', '^[vV]?([0-9]{1,15})\\.([0-9]{1,15})(?:\\.([0-9]{1,15}))?(-[0-9A-Za-z.-]+)?(?:\\+\\S*)?(?:\\s.*)?$')`;
+  const core = `ARRAY[m[1], m[2], coalesce(m[3], '0')]::numeric[]`;
+  const from = `ARRAY[${COUNTED_ON.split(".").map(Number).join(", ")}]::numeric[]`;
+  // No version is none: an array with a null in it is greater than any without.
+  const measures = `coalesce((SELECT m IS NOT NULL AND (${core} > ${from} OR ${core} = ${from} AND m[4] IS NULL) FROM ${version} AS version(m)), false)`;
+  return `CASE WHEN jsonb_typeof(${c}->'basis') = 'number' THEN (${c}->>'basis')::numeric >= ${CHECKPOINT_BASIS}
+               WHEN ${c}->'basis' IS NULL THEN ${measures} ELSE false END`;
+}
 
 // An empty MCP object marks a processed session even when starting context is unknown.
 export function readSessionContext(db: Db, atOnce = 50) {
