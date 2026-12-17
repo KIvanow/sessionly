@@ -2,7 +2,7 @@ import type { Attention, SpendOutliers } from "@sessionly/schema";
 import { useId, type ReactNode } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
-import { attentionFailed, costMark, current, hasAttention, notListed, spendRule, timesMedian } from "./attention.ts";
+import { attentionFailed, costMark, current, dayLink, hasAttention, notListed, spendRule, timesMedian } from "./attention.ts";
 import { count, dateTime, dayLabel, modelName, repoName, toolName } from "./format.ts";
 import { sessionHref } from "./Sessions.tsx";
 import { useApi } from "./useApi.ts";
@@ -88,17 +88,27 @@ export function NeedsAttention({ token, scope, showUsers, onPick, onSignOut }: P
       )}
       {a.days.over > 0 && (
         <Outliers title="Costly days" rule={a.days} what="day" heads={["Day", "Sessions"]}>
-          {a.days.top.map((d) => (
-            <tr key={d.day}>
-              <th scope="row" className="name">
-                <button className="quiet" onClick={() => onPick({ start: d.day, span: "day" })}>
-                  {dayLabel(d.day)}
-                </button>
-              </th>
-              <td className="num">{count(d.sessions)}</td>
-              <CostCells item={d} />
-            </tr>
-          ))}
+          {a.days.top.map((d) => {
+            const to = dayLink(d);
+            return (
+              <tr key={d.day}>
+                <th scope="row" className="name">
+                  {to.session ? (
+                    <>
+                      <a href={sessionHref(to.session)}>{dayLabel(d.day)}</a>
+                      <span className="under">{to.note}</span>
+                    </>
+                  ) : (
+                    <button className="quiet" onClick={() => onPick({ start: d.day, span: "day" })}>
+                      {dayLabel(d.day)}
+                    </button>
+                  )}
+                </th>
+                <td className="num">{count(d.sessions)}</td>
+                <CostCells item={d} />
+              </tr>
+            );
+          })}
         </Outliers>
       )}
     </section>

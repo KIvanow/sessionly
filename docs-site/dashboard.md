@@ -107,7 +107,9 @@ member's of their own. When there is nothing in it, it is not shown.
   the days with a cost, and at least $100. A day's cost is what was spent on it, as the cost
   per day has it: a session that went on for several days counts its part on each, and is
   among the sessions of each. A day's link narrows the page to it, as choosing it on the chart
-  does.
+  does. A day on which none of those sessions started (all of it was spent by sessions that
+  started before) would show no sessions there: its link opens the session that spent the
+  most on it instead, and says so.
 
 A session with no cost figure is in neither the medians nor the lists. A cost that is an
 estimate is marked `~`, and one with requests that have no price reads "at least" and says
