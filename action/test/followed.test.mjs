@@ -142,3 +142,16 @@ test("no more comparisons than the limits: what is left over is not known", asyn
   const short = await reviewOutcomes(fakeCompare(compares), "acme/web", { pull, comments: comments.slice(0, 5), commits: [] }, [], budget);
   assert.deepEqual([short.review_outcomes.bob, budget.left], [{ changed: 3, applied: 0, unchanged: 0, unknown: 2 }, 0]);
 });
+
+test("a token that may not read the repository's contents: not known, said once a run", async () => {
+  const pull = { user: { login: "ann" }, head: { sha: sha(9) } };
+  const comments = [inline("bob", 1, 1, 10), inline("bob", 2, 2, 10)];
+  const refused = { request: async () => { throw Object.assign(new Error('GitHub answered 403 to GET: {"message":"Resource not accessible by integration"}'), { status: 403 }); } };
+  const lines = [];
+  const budget = { left: 10 };
+  const found = await reviewOutcomes(refused, "acme/web", { pull, comments, commits: [] }, [], budget, (line) => lines.push(line));
+  await reviewOutcomes(refused, "acme/web", { pull, comments, commits: [] }, [], budget, (line) => lines.push(line));
+  assert.deepEqual(found.review_outcomes.bob, { changed: 0, applied: 0, unchanged: 0, unknown: 2 });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^::warning title=Sessionly::What followed review is not known: .*Give the job contents: read\.$/);
+});

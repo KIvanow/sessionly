@@ -2,7 +2,7 @@ import type { LocalReviewRun, PullAfterMerge, PullCi, PullDetail, PullHead, Pull
 import { useState } from "react";
 import { api, ApiError, query } from "./api.ts";
 import { ActionNotice } from "./ActionNotice.tsx";
-import { afterMergeLine, afterMergeName, afterMergeTile, arrivalWords, ciOf, ciWords, commitHref, headsOf, mergeCiWords, laterKind, laterOf, laterTile, signalName, tenths, timeline, type By, byOf, countFeedback, feedbackLabel, figureShift, historyEvent, localReviewsLine, matchedLine, reviewGaps, reviewNote, reviewTarget, roundsLine, pullCost, pullCostNote, sessionShare, web } from "./pull.ts";
+import { afterMergeLine, afterMergeName, afterMergeTile, arrivalWords, ciOf, ciWords, commitHref, headsOf, mergeCiWords, laterKind, laterOf, laterTile, signalName, tenths, timeline, type By, byOf, commentOutcomesText, countFeedback, feedbackLabel, findingOutcomesText, figureShift, historyEvent, localReviewsLine, matchedLine, reviewGaps, reviewNote, reviewTarget, roundsLine, pullCost, pullCostNote, sessionShare, web } from "./pull.ts";
 import { cost, count, dateTime, duration, modelName, usd, percent, repoName, share, shareOf, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
@@ -309,6 +309,13 @@ export function PullView({
                   <th scope="col" className="num" title="Comments on the diff that start a thread">Comments on the diff</th>
                   <th scope="col" className="num" title="Comments on the diff that answer another">Replies</th>
                   <th scope="col" className="num">Comments in the conversation</th>
+                  <th
+                    scope="col"
+                    className="num"
+                    title="Of its comments on the diff that start a thread: how many a later commit followed with a change within 3 lines of the line, as the Action last said. A proxy, not whether the comment was right."
+                  >
+                    Followed by a change
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -318,6 +325,7 @@ export function PullView({
                       <th scope="row" className="name">{BY[group.by]}</th>
                       <td className="who">–</td>
                       {[0, 1, 2, 3, 4].map((i) => <td key={i} className="num">{count(0)}</td>)}
+                      <td className="num">–</td>
                     </tr>
                   ) : (
                     group.rows.map((row, i) => (
@@ -329,6 +337,9 @@ export function PullView({
                         <td className="num">{count(row.inline)}</td>
                         <td className="num">{count(row.replies)}</td>
                         <td className="num">{count(row.conversation)}</td>
+                        <td className="num" title={p.review_outcomes == null ? "Not known: the Action that last reported it, before 0.7.0, did not say" : undefined}>
+                          {group.by === "author" ? "–" : commentOutcomesText(p.review_outcomes?.[row.author])}
+                        </td>
                       </tr>
                     ))
                   ),
@@ -710,6 +721,13 @@ function ReviewRuns({ each }: { each: LocalReviewRun[] }) {
             <th scope="col">Where</th>
             <th scope="col" className="num" title="What its subagents cost: a floor, and part of the session's cost">Cost</th>
             <th scope="col" className="num">Findings</th>
+            <th
+              scope="col"
+              className="num"
+              title="Of its findings: how many a later commit followed with a change within 3 lines of the line, from the commit the pull request had when it ran. Those that name no line are not known."
+            >
+              Followed by a change
+            </th>
             <th scope="col">Session</th>
           </tr>
         </thead>
@@ -733,6 +751,7 @@ function ReviewRuns({ each }: { each: LocalReviewRun[] }) {
               <td>{r.ran === "cloud" ? "the cloud" : "here"}</td>
               <td className="num">{r.cost_usd != null ? usd(r.cost_usd) : r.ran === "cloud" ? "not known" : "–"}</td>
               <td className="num">{r.findings != null ? count(r.findings) : "–"}</td>
+              <td className="num">{findingOutcomesText(r.outcomes)}</td>
               <td>
                 <a href={sessionHref(r)}>{r.session_id.slice(0, 8)}</a>
               </td>

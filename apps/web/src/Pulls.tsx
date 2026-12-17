@@ -1,14 +1,14 @@
-import type { LinesBy, PullList, PullMatches, PullOutcomesAt, PullOutcomesBy, PullOutcomesCi, PullOutcomesSummary, PullRow, PullSummary, ReviewerSummary } from "@sessionly/schema";
+import type { LinesBy, PullList, PullMatches, PullOutcomesAt, PullOutcomesBy, PullOutcomesCi, PullOutcomesSummary, PullRow, PullSummary, ReviewerSummary, ReviewValueRow } from "@sessionly/schema";
 import { useEffect, useState } from "react";
 import { api, ApiError, query, samePullFilters } from "./api.ts";
 import { scopeParams, type Scope } from "./App.tsx";
 import { average, count, dateTime, dayLabel, modelName, percent, repoName, share, shareOf, toolName } from "./format.ts";
-import { compareShares, COMPARED, outcomesCsv, shareText } from "./compare.ts";
+import { compareShares, COMPARED, outcomesCsv, reviewValueCsv, shareText } from "./compare.ts";
 import { saveFile } from "./download.ts";
 import { Loader } from "./Loader.tsx";
 import { Names, Tile } from "./Overview.tsx";
 import { ActionNotice } from "./ActionNotice.tsx";
-import { costIsFloor, costText, matchAll, MIN_PULLS, nameSome, ofEnough, rowBadges, outcomeCiRows, outcomeRows, perThousand, pullCost, pullHref, pullsCostNote, reachedOf, revertedShare, roundsTitle, survivingOnce, web } from "./pull.ts";
+import { costIsFloor, costText, followedCell, matchAll, mergeHoursText, reviewCosts, reviewerName, MIN_PULLS, nameSome, ofEnough, rowBadges, outcomeCiRows, outcomeRows, perThousand, pullCost, pullHref, pullsCostNote, reachedOf, revertedShare, roundsTitle, survivingOnce, web } from "./pull.ts";
 import { useApi } from "./useApi.ts";
 
 const PAGE = 50;
@@ -150,6 +150,14 @@ export function Pulls({ token, scope, setScope, repos, readOnly = false, onSignO
           )}
           {/* A server from before this sends none. */}
           <ReviewBots rows={summary.data!.by_reviewer ?? []} pending={summary.data!.reviewers_pending ?? 0} />
+          {/* A server from before this sends none. */}
+          {summary.data!.review_value && (
+            <ReviewValue
+              rows={summary.data!.review_value}
+              mergeHours={summary.data!.merge_hours}
+              about={{ repo: params.repo ?? "", since: params.since ?? "", state: params.state ?? "" }}
+            />
+          )}
         </>
       )}
       {/* Apart from the list: one that could not be read again does not take this with it. */}
@@ -696,6 +704,91 @@ export function ReviewBots({ rows, pending = 0 }: { rows: ReviewerSummary[]; pen
           {unknown.map((r) => `${count(r.pulls_with_rounds_known)} of ${count(r.pulls)} ${pulls(r.pulls)} of ${r.author ?? "people"}`).join(", ")}.
           A report from version 0.4.0 of the Action or later says it; one from before does not, and the rounds of a
           pull request last reported by one are known only where there are none.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Which review earns its keep: each bot, each local review command at each
+ * effort, and all people, with how many of their comments or findings were
+ * followed by a change and what each cost. Never added up: they often find
+ * the same thing. Not shown where nobody reviewed.
+ */
+export function ReviewValue({ rows, mergeHours, about }: { rows: ReviewValueRow[]; mergeHours?: PullSummary["merge_hours"]; about: { repo: string; since: string; state: string } }) {
+  if (rows.length === 0) return null;
+  const download = () => saveFile(new Blob([reviewValueCsv(rows, about)], { type: "text/csv" }), "sessionly-review-value.csv");
+  const cell = (c: { text: string; title?: string }) => (
+    <td className="num" title={c.title}>
+      {c.text}
+    </td>
+  );
+  return (
+    <section className="card" aria-label="Review value">
+      <div className="card-head">
+        <h2>Review value: what each review led to, and what it cost</h2>
+        <button onClick={download}>Download CSV</button>
+      </div>
+      <p className="muted hint">
+        Each hosted review bot, each review command run in sessions at each effort, and all people together. A comment
+        on the diff that starts a thread, or a finding, is <em>followed by a change</em> when a later commit in the pull
+        request changed a line within 3 lines of it, in the same file. That is a proxy: it says the code there changed,
+        not that the comment was right. The share is of those whose outcome is known: comments from before version 0.7.0
+        of the Action, findings that name no line, and lines GitHub no longer places are left out of it. A bot's cost is
+        the price an admin entered on the Team page; a seat is spread over the pull requests it reviewed each month, and
+        over every pull request of that month. A command's cost is what its runs' subagents cost: a floor. The rows are
+        not added up: a bot and a run often find the same thing.
+      </p>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Reviewer</th>
+              <th scope="col" className="num">Pull requests</th>
+              <th scope="col" className="num" title="Comments on the diff that start a thread, or findings">Comments or findings</th>
+              <th scope="col" className="num" title="Of those whose outcome is known: a later commit changed a line within 3 lines of it">Followed by a change</th>
+              <th scope="col" className="num" title="Changes the bot's own commit made: a committable suggestion applied. Not in the column before.">Applied suggestions</th>
+              <th scope="col" className="num" title="Rounds that followed its feedback and no one else's">Rounds alone</th>
+              <th scope="col" className="num">Cost</th>
+              <th scope="col" className="num">Per reviewed pull request</th>
+              <th scope="col" className="num" title="A seat's price spread over every pull request opened in the months it reviewed one">Per pull request in the repository</th>
+              <th scope="col" className="num" title="Cost over the comments or findings followed by a change">Per change</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const costs = reviewCosts(r);
+              const followed = followedCell(r);
+              return (
+                <tr key={reviewerName(r)}>
+                  <th scope="row" className="name">
+                    {reviewerName(r)}
+                    {r.too_few && (
+                      <span className="under" title={`Fewer than ${count(MIN_PULLS)} pull requests: too few to rank it by`}>
+                        too few
+                      </span>
+                    )}
+                  </th>
+                  <td className="num">{count(r.pulls)}</td>
+                  <td className="num">{count(r.items)}</td>
+                  <td className="num" title={followed.title}>{followed.text}</td>
+                  <td className="num">{r.reviewer.kind === "bot" ? count(r.applied_suggestions) : "–"}</td>
+                  <td className="num" title={r.rounds_alone == null ? "A local run makes no round" : undefined}>{r.rounds_alone == null ? "–" : count(r.rounds_alone)}</td>
+                  {cell(costs.cost)}
+                  {cell(costs.perReviewed)}
+                  {cell(costs.perRepository)}
+                  {cell(costs.perChange)}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {mergeHours && (
+        <p className="muted hint">
+          From opening to merging: {mergeHoursText(mergeHours.bot_reviewed)} where a bot reviewed,{" "}
+          {mergeHoursText(mergeHours.not_bot_reviewed)} where none did.
         </p>
       )}
     </section>

@@ -99,14 +99,15 @@ const committedAt = (commit) => Date.parse(commit.commit?.committer?.date ?? com
  * left out), and of the local review runs' findings the server named
  * (`run_outcomes`, by the run's key). `data` is what `readPull` read;
  * `runs` is what `GET /prs/findings` answered. `budget.left` is how many
- * comparisons this run may still ask for, and is taken from.
+ * comparisons this run may still ask for, and is taken from; `budget.warned`
+ * is set once a refusal is said, through `log`, so it is said once a run.
  *
  * A comment is compared from the commit it was made on, a run from the
  * last commit of the pull request made before it ran; both to the head. A
  * comment whose change came first in a commit the bot itself made, after
  * it, was an applied suggestion.
  */
-export async function reviewOutcomes(api, repo, data, runs = [], budget = { left: MOST_COMPARES_IN_A_RUN }) {
+export async function reviewOutcomes(api, repo, data, runs = [], budget = { left: MOST_COMPARES_IN_A_RUN }, log = () => {}) {
   const { pull, comments = [], commits = [] } = data;
   const head = pull.head?.sha;
   const author = pull.user?.login;
@@ -119,7 +120,14 @@ export async function reviewOutcomes(api, repo, data, runs = [], budget = { left
     if (asked >= MOST_COMPARES || budget.left <= 0) return null;
     asked += 1;
     budget.left -= 1;
-    const found = await api.request("GET", `/repos/${repo}/compare/${key}`).catch(() => null);
+    const found = await api.request("GET", `/repos/${repo}/compare/${key}`).catch((err) => {
+      // The job's token may not read the repository's contents: none of it can be compared.
+      if (err?.status === 403 && !budget.warned) {
+        budget.warned = true;
+        log(`::warning title=Sessionly::What followed review is not known: GitHub would not compare commits (${String(err.message ?? err).split("\n")[0]}). Give the job contents: read.`);
+      }
+      return null;
+    });
     compared.set(key, found);
     return found;
   };

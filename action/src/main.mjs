@@ -422,7 +422,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
       if (!fromBefore(err)) log(`Where the local review runs' findings point could not be asked for (${oneLine(err)}): what followed them is not known this time.`);
     }
     try {
-      return await reviewOutcomes(api, repo, data, runs, budget);
+      return await reviewOutcomes(api, repo, data, runs, budget, log);
     } catch (err) {
       log(`What followed review could not be read (${oneLine(err)}): it is not known this time.`);
       return {};
