@@ -1156,6 +1156,11 @@ const MIGRATIONS: string[] = [
   // handed them out), null with no comment that is known of. `attribution_at` is when the figures
   // were last changed, by matching again or by a report. A comment is behind when that is later than it.
   `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz, ADD COLUMN attribution_at timestamptz`,
+  // Review value. What followed each reviewer's comments on the diff, by login (`CommentOutcomes`), and the
+  // findings of the pull request's local review runs, by run key (`FindingOutcomes`), as its last report said:
+  // null when it did not say. And the prices an admin entered for hosted review bots (`ReviewPrice[]`).
+  `ALTER TABLE pull_requests ADD COLUMN review_outcomes jsonb, ADD COLUMN run_outcomes jsonb`,
+  `ALTER TABLE orgs ADD COLUMN review_prices jsonb NOT NULL DEFAULT '[]'`,
 ];
 
 /**

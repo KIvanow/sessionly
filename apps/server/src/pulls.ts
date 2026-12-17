@@ -5,8 +5,13 @@
 import type {
   CiReport,
   CiState,
+  CommentOutcomes,
   FileHashes,
+  FindingAt,
+  FindingOutcomes,
+  FindingsToCheck,
   LinesBy,
+  LocalReviewRun,
   LocalReviews,
   PullAttribution,
   PullCost,
@@ -24,6 +29,7 @@ import type {
   PullSession,
   PullSummary,
   PullsByModel,
+  ReviewPrice,
   ReviewRounds,
   ReviewRun,
   ReviewSplit,
@@ -32,7 +38,8 @@ import type {
 import { createHash, createHmac } from "node:crypto";
 import type { OrgDb } from "./db.ts";
 import { EFFORTS, belongs } from "./review-runs.ts";
-import { byLogin, reviewSplit, summarizeReviewers } from "./reviews.ts";
+import { byLogin, mergeHours, monthOf, reviewSplit, reviewValue, summarizeReviewers, type Months, type ValueOf } from "./reviews.ts";
+import { reviewPrices } from "./review-prices.ts";
 import { type Lines, contributedAfter, copiesAt, countLines, lineKey, unionLines } from "./contributed.ts";
 
 export class BadReport extends Error {}
@@ -42,7 +49,7 @@ export class BadReport extends Error {}
  * string as `version` in `action/package.json`: a test fails when the two
  * differ. Bump both with every change to what a report contains.
  */
-export const CURRENT_ACTION = "0.6.0";
+export const CURRENT_ACTION = "0.7.0";
 
 /** Sessions that started longer than this before a pull request was opened are not looked at. */
 const LOOK_BACK_DAYS = 90;
@@ -819,6 +826,38 @@ function checkRoundAuthors(value: unknown, rounds: number): RoundAuthor[][] | un
   return checked;
 }
 
+/** The most reviewers and runs a report may say what followed of. */
+export const MAX_OUTCOMES = 500;
+
+/** A run's key in `run_outcomes`, as the server gives it (`runKey`). */
+const RUN_KEY = /^[0-9a-f]{16}$/;
+
+/**
+ * What followed reviewers' comments or runs' findings, as the Action says
+ * it: undefined when it does not. One that does not fit (not an object of
+ * at most 500 entries, each named by a login of at most 100 characters or
+ * a run's key, with whole numbers for `counts`) is refused.
+ */
+function checkOutcomes<T extends string>(value: unknown, field: string, counts: readonly T[], named: (name: string) => boolean): Record<string, Record<T, number>> | undefined {
+  if (value === undefined || value === null) return undefined;
+  const bad = () => new BadReport(`${field} must be an object of at most ${MAX_OUTCOMES} entries, each with ${counts.join(", ")} as whole numbers`);
+  if (typeof value !== "object" || Array.isArray(value)) throw bad();
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length > MAX_OUTCOMES) throw bad();
+  const checked: Record<string, Record<T, number>> = {};
+  for (const [name, said] of entries) {
+    if (!named(name) || !said || typeof said !== "object") throw bad();
+    const one = {} as Record<T, number>;
+    for (const count of counts) {
+      const n = (said as Record<string, unknown>)[count] ?? 0;
+      if (!Number.isInteger(n) || (n as number) < 0 || (n as number) > MOST_COUNT) throw bad();
+      one[count] = n as number;
+    }
+    checked[name] = one;
+  }
+  return checked;
+}
+
 /**
  * What CI said of commits, as the Action sends it, checked: each commit
  * once, the first time it is named. Undefined when nothing was sent, which
@@ -921,6 +960,10 @@ export function checkReport(body: unknown): PullReport {
     // Never fewer than were sent, whatever the report says.
     feedback_total: feedback && Math.max(feedback.length, r.feedback_total == null ? 0 : whole("feedback_total")),
     reporter: checkReporter(r.reporter),
+    review_outcomes: checkOutcomes(r.review_outcomes, "review_outcomes", ["changed", "applied", "unchanged", "unknown"] as const, (login) => login !== "" && login.length <= 100) as
+      | Record<string, CommentOutcomes>
+      | undefined,
+    run_outcomes: checkOutcomes(r.run_outcomes, "run_outcomes", ["changed", "unchanged", "unknown"] as const, (key) => RUN_KEY.test(key)) as Record<string, FindingOutcomes> | undefined,
   };
 }
 
@@ -1574,6 +1617,9 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
     // still counts as an older Action, so it replaces a version that was stored.
     reporter_name: report.reporter?.name || null,
     reporter_version: report.reporter?.name === ACTION_REPORTER ? (report.reporter.version ?? null) : null,
+    // What followed its reviews, as this report says: null from an Action that does not say, never a report's before.
+    review_outcomes: report.review_outcomes ? JSON.stringify(report.review_outcomes) : null,
+    run_outcomes: report.run_outcomes ? JSON.stringify(report.run_outcomes) : null,
     // only used when the row is new
     first_event: report.event,
     first_files: JSON.stringify(first),
@@ -1587,6 +1633,8 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
     common_lines: "::jsonb",
     feedback: "::jsonb",
     round_authors: "::jsonb",
+    review_outcomes: "::jsonb",
+    run_outcomes: "::jsonb",
     committers: "::jsonb",
     aliases: "::jsonb",
   };
@@ -2757,9 +2805,10 @@ async function costed(
   db: OrgDb,
   rows: Record<string, unknown>[],
   chosen: { sql: string; params: unknown[] },
+  { each = false }: { each?: boolean } = {},
 ): Promise<{ pull: PullRow; opened: Opened | null }[]> {
   const [shares, reviews] =
-    rows.length > 0 ? await Promise.all([sharesIn(db, chosen), localReviewsIn(db, chosen)]) : [new Map<string, Share[]>(), new Map()];
+    rows.length > 0 ? await Promise.all([sharesIn(db, chosen), localReviewsIn(db, chosen, { each })]) : [new Map<string, Share[]>(), new Map()];
   return rows.map((r) => {
     const row = pullRow(r);
     const pull = { ...row, local_reviews: reviews.get(pullKey(row)) ?? null };
@@ -2780,8 +2829,18 @@ async function costed(
 async function localReviewsIn(
   db: OrgDb,
   chosen: { sql: string; params: unknown[] },
-  { each = false }: { each?: boolean } = {},
-): Promise<Map<string, LocalReviews>> {
+  { each = false, places = false }: { each?: boolean; places?: boolean } = {},
+): Promise<Map<string, LocalReviews & { each?: (LocalReviewRun & { locations?: FindingAt[] | null })[] }>> {
+  // What the Action last said followed the runs' findings, by the run's key.
+  const said = new Map<string, Record<string, FindingOutcomes>>();
+  if (each) {
+    const told = await db.query(
+      `SELECT r.repo, r.number, r.run_outcomes FROM (${chosen.sql}) c
+       JOIN pull_requests r ON r.org_id = $1 AND r.repo = c.repo AND r.number = c.number WHERE r.run_outcomes IS NOT NULL`,
+      chosen.params,
+    );
+    for (const row of told) said.set(pullKey({ repo: row.repo, number: row.number }), json<Record<string, FindingOutcomes>>(row.run_outcomes));
+  }
   const rows = await db.query(
     `WITH pulls AS (
        SELECT r.repo, r.number, r.head_repo, r.aliases, r.head_ref, r.base_ref, coalesce(r.merged_at, r.closed_at) AS ended_at,
@@ -2884,9 +2943,12 @@ async function localReviewsIn(
           subagents: run.subagents ?? 0,
           cost_usd: run.estimated_cost_usd ?? null,
           findings: run.findings ?? null,
+          outcomes: findingOutcomes(run, said.get(key)?.[runKey(row, run)]),
           machine_id: String(row.machine_id),
           source: String(row.source),
           session_id: String(row.session_id),
+          key: runKey(row, run),
+          ...(places ? { locations: run.locations ?? null } : {}),
         });
       }
     }
@@ -2903,6 +2965,57 @@ async function localReviewsIn(
       return (first === second ? 0 : first < second ? -1 : 1) || a.session_id.localeCompare(b.session_id);
     });
   return found;
+}
+
+/**
+ * What a review run is called in a report's `run_outcomes`: the same in
+ * every pull request it is counted in, and nothing of the session's to
+ * whoever reads it.
+ */
+export function runKey(session: Record<string, unknown>, run: ReviewRun): string {
+  const id = run.id || `${run.command ?? ""}@${run.at ?? ""}`;
+  return createHash("sha256").update(`sessionly review run\n${session.machine_id}\n${session.source}\n${session.session_id}\n${id}`).digest("hex").slice(0, 16);
+}
+
+/**
+ * What followed a run's findings: as the Action said, and those it did not
+ * say of (that name no file and line, or all of them when it said nothing
+ * of the run) not known. Null when how many it found is not known.
+ */
+export function findingOutcomes(run: Pick<ReviewRun, "findings">, said: FindingOutcomes | undefined): FindingOutcomes | null {
+  if (run.findings == null) return null;
+  const o = said ?? { changed: 0, unchanged: 0, unknown: 0 };
+  const told = o.changed + o.unchanged + o.unknown;
+  return { changed: o.changed, unchanged: o.unchanged, unknown: o.unknown + Math.max(0, run.findings - told) };
+}
+
+/** No more runs' findings than this are handed to the Action for one pull request, and no more places in all. */
+export const MOST_RUNS_TO_CHECK = 100;
+export const MOST_PLACES_TO_CHECK = 2000;
+
+/**
+ * The pull request's local review runs whose findings point somewhere in
+ * it, for the Action to say what followed them: in the cloud too, whose
+ * findings are its as much. The latest first when there are more than the
+ * Action is handed.
+ */
+export async function findingsToCheck(db: OrgDb, repo: string, number: number): Promise<FindingsToCheck> {
+  const chosen = { sql: `SELECT $2::text AS repo, $3::integer AS number`, params: [db.orgId, repo, number] };
+  const found = (await localReviewsIn(db, chosen, { each: true, places: true })).get(pullKey({ repo, number }));
+  const runs: FindingsToCheck["runs"] = [];
+  const seen = new Set<string>();
+  let places = 0;
+  for (const run of [...(found?.each ?? [])].reverse()) {
+    const locations = (run.locations ?? []).filter(
+      (l): l is Required<FindingAt> => typeof l?.path === "string" && l.path !== "" && Number.isInteger(l.line) && l.line! > 0,
+    );
+    if (locations.length === 0 || seen.has(run.key) || runs.length >= MOST_RUNS_TO_CHECK) continue;
+    if (places + locations.length > MOST_PLACES_TO_CHECK) break;
+    seen.add(run.key);
+    places += locations.length;
+    runs.push({ key: run.key, at: run.at, locations: locations.map(({ path, line }) => ({ path, line })) });
+  }
+  return { runs: runs.reverse() };
 }
 
 const ROW_COLUMNS = `repo, number, title, url, author, state, created_at, merged_at, first_event, commits,
@@ -2954,7 +3067,7 @@ function pullRow(r: Record<string, unknown>): PullRow {
  */
 export async function getPull(db: OrgDb, repo: string, number: number): Promise<Omit<PullDetail, "after_merge"> | null> {
   const [r] = await db.query(
-    `SELECT ${ROW_COLUMNS}, ${SPLIT_NOW} AS whole_split, ${SPLIT_FROM}, draft, head_ref, base_ref, closed_at, detail, feedback_total
+    `SELECT ${ROW_COLUMNS}, ${SPLIT_NOW} AS whole_split, ${SPLIT_FROM}, draft, head_ref, base_ref, closed_at, detail, feedback_total, review_outcomes
      FROM pull_requests WHERE org_id = $1 AND repo = $2 AND number = $3`,
     [db.orgId, repo, number],
   );
@@ -2977,6 +3090,7 @@ export async function getPull(db: OrgDb, repo: string, number: number): Promise<
     local_reviews: reviews.get(pullKey(row)) ?? null,
     cost: shares && costOf(row, shares).cost,
     reporter_current: CURRENT_ACTION,
+    review_outcomes: r.review_outcomes == null ? null : json<Record<string, CommentOutcomes>>(r.review_outcomes),
     repo_reporter_older: reporter?.older ?? false,
     repo_reporter_version: reporter?.version ?? null,
     draft: r.draft === true,
@@ -3103,11 +3217,22 @@ export async function listPulls(
 export async function summarizePulls(db: OrgDb, filters: PullFilters): Promise<PullSummary> {
   const { sql, params } = where(db.orgId, filters);
   // With who reviewed each one (`whole_split`), which nothing but the reviewers' rows wants.
-  const found = await db.query(`SELECT ${ROW_COLUMNS}, ${SPLIT_NOW} AS whole_split, detail IS NOT NULL AS detailed FROM pull_requests ${sql}`, params);
+  const found = await db.query(`SELECT ${ROW_COLUMNS}, ${SPLIT_NOW} AS whole_split, review_outcomes, detail IS NOT NULL AS detailed FROM pull_requests ${sql}`, params);
   const byReviewer = summarizeReviewers(found.map((row) => (row.whole_split == null ? null : json<ReviewSplit>(row.whole_split))));
   // Those not worked out yet have no part in it: said, so that the table is not read as all of them.
   const reviewersPending = found.filter((row) => row.whole_split == null).length;
-  const rows = await costed(db, found, { sql: `SELECT repo, number FROM pull_requests ${sql}`, params });
+  // With each local review run, which nothing but the review value rows wants: none of it is handed out.
+  const rows = await costed(db, found, { sql: `SELECT repo, number FROM pull_requests ${sql}`, params }, { each: true });
+  const valued: ValueOf[] = rows.map(({ pull }, i) => ({
+    created_at: pull.created_at,
+    merged_at: pull.merged_at,
+    split: found[i]!.whole_split == null ? null : json<ReviewSplit>(found[i]!.whole_split),
+    outcomes: found[i]!.review_outcomes == null ? null : json<Record<string, CommentOutcomes>>(found[i]!.review_outcomes),
+    runs: pull.local_reviews?.each ?? [],
+  }));
+  for (const { pull } of rows) if (pull.local_reviews) delete pull.local_reviews.each;
+  const prices = await reviewPrices(db);
+  const reviewValueRows = reviewValue(valued, prices, await monthsOf(db, valued, prices));
   // Of the pull requests seen from the start that have a cost: what the agent
   // lines they were opened with cost, and what those that survived count as,
   // as each one's page has them.
@@ -3211,5 +3336,42 @@ export async function summarizePulls(db: OrgDb, filters: PullFilters): Promise<P
   // ACTION_WINDOW_DAYS days of those reports.
   const reporters = await repoReporters(db, [...new Set(rows.map(({ pull }) => pull.repo))]);
   const older = [...reporters].filter(([, one]) => one.older).map(([repo]) => repo);
-  return { by_model: sorted(byModel), by_reviewer: byReviewer, reviewers_pending: reviewersPending, older_actions: older.sort(), total };
+  return {
+    by_model: sorted(byModel),
+    by_reviewer: byReviewer,
+    reviewers_pending: reviewersPending,
+    review_value: reviewValueRows,
+    merge_hours: mergeHours(valued),
+    older_actions: older.sort(),
+    total,
+  };
+}
+
+/**
+ * For the months the pull requests were opened in, in all repositories:
+ * how many were opened, and how many of those each bot with a price by the
+ * seat reviewed (as `summarizeReviewers` has it: a review or a comment on
+ * the diff), which its seats are spread over. Nothing when no price is by
+ * the seat.
+ */
+async function monthsOf(db: OrgDb, pulls: ValueOf[], prices: ReviewPrice[]): Promise<Months> {
+  const logins = prices.filter((p) => p.per === "seat_month").map((p) => p.login);
+  const wanted = [...new Set(pulls.map((p) => monthOf(p.created_at)).filter((m) => m !== null))];
+  const months: Months = new Map();
+  if (logins.length === 0 || wanted.length === 0) return months;
+  const month = `to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM')`;
+  const [all, reviewed] = await Promise.all([
+    db.query(`SELECT ${month} AS month, count(*) AS pulls FROM pull_requests WHERE org_id = $1 AND ${month} = ANY($2::text[]) GROUP BY 1`, [db.orgId, wanted]),
+    db.query(
+      `SELECT ${month} AS month, r->>'author' AS login, count(*) AS pulls
+       FROM pull_requests, jsonb_array_elements(coalesce((${SPLIT_NOW})->'reviewers', '[]'::jsonb)) r
+       WHERE org_id = $1 AND ${month} = ANY($2::text[]) AND r->>'author' = ANY($3::text[]) AND r->>'bot' = 'true'
+         AND coalesce((r->>'reviews')::numeric, 0) + coalesce((r->>'inline')::numeric, 0) + coalesce((r->>'replies')::numeric, 0) > 0
+       GROUP BY 1, 2`,
+      [db.orgId, wanted, logins],
+    ),
+  ]);
+  for (const row of all) months.set(String(row.month), { pulls: num(row.pulls), reviewed: new Map() });
+  for (const row of reviewed) months.get(String(row.month))?.reviewed.set(String(row.login), num(row.pulls));
+  return months;
 }
