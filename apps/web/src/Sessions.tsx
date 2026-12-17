@@ -1,8 +1,8 @@
-import type { SessionList, SessionRow } from "@sessionly/schema";
+import { costIsFloor, type SessionList, type SessionRow } from "@sessionly/schema";
 import { useEffect, useState } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Scope } from "./App.tsx";
-import { activeTime, cost, count, dateTime, modelName, repoName, toolName } from "./format.ts";
+import { activeTime, cost, count, dateTime, modelName, repoName, toolName, usd } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -95,6 +95,8 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
 
 function Row({ s, reviews }: { s: SessionRow; reviews: boolean }) {
   const name = s.title || s.first_prompt || `${s.session_id.slice(0, 8)}…`;
+  // A cost that leaves requests out (to models without a known price) is a floor.
+  const partial = s.cost_usd != null && costIsFloor({ source: s.cost_source, unpriced_requests: s.unpriced_requests });
   return (
     <tr>
       <td className="nowrap">{dateTime(s.started_at)}</td>
@@ -109,8 +111,17 @@ function Row({ s, reviews }: { s: SessionRow; reviews: boolean }) {
       </td>
       <td className="nowrap">{s.primary_model ? modelName(s.primary_model) : "–"}</td>
       <td className="num">{activeTime(s.active_ms)}</td>
-      <td className="num" title={s.cost_source === "recorded" ? undefined : "An estimate, or includes one"}>
-        {cost(s.cost_usd, s.cost_source)}
+      <td
+        className="num"
+        title={
+          partial
+            ? "At least: it leaves out requests to models without a known price"
+            : s.cost_source === "recorded" || s.cost_usd == null
+              ? undefined
+              : "An estimate, or includes one"
+        }
+      >
+        {cost(s.cost_usd, s.cost_source, usd, partial)}
       </td>
       <td className="num">{count(s.files_changed)}</td>
       <td className="num nowrap">

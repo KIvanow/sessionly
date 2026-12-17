@@ -2,6 +2,7 @@
 // agents wrote. A pull request's added lines arrive as hashes; sessions
 // uploaded with line hashes say which lines an agent added to which file.
 // Matching the two needs no source code on the server.
+import { costIsFloor } from "@sessionly/schema";
 import type {
   CiReport,
   CiState,
@@ -94,7 +95,8 @@ export const IN_WORKTREE = /^(?:.*\/)?\.?worktrees\/[^/]+\/(.+)$/;
  * ran in the repository reports the same path. One that ran in a worktree
  * reports the path of the worktree's copy: inside the repository
  * (`.claude/worktrees/<name>/…`), or from the home directory or the root,
- * ending with the repository's path.
+ * ending with the repository's path. (One from the root is no longer
+ * stored, nor kept of a session stored before: `withinRepository`.)
  */
 function samePath(claimed: string, path: string): boolean {
   if (claimed === path || IN_WORKTREE.exec(claimed)?.[1] === path) return true;
@@ -2620,6 +2622,7 @@ async function sharesIn(db: OrgDb, chosen: { sql: string; params: unknown[] }, f
               active_ms: num(row.active_ms),
               cost_usd: whole,
               cost_source: (row.cost_source as string) ?? null,
+              unpriced_requests: num(row.unpriced_requests),
               primary_model: (row.primary_model as string) ?? null,
               prompts: num(row.prompts),
             }
@@ -2627,7 +2630,7 @@ async function sharesIn(db: OrgDb, chosen: { sql: string; params: unknown[] }, f
       },
       estimated: row.cost_source !== "recorded",
       stuck: row.unkept_for_good === true,
-      partial: row.cost_source === "partial_estimate" || num(row.unpriced_requests) > 0,
+      partial: costIsFloor({ source: row.cost_source as string | null, unpriced_requests: num(row.unpriced_requests) }),
       weight: num(row.weight),
       opened_lines: num(row.opened_lines),
       opened_weight: row.opened_weight == null ? num(row.opened_lines) : num(row.opened_weight),
@@ -3051,7 +3054,7 @@ async function withSessions(
     .join(", ");
   const rows = await db.query(
     `SELECT machine_id, source, session_id, owner_email, runtime, title, started_at, active_ms, cost_usd,
-            cost_source, primary_model, prompts
+            cost_source, unpriced_requests, primary_model, prompts
      FROM sessions WHERE org_id = $1 AND (machine_id, source, session_id) IN (${keys})`,
     params,
   );
@@ -3070,6 +3073,7 @@ async function withSessions(
             active_ms: num(row.active_ms),
             cost_usd: row.cost_usd == null ? null : Number(row.cost_usd),
             cost_source: (row.cost_source as string) ?? null,
+            unpriced_requests: num(row.unpriced_requests),
             primary_model: (row.primary_model as string) ?? null,
             prompts: num(row.prompts),
           }

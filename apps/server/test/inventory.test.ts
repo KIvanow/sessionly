@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import type { Inventory, InventoryInstall, Upload, VersionTimeline } from "@sessionly/schema";
 import { createApp } from "../src/app.ts";
 import type { Db } from "../src/db.ts";
+import { createToken } from "../src/auth.ts";
 import { newOrg, testDb, tokenFor } from "./helpers.ts";
 
 let db: Db;
@@ -204,6 +205,23 @@ test("nobody is behind a version that has only just been seen, nor on a machine 
   }
 });
 
+test("over a period of 7 days, a version seen before it has been there to take since it was first seen", async () => {
+  const t = await team("inv-week");
+  await put(t.bob, upload("claude-code", "first", "2.1.302", { days: 20, machine: "m2" }));
+  await put(t.bob, upload("claude-code", "again", "2.1.302", { days: 1, machine: "m2" }));
+  await put(t.ann, upload("claude-code", "older", "2.1.298", { days: 2 }));
+  // Behind whatever the period: 2.1.302 was first seen 20 days ago.
+  for (const period of ["", `?since=${ago(7)}`]) {
+    const of = await inventory(t.admin, period);
+    assert.deepEqual(standings(of), { "ann/m1 claude-code": ["2.1.298", "behind", 1], "bob/m2 claude-code": ["2.1.302", "current", 0] }, period);
+    const agent = of.agents.find((a) => a.agent === "claude-code")!;
+    assert.deepEqual([agent.newest, agent.newest_first_seen], ["2.1.302", ago(20)], period);
+  }
+  // The period still says which sessions are listed.
+  const week = await inventory(t.admin, `?since=${ago(7)}`);
+  assert.deepEqual(install(week, "bob/m2", "claude-code").sessions, 1);
+});
+
 test("a machine is behind once any newer version has been there to take, and in use while a session of it goes on", async () => {
   const t = await team("inv-often");
   // a release every few days: the newest is always new
@@ -249,7 +267,7 @@ test("a machine is behind once any newer version has been there to take, and in 
   assert.deepEqual(odds.events.map((e) => [e.from, e.to]), [["1.0.70", "1.0.77"]]);
 });
 
-test("a cloud session's version is its platform's: shown, never behind, and no measure for the rest", async () => {
+test("a cloud session's version is its platform's: shown, never behind, and among the newest", async () => {
   const t = await team("inv-cloud");
   await put(t.ann, upload("claude-code", "local", "2.1.298", { days: 20 }));
   await put(t.ann, upload("claude-code", "c-old", "2.0.1", { days: 15, cloud: true }));
@@ -259,12 +277,13 @@ test("a cloud session's version is its platform's: shown, never behind, and no m
   const all = await inventory(t.admin, "?grace_days=0");
   assert.deepEqual(standings(all), {
     "ann/cloud claude-code": ["2.9.0", "cloud", null],
-    "ann/m1 claude-code": ["2.1.298", "current", 0],
+    // a version a cloud session ran is one there is to take
+    "ann/m1 claude-code": ["2.1.298", "behind", 1],
     "bob/cloud claude-code": ["2.0.1", "cloud", null],
   });
-  assert.deepEqual(all.machines.map((m) => m.runtime), ["cloud", null, "cloud"]);
+  assert.deepEqual(all.machines.map((m) => m.runtime), [null, "cloud", "cloud"]);
   const [claude] = all.agents;
-  assert.deepEqual([claude!.newest, claude!.newest_seen_by], ["2.1.298", 1]);
+  assert.deepEqual([claude!.newest, claude!.newest_first_seen, claude!.newest_seen_by], ["2.9.0", ago(10), 1]);
   // seen all the same
   assert.deepEqual(claude!.versions.map((v) => [v.version, v.sessions, v.people, v.machines]), [
     ["2.9.0", 1, 1, 1],
@@ -274,10 +293,10 @@ test("a cloud session's version is its platform's: shown, never behind, and no m
   // and no change of anyone's
   assert.deepEqual(all.events, []);
   assert.deepEqual(install(all, "ann/cloud", "claude-code").previous_version, null);
-  // an agent seen in the cloud alone has no newest
+  // an agent seen in the cloud alone has its newest there
   await put(t.bob, upload("codex", "c-codex", "0.169.0", { days: 1, cloud: true }));
   const codex = (await inventory(t.admin)).agents.find((a) => a.agent === "codex")!;
-  assert.deepEqual([codex.newest, codex.versions.length], [null, 1]);
+  assert.deepEqual([codex.newest, codex.versions.length], ["0.169.0", 1]);
 });
 
 test("a version from before a release is not the newest, and one that cannot be put in order is said to be so", async () => {
@@ -544,6 +563,29 @@ test("a member has their own machines, an admin and a viewer everyone's, and nob
   assert.equal((await call("no-such-token", "GET", "/inventory")).status, 401);
 });
 
+test("a machine is named by the token it last uploaded with, where that has a name", async () => {
+  const t = await team("inv-machine-names");
+  const named = (name: string, email = "ann@example.com") => tokenFor(db, { email, name, role: "member" }, "inv-machine-names");
+  const monstrosity = await named("Monstrosity");
+  await put(monstrosity, upload("claude-code", "n1", "2.1.298", { days: 5 }));
+  await put(t.ann, upload("claude-code", "n2", "2.1.298", { days: 4, machine: "m2" }));
+  await put(t.ann, upload("claude-code", "n3", "2.1.302", { days: 3, cloud: true }));
+  await put(await named("Desk", "bob@example.com"), upload("codex", "n4", "0.169.0", { days: 3, machine: "m3" }));
+  // a sign-in is no name for a machine
+  const browser = (await db.asOrg("inv-machine-names", (scoped) =>
+    createToken(scoped, { email: "bob@example.com", name: "Bob's browser", role: "member", signIn: "google", expiresAt: new Date(NOW + DAY) }),
+  )).token;
+  await put(browser, upload("codex", "n5", "0.169.0", { days: 2, machine: "m3" }));
+  const names = (of: Inventory) => Object.fromEntries(of.machines.map((m) => [`${m.owner_email.split("@")[0]}/${m.machine_id}`, m.name]));
+  assert.deepEqual(names(await inventory(t.admin)), { "ann/m1": "Monstrosity", "ann/m2": null, "ann/cloud": null, "bob/m3": "Desk" });
+
+  // the token it uploaded with last, not the first
+  await put(await named("Laptop"), upload("claude-code", "n6", "2.1.302", { days: 1 }));
+  assert.equal((await inventory(t.admin)).machines.find((m) => m.machine_id === "m1")!.name, "Laptop");
+  // nobody else's token names a member's machine to them, nor theirs to another organisation
+  assert.deepEqual(names(await inventory(t.ann)), { "ann/m1": "Laptop", "ann/m2": null, "ann/cloud": null });
+});
+
 test("sessions not read from their payload yet are counted apart, and in nothing else", async () => {
   const t = await team("inv-pending");
   await put(t.ann, upload("claude-code", "p1", "2.1.298", { days: 3 }));
@@ -566,7 +608,7 @@ test("nothing of a session but its agent, version, person, machine and times is 
   assert.deepEqual(Object.keys(all).sort(), ["agents", "events", "generated_at", "grace_days", "inactive_days", "machines", "pending_sessions"]);
   assert.deepEqual(keys(all.agents), ["agent", "newest", "newest_first_seen", "newest_seen_by", "unversioned_sessions", "versions"]);
   assert.deepEqual(keys(all.agents.flatMap((a) => a.versions)), ["first_seen", "last_seen", "machines", "people", "sessions", "version"]);
-  assert.deepEqual(keys(all.machines), ["agents", "last_active", "machine_id", "owner_email", "runtime"]);
+  assert.deepEqual(keys(all.machines), ["agents", "last_active", "machine_id", "name", "owner_email", "runtime"]);
   assert.deepEqual(keys(all.machines.flatMap((m) => m.agents)), [
     "agent", "behind_by", "first_seen", "last_seen", "previous_version", "sessions", "status", "upgraded_at", "version",
   ]);
@@ -644,4 +686,9 @@ test("a session that says no start is seen as it came", async () => {
   await put(t.ann, upload("cursor", "n0", "3.27.22", { days: 3 }));
   const listed = (await call(t.admin, "GET", "/sessions")).body as { sessions: { session_id: string }[] };
   assert.deepEqual(listed.sessions.map((s) => s.session_id), ["n1", "n0"]);
+});
+
+test("the machines a token named are found by the token, as deleting the token looks for them", async () => {
+  const rows = await db.query<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes WHERE tablename = 'machine_tokens'`);
+  assert.ok(rows.some((r) => /\(token_id\)$/.test(r.indexdef)), JSON.stringify(rows));
 });

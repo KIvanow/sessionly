@@ -237,6 +237,76 @@ test("summary totals per group and overall", async () => {
   assert.equal(none.body.total.cost_usd, 0);
 });
 
+test("a summary by day puts a session's cost on each day it was spent on, and the session on the day it started", async () => {
+  const cost = (total_usd: number, by_day?: unknown) => ({
+    cost: { total_usd, source: "estimated", transcript_estimate_usd: total_usd, unpriced_requests: 0, ...(by_day ? { by_day } : {}) },
+  });
+  const at = (day: string, hour: string) => ({ started_at: `${day}T${hour}:00:00Z`, ended_at: `${day}T${hour}:30:00Z` });
+  // ten dollars over three days, shared out as the days' own figures are (a half of what it came to)
+  assert.equal((await put(tokens.ann, upload("byday-long", { ...at("2026-11-20", "22"), ...cost(10, [
+    { day: "2026-11-20", usd: 1.5 }, { day: "2026-11-21", usd: 3 }, { day: "2026-11-22", usd: 0.5 },
+  ]) }))).status, 200);
+  // one that says no days, one with no cost, and some whose days cannot be right: all on the day each started
+  await put(tokens.ann, upload("byday-one", { ...at("2026-11-21", "09"), ...cost(2) }));
+  await put(tokens.ann, upload("byday-none", { ...at("2026-11-23", "09"), cost: null }));
+  await put(tokens.ann, upload("byday-lost", { ...at("2026-11-24", "09"), ...cost(4, [{ day: "1970-01-01", usd: 1 }, { day: "2026-11-24", usd: 1 }]) }));
+  await put(tokens.ann, upload("byday-ahead", { ...at("2026-11-24", "10"), ...cost(1, [{ day: "2099-01-01", usd: 1 }]) }));
+
+  const byDay = async (more = "") => (await get(tokens.admin, `/summary?by=day&q=byday-${more}`)).body;
+  const { groups, total } = await byDay();
+  assert.deepEqual(
+    groups.map((g: any) => [g.key, g.cost_usd, g.not_in_pr_usd, g.sessions, g.sessions_without_cost]),
+    [
+      ["2026-11-20", 3, 3, 1, 0],
+      ["2026-11-21", 8, 8, 1, 0],
+      // spent on, by a session that started the day before
+      ["2026-11-22", 1, 1, 0, 0],
+      ["2026-11-23", 0, 0, 1, 1],
+      ["2026-11-24", 5, 5, 2, 0],
+    ],
+  );
+  // between them, the total: every dollar once, and every session
+  assert.deepEqual([total.cost_usd, total.sessions], [17, 5]);
+  assert.equal(groups.reduce((n: number, g: any) => n + g.cost_usd, 0), total.cost_usd);
+  assert.equal(groups.reduce((n: number, g: any) => n + g.sessions, 0), total.sessions);
+  // its other figures stay on the day it started
+  assert.deepEqual(groups.map((g: any) => g.prompts), [2, 2, 0, 2, 4]);
+
+  // a period is of the sessions that started in it, as everywhere: one that began before is not in it, whatever it spent since
+  const since = await byDay("&since=2026-11-21");
+  assert.deepEqual(since.groups.map((g: any) => [g.key, g.cost_usd]), [["2026-11-21", 2], ["2026-11-23", 0], ["2026-11-24", 5]]);
+  assert.equal(since.total.cost_usd, 7);
+  // and one that began in it is in it whole, whatever it spent after
+  const until = await byDay("&until=2026-11-21");
+  assert.deepEqual(until.groups.map((g: any) => [g.key, g.cost_usd]), [["2026-11-20", 3], ["2026-11-21", 6], ["2026-11-22", 1]]);
+  assert.equal(until.total.cost_usd, 10);
+});
+
+test("a summary by day marks a day's cost as a floor where a session that leaves requests out spent on it", async () => {
+  const at = (day: string, hour: string) => ({ started_at: `${day}T${hour}:00:00Z`, ended_at: `${day}T${hour}:30:00Z` });
+  // Started on the 10th, and spent on the 10th and the 11th, leaving requests out: both days are at least what they show.
+  assert.equal((await put(tokens.ann, upload("floorday-long", { ...at("2026-09-10", "22"), cost: {
+    total_usd: 4, source: "partial_estimate", unpriced_requests: 3,
+    by_day: [{ day: "2026-09-10", usd: 1 }, { day: "2026-09-11", usd: 3 }],
+  } }))).status, 200);
+  // Started on the 11th, all of it priced.
+  await put(tokens.ann, upload("floorday-whole", { ...at("2026-09-11", "09"), cost: { total_usd: 2, source: "estimated", unpriced_requests: 0 } }));
+  // On the 12th, a session that leaves requests out and spent nothing on any day named: all of it on the day it started.
+  await put(tokens.ann, upload("floorday-later", { ...at("2026-09-12", "09"), cost: { total_usd: 1, source: "partial_estimate", unpriced_requests: 1 } }));
+
+  const { groups, total } = (await get(tokens.admin, "/summary?by=day&q=floorday-")).body;
+  assert.deepEqual(
+    groups.map((g: any) => [g.key, g.cost_usd, g.sessions, g.sessions_with_cost_partial]),
+    [
+      ["2026-09-10", 1, 1, 1],
+      // no session that leaves requests out started on it, but one spent on it
+      ["2026-09-11", 5, 1, 1],
+      ["2026-09-12", 1, 1, 1],
+    ],
+  );
+  assert.equal(total.sessions_with_cost_partial, 2);
+});
+
 test("files agents changed, per repository", async () => {
   const withFiles = (id: string, files: unknown[], rewriteFiles: unknown[]) => {
     const u = upload(id, { files });
@@ -276,6 +346,72 @@ test("files agents changed, per repository", async () => {
   // a session without a rewrite measurement still lists its files
   const api = await get(tokens.bob, "/files?repo_is=github.com/acme/api");
   assert.equal(api.body.files[0].path, "src/app.ts");
+});
+
+test("a file outside the repository is no file of it, from an older collector too", async () => {
+  const scratch = "/tmp/claude-1000/-home-ann-src-web/s1/scratchpad/review-837.md";
+  const old = upload("outside-1", {
+    counts: { prompts: 2, tool_calls: 3, files_read: 2, files_changed: 3, lines_added: 2894, lines_removed: 2 },
+    tool_calls: [
+      { tool_use_id: "t1", tool: "Edit", status: "ok", file_path: "src/outside.ts" },
+      { tool_use_id: "t2", tool: "Write", status: "ok", file_path: scratch },
+    ],
+    files: [
+      { path: "src/outside.ts", reads: 1, writes: 1, lines_added: 10, lines_removed: 2 },
+      { path: "/tmp/attr.kggm/github.diff", writes: 1, lines_added: 2844, lines_removed: 0, created: true },
+      { path: scratch, reads: 1, writes: 1, lines_added: 40, lines_removed: 0 },
+      { path: "C:\\Users\\ann\\notes.md", reads: 1, writes: 0 },
+    ],
+    instruction_files: ["CLAUDE.md", "~/.claude/CLAUDE.md"],
+  });
+  old.rewrite = {
+    measured_at: "2026-11-12T00:00:00Z",
+    files_measured: 2,
+    files_rewritten: 1,
+    lines_added: 2854,
+    lines_surviving: 8,
+    files: [
+      { path: "src/outside.ts", lines_added: 10, lines_surviving: 8, exists: true },
+      { path: "/tmp/attr.kggm/github.diff", lines_added: 2844, lines_surviving: 0, exists: false },
+    ],
+  };
+  assert.equal((await put(tokens.ann, old)).status, 200);
+
+  const stored = await get(tokens.ann, "/sessions/machine-1/claude-code/outside-1");
+  const text = JSON.stringify(stored.body.upload);
+  assert.ok(!["/tmp", "-home-ann", "~/scratch", "~/.claude", "Users"].some((part) => text.includes(part)), text);
+  const s = stored.body.upload.session;
+  assert.deepEqual(s.files.map((f: any) => f.path), ["src/outside.ts"]);
+  assert.deepEqual(
+    [s.counts.files_read, s.counts.files_changed, s.counts.lines_added, s.counts.lines_removed],
+    [1, 1, 10, 2],
+  );
+  assert.deepEqual(s.tool_calls.map((t: any) => t.file_path), ["src/outside.ts", null]);
+  assert.deepEqual(s.instruction_files, ["CLAUDE.md"]);
+
+  const listed = (await get(tokens.ann, "/sessions?q=outside-1")).body.sessions[0];
+  assert.deepEqual(
+    [listed.files_changed, listed.lines_added, listed.lines_removed],
+    [1, 10, 2],
+  );
+  assert.deepEqual(listed.rewrite, { files_measured: 1, files_rewritten: 0, lines_added: 10, lines_surviving: 8 });
+
+  // and the repository's files are its files only, of any session already here
+  const files = await get(tokens.admin, "/files?repo_is=github.com/acme/web");
+  assert.ok(files.body.files.every((f: any) => !/^([/\\~]|[A-Za-z]:)/.test(f.path)), JSON.stringify(files.body));
+});
+
+test("a session in no repository is filed under none", async () => {
+  await put(tokens.bob, upload("loose-1", {
+    repo: null,
+    cwd: "~/Downloads/x",
+    files: [{ path: "~/Downloads/x/a.txt", writes: 1, lines_added: 3 }],
+    counts: { prompts: 1, files_changed: 1, lines_added: 3 },
+  }));
+  const listed = (await get(tokens.bob, "/sessions?q=loose-1")).body.sessions[0];
+  assert.deepEqual([listed.repo, listed.files_changed, listed.lines_added], [null, 0, 0]);
+  assert.ok(!(await get(tokens.admin, "/filters")).body.repos.includes("~/Downloads/x"));
+  assert.equal((await get(tokens.bob, "/files?repo_is=~/Downloads/x")).body.total, 0);
 });
 
 test("sessions from several agents are told apart", async () => {
@@ -404,7 +540,7 @@ test("what was still there 1, 7 and 30 days after a session ended is kept, and s
     ...more,
   });
   const send = async (token: string, id: string, checkpoints: unknown[] | undefined, overrides: Record<string, unknown> = {}) => {
-    const body = upload(id, { repo: { root: "~/src/kept", remote: repo }, ...overrides });
+    const body = upload(id, { repo: { root: "~/src/kept", remote: repo }, collector_version: "0.14.0", ...overrides });
     const response = await put(token, { ...body, checkpoints } as Upload);
     assert.equal(response.status, 200);
   };
@@ -484,7 +620,7 @@ test("what was still there 1, 7 and 30 days after a session ended is kept, and s
   assert.deepEqual(await kept("k-reread"), []);
 
   // Two first uploads of one session at once: each brings a checkpoint, and both are kept.
-  const twice = (checkpoint: unknown) => put(tokens.ann, { ...upload("k-twice", { repo: { root: "~/src/kept", remote: repo } }), checkpoints: [checkpoint] } as Upload);
+  const twice = (checkpoint: unknown) => put(tokens.ann, { ...upload("k-twice", { repo: { root: "~/src/kept", remote: repo }, collector_version: "0.14.0" }), checkpoints: [checkpoint] } as Upload);
   const both = await Promise.all([twice(at("1d", 19, 1)), twice(at("7d", 15, 7))]);
   assert.deepEqual(both.map((response) => response.status), [200, 200]);
   assert.deepEqual(await kept("k-twice"), [["1d", 19, 1], ["7d", 15, 7]]);
@@ -604,6 +740,10 @@ test("what later commits did 1, 7 and 30 days after a session ended is kept as c
   assert.equal(week.by_agent.reduce((n: number, b: any) => n + b.fix_commits, 0), 2);
   assert.ok(week.by_agent.every((b: any) => b.lines_fixed === 0));
   assert.equal((await get(tokens.admin, `/summary?by=tool&repo_is=${encodeURIComponent(repo)}`)).status, 200);
+  // How many of its lines a commit landed, as a newer sessionly says: no more than it tracked, and none where it does not say.
+  await send(tokens.ann, "o6", [at("1d", { lines_landed: 0 }, 1), at("7d", { lines_landed: 99 }, 8), at("30d", {}, 31)]);
+  const landed = async (id: string) => ((await get(tokens.admin, `/sessions/machine-1/claude-code/${id}`)).body.upload.outcomes ?? []).map((o: any) => o.lines_landed);
+  assert.deepEqual(await landed("o6"), [0, 40, null]);
   // A session with outcomes and no rewrite measurement is of those they are out of.
   const before = (await byTool()).total.outcomes_7d;
   const bare = { ...upload("o5", { repo: { root: "~/src/later", remote: repo } }), rewrite: null, outcomes: [at("7d", {}, 8)] } as Upload;
@@ -915,6 +1055,46 @@ test("of the sessions charged before the way they were charged was kept, only th
   );
 });
 
+test("a checkpoint measured before only the repository's files were is never kept, nor comes back", async () => {
+  const repo = { root: "~/src/basis", remote: "github.com/acme/basis", branch: "main" };
+  const ended = "2026-11-10T10:30:00Z";
+  // As a collector before 0.14 measured it: of a scratch file in /tmp too.
+  const old = { checkpoint: "7d", added: 2854, surviving: 8, measured_at: "2026-11-17T10:30:00Z", age_seconds: 7 * 86_400, ended_at: ended };
+  const now = { checkpoint: "1d", added: 10, surviving: 8, measured_at: "2026-11-11T10:30:00Z", age_seconds: 86_400, ended_at: ended };
+  const send = async (collector_version: string, checkpoints?: unknown[]) =>
+    assert.equal((await put(tokens.ann, { ...upload("basis", { repo, ended_at: ended, collector_version }), ...(checkpoints ? { checkpoints } : {}) } as Upload)).status, 200);
+  const kept = async () => {
+    const [row] = await db.query<{ checkpoints: any; payload: any }>(`SELECT checkpoints, payload FROM sessions WHERE session_id = 'basis'`);
+    const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
+    return [Object.keys(json(row!.checkpoints)), (json(row!.payload).checkpoints ?? []).map((c: any) => c.checkpoint)];
+  };
+
+  await send("0.13.2", [old]);
+  assert.deepEqual(await kept(), [[], []]);
+  await send("0.14.0", [now]);
+  assert.deepEqual(await kept(), [["1d"], ["1d"]]);
+  const [row] = await db.query<{ checkpoints: any }>(`SELECT checkpoints FROM sessions WHERE session_id = 'basis'`);
+  assert.deepEqual((typeof row!.checkpoints === "string" ? JSON.parse(row!.checkpoints) : row!.checkpoints)["1d"], {
+    added: 10, surviving: 8, measured_at: "2026-11-11T10:30:00.000Z", age_seconds: 86_400, ended_at: "2026-11-10T10:30:00.000Z", basis: 2,
+  });
+
+  // A server from before this, beside it while it is replaced, keeps one as it was sent, with the payload of the
+  // collector that sent it: the next upload does not merge it back.
+  const { checkpoint: _, ...unmarked } = old;
+  await db.query(
+    `UPDATE sessions SET checkpoints = checkpoints || $1::jsonb,
+                         payload = jsonb_set(jsonb_set(payload, '{checkpoints}', (payload->'checkpoints') || $2::jsonb), '{session,collector_version}', '"0.13.2"')
+     WHERE session_id = 'basis'`,
+    [JSON.stringify({ "7d": unmarked }), JSON.stringify([old])],
+  );
+  await send("0.14.0");
+  assert.deepEqual(await kept(), [["1d"], ["1d"]]);
+  // Nor does a collector before 0.14 bring one back.
+  await send("0.13.2", [old]);
+  assert.deepEqual(await kept(), [["1d"], ["1d"]]);
+  assert.equal((await get(tokens.admin, "/summary?by=tool&repo_is=github.com/acme/basis")).body.total.kept_7d.sessions_reached, 0);
+});
+
 test("checkpoints a server from before them kept in the payload are summed after the upgrade", async (t) => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -938,16 +1118,305 @@ test("checkpoints a server from before them kept in the payload are summed after
     [payload([at("7d", 15), at("30d", 12), at("90d", 1)]), payload([at("7d", 9, "2026-11-01T00:00:00Z")])],
   );
   await old.close();
+  // Up to the server before checkpoints were measured on the repository's files alone.
+  const then = await openDb(url, { migrations: migrationAt("UPDATE sessions SET checkpoints = '{}'::jsonb, paths_checked = NULL") });
+  try {
+    const upgraded = createApp(then, {});
+    const token = await tokenFor(then, { email: "boss@example.com", role: "admin" });
+    const response = await upgraded.request("/api/v1/summary?by=tool", { headers: auth(token) });
+    const total = ((await response.json()) as any).total;
+    assert.deepEqual(total.kept_7d, { lines_added: 20, lines_surviving: 15, sessions_reached: 1, sessions_total: 4 });
+    assert.deepEqual(total.kept_30d, { lines_added: 20, lines_surviving: 12, sessions_reached: 1, sessions_total: 4 });
+    const [row] = await then.query<{ checkpoints: any }>(`SELECT checkpoints FROM sessions WHERE session_id = 'with'`);
+    const kept = typeof row!.checkpoints === "string" ? JSON.parse(row!.checkpoints) : row!.checkpoints;
+    assert.deepEqual(Object.keys(kept).sort(), ["30d", "7d"]);
+    assert.deepEqual(kept["7d"], { added: 20, surviving: 15, measured_at: "2026-12-11T10:30:00Z", age_seconds: 31 * 86_400, ended_at: ended });
+  } finally {
+    await then.close();
+  }
+  // Then: they were measured on every file a session touched, and none is kept.
   const now = await openDb(url);
   t.after(() => now.close());
-  const upgraded = createApp(now, {});
-  const token = await tokenFor(now, { email: "boss@example.com", role: "admin" });
-  const response = await upgraded.request("/api/v1/summary?by=tool", { headers: auth(token) });
-  const total = ((await response.json()) as any).total;
-  assert.deepEqual(total.kept_7d, { lines_added: 20, lines_surviving: 15, sessions_reached: 1, sessions_total: 4 });
-  assert.deepEqual(total.kept_30d, { lines_added: 20, lines_surviving: 12, sessions_reached: 1, sessions_total: 4 });
-  const [row] = await now.query<{ checkpoints: any }>(`SELECT checkpoints FROM sessions WHERE session_id = 'with'`);
-  const kept = typeof row!.checkpoints === "string" ? JSON.parse(row!.checkpoints) : row!.checkpoints;
-  assert.deepEqual(Object.keys(kept).sort(), ["30d", "7d"]);
-  assert.deepEqual(kept["7d"], { added: 20, surviving: 15, measured_at: "2026-12-11T10:30:00Z", age_seconds: 31 * 86_400, ended_at: ended });
+  const rows = await now.query<{ session_id: string; checkpoints: any; paths_checked: boolean | null }>(
+    `SELECT session_id, checkpoints, paths_checked FROM sessions ORDER BY session_id`,
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.session_id, typeof r.checkpoints === "string" ? JSON.parse(r.checkpoints) : r.checkpoints, r.paths_checked]),
+    [["none", {}, null], ["odd", {}, null], ["other-end", {}, null], ["with", {}, null]],
+  );
+});
+
+test("a cost that priced nothing is none, and one that leaves requests out is a floor", async () => {
+  const cat = await tokenFor(db, { email: "cat@example.com", role: "member" });
+  const opus = { model: "claude-opus-5-5", requests: 3, input_tokens: 10, output_tokens: 500, estimated_cost_usd: 6.52 };
+  const fable = { model: "claude-fable-5-2", requests: 4, input_tokens: 10, output_tokens: 20, estimated_cost_usd: null };
+  // As a collector before this sent a session all on models without a known price: a partial estimate of nothing.
+  const none = upload("cat-none", { cost: { total_usd: 0, source: "partial_estimate", unpriced_requests: 4 }, usage: [fable] });
+  // And Codex's, which priced a response that used no tokens, at nothing.
+  const codex = upload("cat-codex", {
+    source: "codex",
+    cost: { total_usd: 0, source: "partial_estimate", unpriced_requests: 1 },
+    usage: [{ model: "gpt-6.3-astra", requests: 2, input_tokens: 10, output_tokens: 20, estimated_cost_usd: 0 }],
+  });
+  const part = upload("cat-part", { cost: { total_usd: 6.52, source: "partial_estimate", unpriced_requests: 4 }, usage: [opus, fable] });
+  for (const body of [none, codex, part, upload("cat-whole")]) assert.equal((await put(cat, body)).status, 200);
+
+  const list = await get(cat, "/sessions");
+  const row = (id: string) => list.body.sessions.find((s: any) => s.session_id === id);
+  assert.deepEqual([row("cat-none").cost_usd, row("cat-none").unpriced_requests], [null, 4]);
+  assert.equal(row("cat-codex").cost_usd, null);
+  assert.deepEqual([row("cat-part").cost_usd, row("cat-part").unpriced_requests], [6.52, 4]);
+  assert.deepEqual([row("cat-whole").cost_usd, row("cat-whole").unpriced_requests], [2, 0]);
+
+  const total = (await get(cat, "/summary?by=user")).body.total;
+  assert.deepEqual([total.cost_usd, total.sessions_without_cost, total.sessions_with_cost_partial], [8.52, 2, 1]);
+});
+
+test("a partial estimate that priced nothing, kept before, is no cost after the upgrade", async (t) => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { migrationAt } = await import("../src/db.ts");
+  const { testDbUrl } = await import("./helpers.ts");
+  const fresh = await testDbUrl();
+  const folder = fresh === "memory://" ? mkdtempSync(join(tmpdir(), "sessionly-unpriced-")) : undefined;
+  t.after(() => folder && rmSync(folder, { recursive: true, force: true }));
+  const url = folder ? `file:${join(folder, "db")}` : fresh;
+  const old = await openDb(url, { migrations: migrationAt("UPDATE sessions SET cost_usd = NULL") });
+  const payload = (usage: unknown) => JSON.stringify({ session: { usage } });
+  await old.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, cost_usd, cost_source, unpriced_requests, payload) VALUES
+       ('default', 'm1', 'claude-code', 'none', 'ann@example.com', 'metadata', 0, 'partial_estimate', 4, $1::jsonb),
+       ('default', 'm1', 'codex', 'zero', 'ann@example.com', 'metadata', 0, 'partial_estimate', 1, $2::jsonb),
+       ('default', 'm1', 'claude-code', 'part', 'ann@example.com', 'metadata', 6.52, 'partial_estimate', 4, $3::jsonb),
+       ('default', 'm1', 'claude-code', 'free', 'ann@example.com', 'metadata', 0, 'estimated', 0, $4::jsonb),
+       ('default', 'm1', 'claude-code', 'odd', 'ann@example.com', 'metadata', 0, 'partial_estimate', 2, $5::jsonb)`,
+    [
+      payload([{ model: "claude-fable-5-2", requests: 4, estimated_cost_usd: null }]),
+      payload([{ model: "gpt-6.3-astra", requests: 2, estimated_cost_usd: 0 }]),
+      payload([{ model: "claude-opus-5-5", requests: 3, estimated_cost_usd: 6.52 }, { model: "claude-fable-5-2", requests: 4, estimated_cost_usd: null }]),
+      payload([]),
+      // A price that is no number, as only a payload stored otherwise than as an upload holds: not read as one.
+      payload([{ model: "claude-fable-5-2", requests: 2, estimated_cost_usd: "a lot" }]),
+    ],
+  );
+  await old.close();
+  const now = await openDb(url);
+  t.after(() => now.close());
+  const rows = await now.query<{ session_id: string; cost_usd: unknown }>(`SELECT session_id, cost_usd FROM sessions ORDER BY session_id`);
+  assert.deepEqual(
+    rows.map((row) => [row.session_id, row.cost_usd == null ? null : Number(row.cost_usd)]),
+    [["free", 0], ["none", null], ["odd", null], ["part", 6.52], ["zero", null]],
+  );
+});
+
+test("what needs attention: models with no price, and sessions and days far above the usual, of what each may see", async () => {
+  const repo = { root: "~/src/attention", remote: "github.com/acme/attention", branch: "main" };
+  const on = (day: number) => `2026-10-0${day}T10:00:00Z`;
+  const priced = { model: "claude-opus-5-5", requests: 3, input_tokens: 10, output_tokens: 500, estimated_cost_usd: 1 };
+  // A few dollars a day, then a session of $923 with 1,324 requests on a model with no price.
+  for (const [day, cost] of [[1, 2], [2, 3], [3, 3], [4, 4], [5, 5]] as const) {
+    const one = upload(`att-${day}`, { repo, started_at: on(day), ended_at: on(day), cost: { total_usd: cost, source: "recorded" }, usage: [priced] });
+    assert.equal((await put(tokens.ann, one)).status, 200);
+  }
+  const big = upload("att-big", {
+    repo,
+    started_at: on(6),
+    ended_at: "2026-10-06T10:30:00Z",
+    cost: { total_usd: 923, source: "partial_estimate", unpriced_requests: 1324 },
+    counts: { prompts: 2, tool_calls: 10, tool_failures: 1, files_changed: 1, lines_added: 30, lines_removed: 5 },
+    usage: [
+      priced,
+      { model: "claude-fable-5-2", requests: 1324, input_tokens: 10, output_tokens: 500, estimated_cost_usd: null },
+      // No requests, or a price not said to be missing: nothing to tell.
+      { model: "no-requests", requests: 0, estimated_cost_usd: null },
+      { model: "not-said", requests: 4 },
+    ],
+  });
+  assert.equal((await put(tokens.ann, big)).status, 200);
+  // Bob's: nothing priced, so no cost figure, and never far above anything.
+  const bobs = upload("att-bob", {
+    repo,
+    machine_id: "machine-2",
+    started_at: on(7),
+    ended_at: on(7),
+    cost: null,
+    usage: [{ model: "gpt-6.3-astra", requests: 7, estimated_cost_usd: null }],
+  });
+  assert.equal((await put(tokens.bob, bobs)).status, 200);
+
+  const ask = (token: string, more = "") => get(token, `/attention?repo_is=github.com/acme/attention${more}`);
+  const admin = await ask(tokens.admin);
+  assert.equal(admin.status, 200);
+  assert.deepEqual(admin.body.unpriced_models, [
+    { model: "claude-fable-5-2", requests: 1324, sessions: 1, people: 1, last_seen: "2026-10-06T10:30:00.000Z" },
+    { model: "gpt-6.3-astra", requests: 7, sessions: 1, people: 1, last_seen: "2026-10-07T10:00:00.000Z" },
+  ]);
+  // Sessions 2 3 3 4 5 923: the median is 3.5, so the threshold is max(25, 35).
+  assert.deepEqual(admin.body.sessions, {
+    floor_usd: 25,
+    times_median: 10,
+    median_usd: 3.5,
+    threshold_usd: 35,
+    over: 1,
+    top: [{
+      machine_id: "machine-1", source: "claude-code", session_id: "att-big", owner_email: "ann@example.com",
+      title: null, repo: "github.com/acme/attention", day: "2026-10-06", cost_usd: 923,
+      estimated: true, partial: true, files_changed: 1, times_median: 263.71,
+    }],
+  });
+  // So are the days, one session each: the threshold is the floor, $100.
+  assert.deepEqual(admin.body.days, {
+    floor_usd: 100,
+    times_median: 3,
+    median_usd: 3.5,
+    threshold_usd: 100,
+    over: 1,
+    top: [{
+      day: "2026-10-06", cost_usd: 923, sessions: 1, started: 1,
+      top_session: { machine_id: "machine-1", source: "claude-code", session_id: "att-big", cost: 923 },
+      estimated: true, partial: true, times_median: 263.71,
+    }],
+  });
+
+  // A member sees their own: Ann does not see Bob's model, and how many people is not hers to count.
+  const ann = await ask(tokens.ann);
+  assert.deepEqual(ann.body.unpriced_models.map((m: any) => [m.model, m.people]), [["claude-fable-5-2", null]]);
+  assert.equal(ann.body.sessions.over, 1);
+  const bob = await ask(tokens.bob);
+  assert.deepEqual(bob.body.unpriced_models.map((m: any) => m.model), ["gpt-6.3-astra"]);
+  assert.deepEqual([bob.body.sessions.median_usd, bob.body.sessions.over, bob.body.days.over], [null, 0, 0]);
+
+  // The filters narrow it: before the big session there is nothing to say.
+  const before = await ask(tokens.admin, "&until=2026-10-06T00:00:00Z");
+  assert.deepEqual([before.body.unpriced_models, before.body.sessions.over, before.body.days.over], [[], 0, 0]);
+  assert.equal((await ask(tokens.admin, "&since=soon")).status, 400);
+});
+
+test("a costly day is what the cost chart has spent on it, not all of a long session on the day it started", async () => {
+  const repo = { root: "~/src/spread", remote: "github.com/acme/spread", branch: "main" };
+  const cost = (total_usd: number, by_day?: unknown) => ({ cost: { total_usd, source: "recorded", ...(by_day ? { by_day } : {}) } });
+  for (const day of [1, 2, 3, 4]) {
+    const at = `2026-08-0${day}T10:00:00Z`;
+    assert.equal((await put(tokens.ann, upload(`spread-${day}`, { repo, started_at: at, ended_at: at, ...cost(40) }))).status, 200);
+  }
+  // $300 over three days, started on the 5th.
+  const long = upload("spread-long", { repo, started_at: "2026-08-05T22:00:00Z", ended_at: "2026-08-07T09:00:00Z", ...cost(300, [
+    { day: "2026-08-05", usd: 100 }, { day: "2026-08-06", usd: 100 }, { day: "2026-08-07", usd: 100 },
+  ]) });
+  assert.equal((await put(tokens.ann, long)).status, 200);
+
+  const chart = (await get(tokens.admin, "/summary?by=day&repo_is=github.com/acme/spread")).body.groups;
+  assert.deepEqual(chart.map((g: any) => [g.key, g.cost_usd]), [
+    ["2026-08-01", 40], ["2026-08-02", 40], ["2026-08-03", 40], ["2026-08-04", 40], ["2026-08-05", 100], ["2026-08-06", 100], ["2026-08-07", 100],
+  ]);
+  // Days 40 40 40 40 100 100 100: the median is 40, the threshold max(100, 120), and no day is over it.
+  const { days } = (await get(tokens.admin, "/attention?repo_is=github.com/acme/spread")).body;
+  assert.deepEqual([days.median_usd, days.threshold_usd, days.over], [40, 120, 0]);
+});
+
+test("a costly day says how many sessions started on it, and which session spent the most on it", async () => {
+  const repo = { root: "~/src/started", remote: "github.com/acme/started", branch: "main" };
+  const recorded = (total_usd: number, by_day?: unknown) => ({ cost: { total_usd, source: "recorded", ...(by_day ? { by_day } : {}) } });
+  const at = (day: string) => ({ started_at: `2026-07-${day}T10:00:00Z`, ended_at: `2026-07-${day}T10:00:00Z` });
+  const sessions = [
+    // Started on the 1st; most of it spent on the 2nd, which no session started on.
+    upload("st-long", { repo, started_at: "2026-07-01T22:00:00Z", ended_at: "2026-07-02T09:00:00Z", ...recorded(610, [{ day: "2026-07-01", usd: 10 }, { day: "2026-07-02", usd: 600 }]) }),
+    upload("st-mid", { repo, ...at("03"), ...recorded(300) }),
+    upload("st-small", { repo, ...at("03"), ...recorded(20) }),
+    // No cost figure, but a session started on the day all the same.
+    upload("st-nocost", { repo, ...at("03"), cost: null }),
+    upload("st-4", { repo, ...at("04"), ...recorded(5) }),
+    upload("st-5", { repo, ...at("05"), ...recorded(5) }),
+    upload("st-6", { repo, ...at("06"), ...recorded(5) }),
+  ];
+  for (const s of sessions) assert.equal((await put(tokens.ann, s)).status, 200);
+  // Days 10 600 320 5 5 5: the median is 7.5, the threshold the floor.
+  const { days } = (await get(tokens.admin, "/attention?repo_is=github.com/acme/started")).body;
+  const key = { machine_id: "machine-1", source: "claude-code" };
+  assert.deepEqual(days.top, [
+    { day: "2026-07-02", cost_usd: 600, sessions: 1, started: 0, top_session: { ...key, session_id: "st-long", cost: 600 }, estimated: false, partial: false, times_median: 80 },
+    { day: "2026-07-03", cost_usd: 320, sessions: 2, started: 3, top_session: { ...key, session_id: "st-mid", cost: 300 }, estimated: false, partial: false, times_median: 42.67 },
+  ]);
+});
+
+test("what needs attention, its sessions, days and models, is read as of one moment", async () => {
+  const asked: (boolean | undefined)[] = [];
+  const watched: Db = { ...db, asOrg: (org, fn, options) => (asked.push(options?.snapshot), db.asOrg(org, fn, options)) };
+  const token = await tokenFor(db, { email: "boss@example.com", role: "admin" });
+  const response = await createApp(watched).request("/api/v1/attention", { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(asked, [true]);
+});
+
+test("a model with no price is one a session priced nothing on, and not one a recorded total covers or a request of no tokens", async () => {
+  const repo = { root: "~/src/unpriced", remote: "github.com/acme/unpriced", branch: "main" };
+  const at = "2026-10-20T10:00:00Z";
+  const sessions = [
+    // An older Codex collector priced each response of a model it had no price for at nothing.
+    upload("unp-legacy", {
+      repo, source: "codex", started_at: at, ended_at: at,
+      cost: { total_usd: 0, source: "partial_estimate", unpriced_requests: 0 },
+      usage: [{ model: "gpt-6.3-astra", requests: 5, input_tokens: 100, output_tokens: 10, estimated_cost_usd: 0 }],
+    }),
+    // The agent recorded what it all cost: its requests are in that total.
+    upload("unp-recorded", {
+      repo, started_at: at, ended_at: at,
+      cost: { total_usd: 4, source: "recorded", unpriced_requests: 0 },
+      usage: [{ model: "claude-fable-5-2", requests: 3, input_tokens: 10, output_tokens: 50, estimated_cost_usd: null }],
+    }),
+    // A response that used no tokens cost nothing, priced or not.
+    upload("unp-empty", {
+      repo, source: "codex", started_at: at, ended_at: at,
+      cost: { total_usd: 2, source: "estimated", unpriced_requests: 0 },
+      usage: [
+        { model: "gpt-6.4", requests: 1, input_tokens: 100, output_tokens: 10, estimated_cost_usd: 2 },
+        { model: "gpt-6.4-spark", requests: 2, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, estimated_cost_usd: null },
+      ],
+    }),
+    // A recorded total with an estimate beside it of what ran outside it: the recorded total covers a model with no
+    // estimate of its own where the session left no request out.
+    upload("unp-covered", {
+      repo, started_at: at, ended_at: at,
+      cost: { total_usd: 10, source: "recorded_and_estimated", unpriced_requests: 0 },
+      usage: [
+        { model: "claude-fable-5-2", requests: 6, input_tokens: 10, output_tokens: 50, estimated_cost_usd: null },
+        { model: "claude-opus-5-5", requests: 1, input_tokens: 10, output_tokens: 50, estimated_cost_usd: 1 },
+      ],
+    }),
+    // And where it did leave requests out, its model with no price is one.
+    upload("unp-outside", {
+      repo, started_at: at, ended_at: at,
+      cost: { total_usd: 10, source: "recorded_and_estimated", unpriced_requests: 4 },
+      usage: [
+        { model: "claude-opus-5-5", requests: 1, input_tokens: 10, output_tokens: 50, estimated_cost_usd: 1 },
+        { model: "grok-9", requests: 4, input_tokens: 10, output_tokens: 50, estimated_cost_usd: null },
+      ],
+    }),
+  ];
+  for (const s of sessions) assert.equal((await put(tokens.ann, s)).status, 200);
+  const { body } = await get(tokens.admin, "/attention?repo_is=github.com/acme/unpriced");
+  assert.deepEqual(body.unpriced_models, [
+    { model: "gpt-6.3-astra", requests: 5, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" },
+    { model: "grok-9", requests: 4, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" },
+  ]);
+});
+
+test("a day a session names but spent nothing on is none of its days", async () => {
+  const repo = { root: "~/src/zero", remote: "github.com/acme/zero", branch: "main" };
+  const floor = { total_usd: 50, source: "partial_estimate", unpriced_requests: 1, by_day: [{ day: "2026-08-10", usd: 50 }, { day: "2026-08-11", usd: 0 }] };
+  assert.equal((await put(tokens.ann, upload("zero-a", { repo, started_at: "2026-08-10T10:00:00Z", ended_at: "2026-08-11T10:00:00Z", cost: floor }))).status, 200);
+  assert.equal((await put(tokens.ann, upload("zero-b", { repo, started_at: "2026-08-12T10:00:00Z", ended_at: "2026-08-12T10:00:00Z", cost: { total_usd: 10, source: "recorded" } }))).status, 200);
+  const [kept] = await db.query<{ cost_by_day: unknown }>(`SELECT cost_by_day FROM sessions WHERE session_id = 'zero-a'`);
+  assert.deepEqual(kept!.cost_by_day, { "2026-08-10": 50 });
+  const look = async () => {
+    const chart = (await get(tokens.admin, "/summary?by=day&repo_is=github.com/acme/zero")).body.groups;
+    const { days } = (await get(tokens.admin, "/attention?repo_is=github.com/acme/zero")).body;
+    return [chart.map((g: any) => [g.key, g.cost_usd, g.sessions, g.sessions_with_cost_partial]), days.median_usd];
+  };
+  const expected = [[["2026-08-10", 50, 1, 1], ["2026-08-12", 10, 1, 0]], 30];
+  assert.deepEqual(await look(), expected);
+  // As a server that kept the day of nothing stored it: the same.
+  await db.query(`UPDATE sessions SET cost_by_day = '{"2026-08-10": 50, "2026-08-11": 0}' WHERE session_id = 'zero-a'`);
+  assert.deepEqual(await look(), expected);
 });

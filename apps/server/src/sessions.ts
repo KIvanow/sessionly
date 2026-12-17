@@ -1,6 +1,8 @@
 // Storing uploaded sessions and answering the dashboard's questions about them.
 import {
+  costIsFloor,
   parseRepo,
+  pricedNothing,
   sessionCovered,
   type ExcludedRepos,
   type FileRow,
@@ -22,6 +24,8 @@ import type { OrgDb } from "./db.ts";
 import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 import { SEEN_AT } from "./seen-at.ts";
+import { compareVersions, parseVersion } from "./versions.ts";
+import { GOES_UP, OUTSIDE_REPO, withinRepository } from "./within-repo.ts";
 
 export const UNKNOWN = "(unknown)";
 
@@ -75,8 +79,60 @@ export function ownerOf(upload: Upload, uploader: Principal): string {
 export const CHECKPOINTS = ["1d", "7d", "30d"] as const;
 const AGE_SECONDS: Record<string, number> = { "1d": 86_400, "7d": 7 * 86_400, "30d": 30 * 86_400 };
 
-/** A checkpoint as it is kept: counts and times, and nothing else an upload may carry with one. */
-type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">>;
+/**
+ * A checkpoint as it is kept: counts and times, and nothing else an upload
+ * may carry with one; and `basis`, what it was measured on, which the
+ * server writes (`CHECKPOINT_BASIS`).
+ */
+type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">> & { basis: number };
+
+/**
+ * What a rewrite checkpoint is measured on now: the repository's files
+ * alone, in the checkout of a worktree that is gone, as Sessionly 0.14.0
+ * (`COUNTED_ON`) and after measures it. One measured before, on every file
+ * a session touched (a scratch file in `/tmp` too), is not kept: an age
+ * that is past is not measured again, so it is simply gone. A kept one
+ * without it is of before.
+ */
+export const CHECKPOINT_BASIS = 2;
+
+/** The first collector whose checkpoints are of `CHECKPOINT_BASIS`. */
+export const COUNTED_ON = "0.14.0";
+
+/**
+ * Whether a checkpoint, kept or in a payload, is of `CHECKPOINT_BASIS`: it
+ * says so, or says nothing of it and the collector of the payload it was
+ * kept with (`collectorVersion`) measures on it. A server from before this
+ * keeps one as it was sent, without `basis`, beside this one.
+ */
+export const ofBasis = (c: unknown, collectorVersion?: unknown): boolean => {
+  if (typeof c !== "object" || c === null) return false;
+  const basis = (c as { basis?: unknown }).basis;
+  if (basis === undefined) return measuresOnBasis(collectorVersion);
+  return typeof basis === "number" && basis >= CHECKPOINT_BASIS;
+};
+
+/** Whether a collector of this version measures checkpoints on `CHECKPOINT_BASIS`. */
+export function measuresOnBasis(collectorVersion: unknown): boolean {
+  const version = typeof collectorVersion === "string" ? parseVersion(collectorVersion) : null;
+  return version !== null && compareVersions(version, parseVersion(COUNTED_ON)!) >= 0;
+}
+
+/**
+ * A payload as it is kept now: of its repository's files alone
+ * (`withinRepository`), and with only the checkpoints of
+ * `CHECKPOINT_BASIS`. What is read of a session stored before, until it is
+ * made so after the server has started (`keepWithinRepository` in db.ts).
+ */
+export function storedNow(payload: Upload): Upload {
+  const out = { ...withinRepository(payload) };
+  if (Array.isArray(out.checkpoints)) {
+    const kept = out.checkpoints.filter((c) => ofBasis(c, payload.session?.collector_version));
+    if (kept.length) out.checkpoints = kept;
+    else delete out.checkpoints;
+  }
+  return out;
+}
 
 /**
  * The checkpoints a session has once an upload is stored, by age. The rule
@@ -88,12 +144,21 @@ type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">>;
  * now, kept or brought, is of a session that went on since, and is none; so
  * a session with no end has none. Of what an upload brings, a measurement
  * taken before the session was as old as the age it is for is not taken.
+ * Nor is any of before `CHECKPOINT_BASIS`: one kept without it, unless the
+ * collector of the payload kept with it (`keptBy`) measures on it, or one an
+ * upload of a collector before `COUNTED_ON` brings, but for one a copy
+ * (`copied`) brings that says it is of it.
  */
-export function mergeCheckpoints(kept: unknown, upload: Upload): Record<string, Checkpoint> {
+export function mergeCheckpoints(
+  kept: unknown,
+  upload: Upload,
+  { copied = false, keptBy }: { copied?: boolean; keptBy?: unknown } = {},
+): Record<string, Checkpoint> {
   const ended = Date.parse(upload.session?.ended_at ?? "");
   const out: Record<string, Checkpoint> = {};
-  const take = (name: unknown, c: Partial<Checkpoint> | null | undefined) => {
+  const take = (name: unknown, c: Partial<Checkpoint> | null | undefined, by?: unknown) => {
     if (!CHECKPOINTS.includes(name as never) || !c || out[name as string]) return;
+    if (!ofBasis(c, by)) return;
     if (timeOf(c.ended_at) !== ended) return;
     const at = timeOf(c.measured_at);
     if (Number.isNaN(at) || at - ended < AGE_SECONDS[name as string]! * 1000) return;
@@ -103,11 +168,18 @@ export function mergeCheckpoints(kept: unknown, upload: Upload): Record<string, 
       measured_at: new Date(at).toISOString(),
       age_seconds: count(c.age_seconds),
       ended_at: new Date(ended).toISOString(),
+      basis: CHECKPOINT_BASIS,
     };
   };
   const before = typeof kept === "string" ? JSON.parse(kept) : kept;
-  for (const [name, c] of Object.entries((before ?? {}) as Record<string, Checkpoint>)) take(name, c);
-  for (const c of upload.checkpoints ?? []) take(c.checkpoint, c);
+  for (const [name, c] of Object.entries((before ?? {}) as Record<string, Checkpoint>)) take(name, c, keptBy);
+  // What the collector says of what it measured on is its version: one from before measured on every file.
+  // A copy this server made (`importDemo`) brings what it kept, which says what it was measured on.
+  const onBasis = measuresOnBasis(upload.session?.collector_version);
+  for (const c of Array.isArray(upload.checkpoints) ? upload.checkpoints : []) {
+    if (onBasis) take(c?.checkpoint, { ...c, basis: CHECKPOINT_BASIS });
+    else if (copied) take(c?.checkpoint, c as Partial<Checkpoint>);
+  }
   return out;
 }
 
@@ -186,8 +258,11 @@ export function mergeOutcomes(kept: unknown, upload: Upload): Record<string, Out
       revert_commits: count(o.revert_commits),
       lines_reverted: count(o.lines_reverted),
     };
+    const lines_tracked = count(o.lines_tracked);
     out[name as string] = {
-      lines_tracked: count(o.lines_tracked),
+      lines_tracked,
+      // None from a sessionly that does not say.
+      lines_landed: typeof o.lines_landed === "number" ? Math.min(count(o.lines_landed), lines_tracked) : null,
       ...counts,
       relanded: o.relanded === true,
       computed_at: new Date(at).toISOString(),
@@ -222,22 +297,35 @@ export type StoreResult = {
 };
 
 /**
+ * What a session cost, as it is kept: none for a partial estimate that
+ * priced nothing (`pricedNothing` in @sessionly/schema). The same was done
+ * to those already kept, in db.ts.
+ */
+function costOf(s: NonNullable<Upload["session"]>): number | null {
+  return pricedNothing(s.cost, s.usage) ? null : (s.cost?.total_usd ?? null);
+}
+
+/** True for what a pull request's number can be: a whole number that the database's integer holds. */
+const isPullNumber = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 2_147_483_647;
+
+/**
  * Store one session, replacing an earlier upload of the same session.
  * `stored` is false when what the server has was kept instead, or when the
  * person has stopped the repository (then a copy of theirs is removed).
  * Someone who was removed refuses the upload.
  */
-/** True for what a pull request's number can be: a whole number that the database's integer holds. */
-const isPullNumber = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 2_147_483_647;
-
-export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal, { copy = false }: { copy?: boolean } = {}): Promise<StoreResult> {
+export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, { copy = false }: { copy?: boolean } = {}): Promise<StoreResult> {
+  // Of the files it names, the repository's: an older collector sent the others too.
+  const upload = withinRepository(sent);
   const s: Session = upload.session ?? {};
   const owner = { email: ownerOf(upload, uploader) };
   const cloud = s.runtime?.kind === "cloud";
   const counts = s.counts ?? {};
   const key = [db.orgId, s.machine_id, s.source, s.session_id];
-  const repoName = s.repo?.remote ?? s.repo?.root ?? s.cwd ?? null;
-  const place: SessionPlace = { repo: repoName, root: s.repo?.root ?? null, cwd: s.cwd ?? null };
+  // A session in no repository is filed under none: where it ran is no repository.
+  const repoName = s.repo?.remote ?? s.repo?.root ?? null;
+  // Where it ran as it was sent, which stops it, but as it is stored: a scratch directory's path is not kept.
+  const place: SessionPlace = { repo: repoName, root: s.repo?.root ?? null, cwd: sent.session?.cwd ?? null };
   // A row filed under the environment's own address is this person's too:
   // storing this would have moved it to them.
   const mayRefile = uploader.role === "env" ? uploader.email : null;
@@ -265,10 +353,12 @@ export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal
     runtime: string | null;
     prompts: number;
     checkpoints: unknown;
+    kept_by: string | null;
     outcomes: unknown;
     outcomes_in_payload: string | null;
   }>(
-    `SELECT owner_email, runtime, prompts, checkpoints, outcomes, (payload->'outcomes')::text AS outcomes_in_payload
+    `SELECT owner_email, runtime, prompts, checkpoints, payload #>> '{session,collector_version}' AS kept_by,
+            outcomes, (payload->'outcomes')::text AS outcomes_in_payload
      FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
     key,
@@ -287,7 +377,7 @@ export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal
   const usage = s.usage ?? [];
   const rewrite = upload.rewrite ?? null;
   // Kept in the payload too, which is what the session's page reads and what a copy is made from (demo.ts).
-  const checkpoints = mergeCheckpoints(existing?.checkpoints, upload);
+  const checkpoints = mergeCheckpoints(existing?.checkpoints, upload, { copied: copy, keptBy: existing?.kept_by });
   // Those a server from before outcomes kept are in the payload alone until
   // `keepOutcomesFromPayloads` gets to the row, beside those kept here before
   // when it ran beside this one or was gone back to: kept already, by the
@@ -322,14 +412,14 @@ export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal
     user_name: s.user?.name ?? null,
     repo: repoName,
     repo_root: place.root,
-    cwd: place.cwd,
+    cwd: s.cwd ?? null,
     branch: s.repo?.branch ?? null,
     title: s.title ?? null,
     started_at: s.started_at ?? null,
     ended_at: s.ended_at ?? null,
     duration_ms: s.duration_ms ?? null,
     active_ms: s.active_ms ?? 0,
-    cost_usd: s.cost?.total_usd ?? null,
+    cost_usd: costOf(s),
     cost_source: s.cost?.source ?? null,
     unpriced_requests: s.cost?.unpriced_requests ?? 0,
     primary_model: s.models?.[0] ?? null,
@@ -364,6 +454,10 @@ export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal
     payload: JSON.stringify(payload),
     // A copy made by `importDemo` (demo.ts). Any other upload of the session makes it its uploader's.
     copied: copy,
+    // Of its repository's files only, as made so above: `keepWithinRepository` (db.ts) passes it over.
+    // Said as false, which the database keeps as true (`sessions_kept_as_now` in db.ts): a payload
+    // written without it, by a server from before this, is looked at again.
+    paths_checked: false,
   };
   const names = Object.keys(columns);
   const casts: Record<string, string> = {
@@ -377,7 +471,8 @@ export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal
   const placeholders = names.map((name, i) => `$${i + 1}${casts[name] ?? ""}`);
   const updates = names
     .filter((name) => !["org_id", "machine_id", "source", "session_id"].includes(name))
-    .map((name) => `${name} = EXCLUDED.${name}`);
+    // As said here, not as the row to insert was kept: that is true already.
+    .map((name) => (name === "paths_checked" ? `${name} = false` : `${name} = EXCLUDED.${name}`));
   // The check above read the row a moment ago. If someone else stored this
   // very session in between, it is theirs: the update is skipped, not won by
   // whoever came last. A copy replaces only a copy.
@@ -391,9 +486,19 @@ export async function storeUpload(db: OrgDb, upload: Upload, uploader: Principal
     [...Object.values(columns), mayRefile],
   );
   if (stored.length === 0) throw new Conflict("this session was uploaded by someone else");
+  if (uploader.tokenId && !cloud && !copy) await noteMachineToken(db, owner.email, s.machine_id!, uploader.tokenId);
   const after = await matchedBy(db, { machine_id: s.machine_id!, source: s.source!, session_id: s.session_id! });
   const spentAfter = await spentBy(db, { machine_id: s.machine_id!, source: s.source!, session_id: s.session_id! });
   return { stored: true, changed: after !== before, spent: spentAfter !== spentBefore };
+}
+
+/** That a person's machine uploaded with this token just now: what names the machine (inventory.ts). */
+async function noteMachineToken(db: OrgDb, email: string, machineId: string, tokenId: string): Promise<void> {
+  await db.query(
+    `INSERT INTO machine_tokens (org_id, owner_email, machine_id, token_id) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (org_id, owner_email, machine_id, token_id) DO UPDATE SET last_seen_at = clock_timestamp()`,
+    [db.orgId, email, machineId, tokenId],
+  );
 }
 
 /**
@@ -677,7 +782,7 @@ export function where(viewer: Principal, filters: Filters): { sql: string; param
 }
 
 /** What a summary can be grouped by, and what a group's key is then, as SQL of a session. */
-const GROUP_KEY: Record<GroupBy, string> = {
+export const GROUP_KEY: Record<GroupBy, string> = {
   user: `owner_email`,
   repo: `coalesce(repo, '${UNKNOWN}')`,
   model: `coalesce(primary_model, '${UNKNOWN}')`,
@@ -708,6 +813,9 @@ const CHARGED = `LEFT JOIN LATERAL (
 /** No more of a session than it cost: one stored a moment ago with a lower cost is charged again after. (A cost below nothing counts as none.) */
 const IN_LIVE = `least(charged.in_live, greatest(coalesce(cost_usd, 0), 0))`;
 
+/** A session whose cost leaves requests out (to models without a known price): the cost is then a floor. `costIsFloor` in @sessionly/schema, as SQL. */
+const COST_PARTIAL = `cost_usd IS NOT NULL AND (cost_source = 'partial_estimate' OR unpriced_requests > 0)`;
+
 // (A cost below nothing is not a cost: none of it in the total, as in what is charged to pull requests.)
 const TOTAL_COLUMNS = `
   count(*) AS sessions,
@@ -716,6 +824,7 @@ const TOTAL_COLUMNS = `
   coalesce(sum(least(charged.in_closed, greatest(coalesce(cost_usd, 0), 0) - ${IN_LIVE})), 0) AS closed_unmerged_usd,
   count(*) FILTER (WHERE cost_usd IS NULL) AS sessions_without_cost,
   count(*) FILTER (WHERE cost_usd IS NOT NULL AND cost_source <> 'recorded') AS sessions_with_estimated_cost,
+  count(*) FILTER (WHERE ${COST_PARTIAL}) AS sessions_with_cost_partial,
   sum(active_ms) AS active_ms, coalesce(sum(active_ms) FILTER (WHERE cost_usd IS NOT NULL AND active_ms > 0), 0) AS active_ms_with_cost,
   coalesce(sum(greatest(cost_usd, 0)) FILTER (WHERE active_ms > 0), 0) AS cost_usd_active, sum(prompts) AS prompts, sum(tool_calls) AS tool_calls,
   sum(tool_failures) AS tool_failures, sum(files_changed) AS files_changed,
@@ -747,6 +856,75 @@ const TOTAL_COLUMNS = `
   sum(${n("rework_commits")}) AS oc_${age}_rework_commits,
   sum(${n("lines_reworked")}) AS oc_${age}_lines_reworked`;
   }).join(",\n  ")}`;
+
+/**
+ * The days a session spent its cost on, as rows `(day, part)` joined to
+ * `sessions`: the share of its cost of each day it names (`cost_by_day`).
+ * Its days are taken only where they can be right: from the day it is seen
+ * on (`SEEN_AT`) to the day it was last stored, as a machine's clock that
+ * lost its time or is ahead would else put them years away. A day it
+ * spent nothing on is none of its days, as one a server from before that
+ * kept may name. Else, as for a session that names none or spent nothing
+ * it names, all of it is of the day it is seen on.
+ */
+export const SPENT_ON = `CROSS JOIN LATERAL (
+    SELECT coalesce(sum((v #>> '{}')::double precision) > 0
+                    AND min(k) >= ${GROUP_KEY.day}
+                    AND max(k) <= to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), false) AS named,
+           sum((v #>> '{}')::double precision) AS usd
+    FROM jsonb_each(coalesce(cost_by_day, '{}'::jsonb)) AS named_days(k, v) WHERE (v #>> '{}')::double precision > 0
+  ) spent_days
+  CROSS JOIN LATERAL (
+    SELECT k AS day, (v #>> '{}')::double precision / spent_days.usd AS part
+    FROM jsonb_each(cost_by_day) AS named_days(k, v) WHERE spent_days.named AND (v #>> '{}')::double precision > 0
+    UNION ALL
+    SELECT ${GROUP_KEY.day}, 1 WHERE NOT spent_days.named
+  ) spent_on`;
+
+/**
+ * The figures of a group that a summary by day spreads over the days spent
+ * on: its money, each day its part of it, and the sessions whose cost is a
+ * floor, by day those with a part of their cost on it, as the day's cost is
+ * then a floor.
+ */
+const SPREAD_BY_DAY = ["cost_usd", "in_pr_usd", "closed_unmerged_usd", "cost_usd_active", "sessions_with_cost_partial"] as const;
+
+/** Those figures, as `TOTAL_COLUMNS` has them, for a session's part of them on a day. */
+const SPREAD_COLUMNS = `
+  coalesce(sum(greatest(cost_usd, 0) * spent_on.part), 0) AS cost_usd,
+  coalesce(sum(${IN_LIVE} * spent_on.part), 0) AS in_pr_usd,
+  coalesce(sum(least(charged.in_closed, greatest(coalesce(cost_usd, 0), 0) - ${IN_LIVE}) * spent_on.part), 0) AS closed_unmerged_usd,
+  coalesce(sum(greatest(cost_usd, 0) * spent_on.part) FILTER (WHERE active_ms > 0), 0) AS cost_usd_active,
+  count(*) FILTER (WHERE ${COST_PARTIAL}) AS sessions_with_cost_partial`;
+
+/**
+ * Groups by day, from `groups` (by the day each session is seen on), with
+ * each day's money what was spent on it: a session that went on for days
+ * has its part of it on each, and counts as a session, with its other
+ * figures, on the day it started. A day spent on that no session started
+ * on is a group of its own. The days still add up to the total.
+ */
+async function spreadByDay(
+  db: OrgDb,
+  groups: Record<string, unknown>[],
+  where: { sql: string; params: unknown[] },
+): Promise<Record<string, unknown>[]> {
+  const spent = await db.query<Record<string, unknown>>(
+    `SELECT spent_on.day AS key, ${SPREAD_COLUMNS} FROM sessions ${CHARGED} ${SPENT_ON} ${where.sql} GROUP BY 1`,
+    where.params,
+  );
+  const byDay = new Map(groups.map((g) => [String(g.key), g]));
+  for (const g of groups) for (const f of SPREAD_BY_DAY) g[f] = 0;
+  for (const row of spent) {
+    let day = byDay.get(String(row.key));
+    if (!day) {
+      day = { key: row.key };
+      byDay.set(String(row.key), day);
+    }
+    for (const f of SPREAD_BY_DAY) day[f] = row[f];
+  }
+  return [...byDay.values()].sort((a, b) => String(a.key).localeCompare(String(b.key)));
+}
 
 /** To a millionth of a dollar, as a pull request's cost is. */
 const money = (usd: number): number => Math.round(usd * 1e6) / 1e6;
@@ -785,6 +963,7 @@ function totals(row: Record<string, unknown>): Totals {
     not_in_pr_usd: Math.max(0, money(num(row.cost_usd) - money(num(row.in_pr_usd)) - money(num(row.closed_unmerged_usd)))),
     sessions_without_cost: num(row.sessions_without_cost),
     sessions_with_estimated_cost: num(row.sessions_with_estimated_cost),
+    sessions_with_cost_partial: num(row.sessions_with_cost_partial),
     active_ms: num(row.active_ms),
     active_ms_with_cost: num(row.active_ms_with_cost),
     cost_usd_active: num(row.cost_usd_active),
@@ -824,10 +1003,11 @@ export async function summarize(
 ): Promise<{ groups: Totals[]; total: Totals }> {
   const { sql, params } = where(viewer, filters);
   const order = by === "day" ? "1" : "cost_usd DESC, 1";
-  const groups = await db.query(
+  let groups = await db.query(
     `SELECT ${GROUP_KEY[by]} AS key, ${TOTAL_COLUMNS} FROM sessions ${CHARGED} ${sql} GROUP BY 1 ORDER BY ${order}`,
     params,
   );
+  if (by === "day") groups = await spreadByDay(db, groups, { sql, params });
   const [total] = await db.query(`SELECT 'total' AS key, ${TOTAL_COLUMNS} FROM sessions ${CHARGED} ${sql}`, params);
   const out = { groups: groups.map(totals), total: totals(total ?? { key: "total" }) };
   // What other agents' sessions did to each group's: the groups are of the same sessions as the total, apart.
@@ -882,7 +1062,7 @@ export async function listSessions(
                FROM jsonb_array_elements(payload->'session'->'prompts') WITH ORDINALITY AS t(p, n)
               WHERE coalesce(p->'text'->>'preview', '') <> ''
               ORDER BY n LIMIT 1) AS first_prompt,
-            started_at, duration_ms, active_ms, cost_usd, cost_source, primary_model, prompts,
+            started_at, duration_ms, active_ms, cost_usd, cost_source, unpriced_requests, primary_model, prompts,
             tool_calls, tool_failures, files_changed, lines_added, lines_removed, review_runs, content,
             captured_by, rw_files_measured, rw_files_rewritten, rw_lines_added,
             rw_lines_surviving, updated_at
@@ -909,6 +1089,7 @@ export async function listSessions(
       active_ms: num(r.active_ms),
       cost_usd: numOrNull(r.cost_usd),
       cost_source: (r.cost_source as string) ?? null,
+      unpriced_requests: num(r.unpriced_requests),
       primary_model: (r.primary_model as string) ?? null,
       prompts: num(r.prompts),
       tool_calls: num(r.tool_calls),
@@ -939,15 +1120,17 @@ export async function getSession(
   viewer: Principal,
   key: { machine_id: string; source: string; session_id: string },
 ): Promise<{ owner_email: string; updated_at: string; upload: Upload } | null> {
-  const rows = await db.query<{ owner_email: string; updated_at: unknown; payload: unknown }>(
-    `SELECT owner_email, updated_at, payload FROM sessions
+  const rows = await db.query<{ owner_email: string; updated_at: unknown; payload: unknown; paths_checked: boolean | null }>(
+    `SELECT owner_email, updated_at, payload, paths_checked FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
     [db.orgId, key.machine_id, key.source, key.session_id],
   );
   const row = rows[0];
   if (!row || (!seesAll(viewer) && row.owner_email !== viewer.email)) return null;
-  const payload = typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload;
-  return { owner_email: row.owner_email, updated_at: iso(row.updated_at) ?? "", upload: payload as Upload };
+  const payload = (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as Upload;
+  // One stored before, not yet made what it would be stored as now (`keepWithinRepository` in db.ts), is shown as that.
+  const upload = row.paths_checked ? payload : storedNow(payload);
+  return { owner_email: row.owner_email, updated_at: iso(row.updated_at) ?? "", upload };
 }
 
 /**
@@ -960,11 +1143,19 @@ export async function listFiles(
   filters: Filters,
   limit: number,
 ): Promise<{ files: FileRow[]; total: number }> {
-  const { sql, params } = where(viewer, filters);
-  const and = `${sql} AND`;
+  const { sql, params: asked } = where(viewer, filters);
+  // A file outside the repository is none of its files, nor is any of a home directory kept in git, nor of
+  // a session in no repository. An upload is stored without them, and those stored before are made so
+  // after the server has started (`keepWithinRepository` in db.ts): until that has come to a session,
+  // they are left out here, with any that has a `..` in it, which may go above the repository.
+  const params = [...asked, OUTSIDE_REPO, GOES_UP];
+  const [outside, goesUp] = [`$${params.length - 1}`, `$${params.length}`];
+  const and = `${sql} AND (paths_checked OR ((coalesce(payload #>> '{session,repo,root}', '') <> '~' OR runtime = 'cloud' OR machine_id = 'cloud')
+    AND (coalesce(payload #>> '{session,repo,root}', '') <> '' OR coalesce(payload #>> '{session,repo,remote}', '') <> ''))) AND`;
+  const ours = (path: string) => `(paths_checked OR (${path} !~ ${outside} AND ${path} !~ ${goesUp}))`;
   const changed = `sessions CROSS JOIN LATERAL
     jsonb_array_elements(coalesce(payload->'session'->'files', '[]'::jsonb)) AS f
-    ${and} coalesce((f->>'writes')::double precision, 0) > 0`;
+    ${and} coalesce((f->>'writes')::double precision, 0) > 0 AND ${ours("f->>'path'")}`;
   const rows = await db.query(
     `SELECT f->>'path' AS path,
             count(DISTINCT machine_id || '/' || source || '/' || session_id) AS sessions,
@@ -988,7 +1179,7 @@ export async function listFiles(
             bool_and(coalesce((r->>'exists')::boolean, true)) AS exists_now
      FROM sessions CROSS JOIN LATERAL
        jsonb_array_elements(coalesce(payload->'rewrite'->'files', '[]'::jsonb)) AS r
-     ${sql} GROUP BY 1`,
+     ${and} ${ours("r->>'path'")} GROUP BY 1`,
     params,
   );
   const rewrite = new Map(measured.map((r) => [String(r.path), r]));

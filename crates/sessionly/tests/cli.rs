@@ -470,6 +470,18 @@ fn capture(home: &Path, payload: serde_json::Value) {
     assert_silent_success(&out, "capture");
 }
 
+/// Make `dir` a repository of its own: only a repository's files are
+/// measured and sent, and a session in no repository has none.
+fn git_init(dir: &Path) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["init", "--quiet", "--initial-branch", "main"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git init: {}", stderr(&out));
+}
+
 /// A session in `cwd` that created `new.txt` (four lines) and added two lines to `old.txt`.
 fn capture_editing_session(home: &Path, id: &str, cwd: &Path) {
     use serde_json::json;
@@ -512,6 +524,7 @@ fn rewrite_rate_follows_the_files_on_disk() {
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
+    git_init(&repo);
     capture_editing_session(home.path(), "edit-1", &repo);
     // The files as the agent left them.
     fs::write(
@@ -1191,6 +1204,7 @@ fn upload_sends_each_session_once_and_again_when_it_changes() {
     for (id, dir) in [("up-1", "one"), ("up-2", "two")] {
         let repo = home.path().join(dir);
         fs::create_dir_all(&repo).unwrap();
+        git_init(&repo);
         capture_editing_session(home.path(), id, &repo);
     }
 

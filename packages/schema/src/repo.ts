@@ -17,7 +17,7 @@ export interface RepoName {
 
 /** The names one session goes by: what it is filed under, and where it ran. */
 export interface SessionPlace {
-  /** What the server files it under: the remote, else the root, else the working directory. */
+  /** What the server files it under: the remote, else the root. None for a session in no repository. */
   repo?: string | null;
   root?: string | null;
   cwd?: string | null;

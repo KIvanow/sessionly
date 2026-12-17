@@ -17,9 +17,10 @@ const on = (agent: string, version: string | null, status: InventoryInstall["sta
   upgraded_at: null,
 });
 
-const machine = (owner_email: string, machine_id: string, agents: InventoryInstall[]): InventoryMachine => ({
+const machine = (owner_email: string, machine_id: string, agents: InventoryInstall[], name: string | null = null): InventoryMachine => ({
   owner_email,
   machine_id,
+  name,
   runtime: machine_id === "cloud" ? "cloud" : null,
   last_active: "2026-12-01T10:00:00.000Z",
   agents,
@@ -52,16 +53,50 @@ const INVENTORY: Inventory = {
   events: [],
 };
 
+test("the periods offered are a week, 30 days by default, 90 days and all time, and the shorter two are told by the day", () => {
+  assert.deepEqual(v.PERIODS, ["7", "30", "90", "all"]);
+  assert.equal(v.DEFAULT_PERIOD, "30");
+  assert.deepEqual(v.PERIODS.map(v.byDay), [true, true, false, false]);
+  assert.equal(v.periodSince("7", NOW), "2026-11-27T12:00:00.000Z");
+});
+
 test("a period asks for sessions since so many days back, the same within an hour", () => {
   assert.equal(v.periodSince("all", NOW), undefined);
   assert.equal(v.periodSince("30", NOW), "2026-11-04T12:00:00.000Z");
   assert.equal(v.periodSince("90", NOW + 59 * 60_000), "2026-09-05T12:00:00.000Z");
 });
 
-test("a machine is named by the start of its id, and cloud sessions as the cloud", () => {
+test("a machine is named by its token's name, else by the start of its id, and cloud sessions as the cloud", () => {
   assert.equal(v.shortMachine(INVENTORY.machines[0]!), "01234567");
   assert.equal(v.shortMachine(INVENTORY.machines[1]!), "Cloud");
-  assert.equal(v.shortMachine({ machine_id: "abc", runtime: null }), "abc");
+  assert.equal(v.shortMachine({ machine_id: "abc", runtime: null, name: null }), "abc");
+  assert.equal(v.shortMachine({ machine_id: "bacc60ec12", runtime: null, name: "Monstrosity" }), "Monstrosity");
+});
+
+test("a version change is said of the machine named as the table names it", () => {
+  const machines = [machine("ann@acme.dev", "bacc60ec12", [], "Monstrosity"), machine("ann@acme.dev", "cloud", [])];
+  assert.equal(v.changeMachine({ owner_email: "ann@acme.dev", machine_id: "bacc60ec12" }, machines), "Monstrosity");
+  // one no longer listed: the start of its id
+  assert.equal(v.changeMachine({ owner_email: "bo@acme.dev", machine_id: "fedcba9876" }, machines), "fedcba98");
+});
+
+test("two machines that would be named the same have the start of their ids too", () => {
+  const machines = [
+    machine("ann@acme.dev", "bacc60ec12", [], "laptop"),
+    machine("bo@acme.dev", "fedcba9876", [], "laptop"),
+    machine("bo@acme.dev", "0011223344", [], "desk"),
+    machine("ann@acme.dev", "cloud", []),
+    machine("bo@acme.dev", "cloud", []),
+  ];
+  assert.equal(v.shortMachine(machines[0]!, machines), "laptop (bacc60ec)");
+  assert.equal(v.shortMachine(machines[1]!, machines), "laptop (fedcba98)");
+  assert.equal(v.shortMachine(machines[2]!, machines), "desk");
+  // each person's cloud sessions are one row of their own, named as the cloud
+  assert.equal(v.shortMachine(machines[3]!, machines), "Cloud");
+  assert.equal(v.changeMachine({ owner_email: "bo@acme.dev", machine_id: "fedcba9876" }, machines), "laptop (fedcba98)");
+  // the same machine listed for two people is one name
+  const shared = [machine("ann@acme.dev", "bacc60ec12", [], "laptop"), machine("bo@acme.dev", "bacc60ec12", [], "laptop")];
+  assert.equal(v.shortMachine(shared[0]!, shared), "laptop");
 });
 
 test("how long ago is said in days", () => {

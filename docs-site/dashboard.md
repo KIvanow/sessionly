@@ -27,11 +27,20 @@ light or dark as the system is, and serves the same two typefaces itself, from
   prompts, tokens, tool calls and failure rate, files changed, the share of files rewritten
   since and of agent lines kept at 7 days (see [Rewrite rate](rewrite-rate.md#at-1-7-and-30-days));
   cost per day (per week for long ranges, with a table
-  view; choosing a column narrows the page to that day or week); and the same totals by tool (with
-  **Compare agents**, to the Compare page), person, repository and model. A repository's row names the agents and models that worked in
+  view; choosing a column narrows the page to that day or week). A day's cost is what was
+  spent on it: a Claude Code or Codex session that went on for days has its part on each day
+  it spent money on (see [how cost is calculated](cost.md#how-cost-is-calculated)), and any other session all of it on the day it
+  started. A session counts on the day it started, as do its other figures, and choosing a
+  column narrows the page to the sessions that started in it: a column can have a cost with no
+  session started on it, and the figures of a column chosen are of its sessions, all they cost
+  whenever it was spent. The period is of the sessions that started in it too, so one that
+  started before it is not in the chart, whatever it spent since; and the same totals by tool (with
+  **Compare agents**, to the Compare page), person, repository and model. Sessions that ran in
+  no repository (in `~/Downloads`, say) are one row, **no repository**, with no files. A repository's row names the agents and models that worked in
   it, and opens to compare those agents within it and to list the files they changed: which
   agents touched each file, sessions, lines added and removed, how many of the agents' lines
-  are still there, and when it was last changed.
+  are still there, and when it was last changed. Under the cost per day,
+  [Needs attention](#needs-attention) shows when there is something in it.
 - **Sessions:** a searchable, paged list, 50 to a page. A Reviews column appears when a
   session on the page has [review runs](session-record.md#review-runs); `?` is a session
   whose review runs are not known: captured by an older Sessionly, which did not count them,
@@ -63,7 +72,9 @@ light or dark as the system is, and serves the same two typefaces itself, from
   admins it also has what to set up for cloud agents and for pull requests.
 
 Period, person, repository, tool and model filters apply to both Overview and Sessions; a
-session counts under its most used model. Some of them are shown only when there is something
+session counts under its most used model. A repository is named in the filters as in the
+tables (`acme/web`), with its full name (`github.com/acme/web`) when you point at it. Where two
+would read the same (`github.com/acme/web` and `gitlab.com/acme/web`), both are named in full. Some of them are shown only when there is something
 to choose:
 
 - the person filter and the totals by person are an admin's: a member has one person to see;
@@ -74,9 +85,42 @@ to choose:
 
 Someone signed in to more than one organisation in the same browser gets a switch between them.
 
+## Needs attention
+
+On the Overview, under the cost per day. It is of the whole period with the filters as they
+are, as the cost chart is, and of the sessions you may see: an admin's and a viewer's of
+everyone's, a member's of their own. When there is nothing in it, it is not shown.
+
+- **Models with no price:** each model with requests that have no price, with how many
+  requests, in how many sessions, of how many people (for an admin and a viewer), and when it was last
+  used. Those requests are in no cost figure, so the cost shown is lower than what was spent.
+  A model whose requests are in a total the agent recorded is not one, unless the session
+  says it left requests out of its cost. A price is added to the table in
+  [`pricing.rs`](https://github.com/KIvanow/sessionly/blob/main/crates/sessionly/src/pricing.rs)
+  once the model's maker publishes one (see Prices in
+  [CONTRIBUTING](https://github.com/KIvanow/sessionly/blob/main/CONTRIBUTING.md#prices)); it
+  is never guessed.
+- **Costly sessions:** a session is listed when it cost at least 10 times the median session
+  here, and at least $25. In a team whose sessions cost $3.50 at the median, that is $35 and
+  more. The five costliest are shown, each with its files changed and how many times the
+  median it is, and a link to the session.
+- **Costly days:** a day (UTC) is listed when it cost at least 3 times the median day here, of
+  the days with a cost, and at least $100. A day's cost is what was spent on it, as the cost
+  per day has it: a session that went on for several days counts its part on each, and is
+  among the sessions of each. A day's link narrows the page to it, as choosing it on the chart
+  does. A day on which none of those sessions started (all of it was spent by sessions that
+  started before) would show no sessions there: its link opens the session that spent the
+  most on it instead, and says so.
+
+A session with no cost figure is in neither the medians nor the lists. A cost that is an
+estimate is marked `~`, and one with requests that have no price reads "at least" and says
+so: it cost more than that, as everywhere on the dashboard (see [Cost](cost.md)). With a single session, or a single day, the median is that one, and nothing is listed.
+The same is `GET /attention` in the [API](api.md).
+
 ## Stop submitting a repository
 
-Choosing one repository, on Overview or Sessions, offers **Stop submitting**. After you
+Choosing one repository, on Overview or Sessions, offers **Stop submitting**. (A folder that
+is no repository is not offered there: `sessionly exclude ~/Downloads` stops it.) After you
 confirm, it deletes the sessions you submitted from it and stops further ones; for a folder
 that is named by its path, the folders inside it and repositories cloned there are stopped too.
 Repositories you stopped are listed there, with **Allow again**. The copies on your machines

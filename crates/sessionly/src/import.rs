@@ -73,6 +73,13 @@ fn is_prompt(row: &Value) -> bool {
     }
 }
 
+/// True for the row Claude Code writes when the person interrupts a turn.
+fn is_interrupt(row: &Value) -> bool {
+    text_of(&row["message"]["content"])
+        .trim_start()
+        .starts_with("[Request interrupted")
+}
+
 /// A tool result reduced to what normalizing reads, plus its original size.
 fn slim_result(result: &Value) -> Value {
     let mut slim = json!({ "_bytes": result.to_string().len() });
@@ -225,6 +232,11 @@ fn read_file(
     // finish is the only sign the turn ended.
     let mut open_turn: Option<Value> = None;
     let mut answered_at: Option<String> = None;
+    // The prompt the person sent last, and whether the model went on after
+    // its turn ended (a background task finished): that is the same turn
+    // taken up again, not a prompt.
+    let mut asked: Option<Value> = None;
+    let mut taken_up = false;
     let with_agent = |mut payload: Value| {
         if let Some((id, kind)) = agent {
             payload["agent_id"] = json!(id);
@@ -260,6 +272,8 @@ fn read_file(
                     out.push(&done, "Stop", json!({ "prompt_id": id }));
                 }
                 open_turn = Some(row["promptId"].clone());
+                asked = open_turn.clone();
+                taken_up = false;
                 answered_at = None;
                 let mut payload = json!({
                     "prompt_id": row["promptId"],
@@ -271,6 +285,22 @@ fn read_file(
                 out.push(at, "UserPromptSubmit", payload);
             }
             Some("user") => {
+                // The person stopped the turn: it writes no duration row, and
+                // is over. What a background task does after it is not its.
+                if agent.is_none() && is_interrupt(&row) {
+                    // Where it ended, for a turn that was not seen to stop:
+                    // nothing after this is its (see `active_ms`).
+                    let id = open_turn
+                        .clone()
+                        .or_else(|| asked.clone().filter(|_| taken_up));
+                    if let Some(id) = id {
+                        out.push(at, "TurnInterrupted", json!({ "prompt_id": id }));
+                    }
+                    open_turn = None;
+                    answered_at = None;
+                    asked = None;
+                    taken_up = false;
+                }
                 if let Some(mut command) =
                     crate::reviews::command_row(&row).filter(|_| agent.is_none())
                 {
@@ -330,6 +360,12 @@ fn read_file(
                 if agent.is_none() && row["message"]["stop_reason"] == "end_turn" {
                     answered_at = Some(at.to_string());
                 }
+                if let Some(id) = asked.as_ref().filter(|_| agent.is_none()) {
+                    if open_turn.is_none() && !taken_up {
+                        taken_up = true;
+                        out.push(at, "TurnResumed", json!({ "prompt_id": id }));
+                    }
+                }
                 let blocks = row["message"]["content"].as_array();
                 for block in blocks
                     .into_iter()
@@ -364,9 +400,15 @@ fn read_file(
                         out.push(at, "UserPromptExpansion", command);
                     }
                 }
+                // The turn is the prompt's, whatever came in it since (a
+                // background task's notification has an id of its own).
                 Some("turn_duration") => {
-                    open_turn = None;
-                    out.push(at, "Stop", json!({ "prompt_id": prompt_id }));
+                    let id = open_turn
+                        .take()
+                        .or_else(|| asked.clone().filter(|_| taken_up))
+                        .unwrap_or_else(|| json!(prompt_id));
+                    taken_up = false;
+                    out.push(at, "Stop", json!({ "prompt_id": id }));
                 }
                 Some("compact_boundary") => out.push(at, "PostCompact", json!({})),
                 _ => {}
@@ -490,7 +532,7 @@ impl AgentHomes {
 
 /// Raised when an importer reads more, or differently, from the same files,
 /// so that sessions imported by an older binary are imported again.
-const IMPORT_VERSION: u64 = 15;
+const IMPORT_VERSION: u64 = 16;
 
 fn import_start(import_file: &Path) -> Option<Value> {
     use std::io::BufRead;
@@ -1131,7 +1173,8 @@ mod tests {
         use crate::session::{Outcome, ToolStatus::*};
         assert_eq!(s.prompts[0].outcome, Some(Outcome::Completed));
         assert_eq!(s.prompts[1].outcome, None);
-        assert_eq!(s.active_ms, 15_000);
+        // the turn that never ended counts up to the call made in it
+        assert_eq!(s.active_ms, 17_000);
 
         let status: Vec<_> = s
             .tool_calls
@@ -1182,6 +1225,23 @@ mod tests {
             claude_projects: Some(projects.to_path_buf()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_session_imported_by_0_14_0_is_imported_again() {
+        let dir = tempfile::tempdir().unwrap();
+        sample(dir.path());
+        let data = dir.path().join("data");
+        let homes = claude_only(dir.path());
+        assert_eq!(import_all(&homes, &data, &[], &[]).imported, 1);
+        let file = data.join("imported/claude-code/sess-1.jsonl");
+        let saved = fs::read_to_string(&file).unwrap();
+        let (first, rest) = saved.split_once('\n').unwrap();
+        let mut start: Value = serde_json::from_str(first).unwrap();
+        // what 0.14.0's importer recorded
+        start["payload"]["import_version"] = json!(15);
+        fs::write(&file, format!("{start}\n{rest}")).unwrap();
+        assert_eq!(import_all(&homes, &data, &[], &[]).imported, 1);
     }
 
     #[test]
@@ -1705,6 +1765,215 @@ mod tests {
             Some(crate::session::Outcome::Completed)
         );
         assert_eq!(s.prompts[1].outcome, None);
+    }
+
+    #[test]
+    fn a_turn_ends_for_its_prompt_when_a_background_task_reported_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/notified.jsonl");
+        let notified = |second: u32, content: Value| {
+            user(
+                second,
+                "n1",
+                content,
+                json!({ "turnOrigin": "task_notification" }),
+            )
+        };
+        write_rows(
+            &path,
+            &[
+                user(1, "p1", json!("go"), json!({ "turnOrigin": "human" })),
+                tool_use(2, "t1", "Bash", json!({ "command": "make &" })),
+                result(3, "t1", json!({}), json!({})),
+                notified(4, json!("<task-notification>done</task-notification>")),
+                tool_use(5, "t2", "Bash", json!({ "command": "make test" })),
+                notified(
+                    6,
+                    json!([{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]),
+                ),
+                json!({ "type": "system", "subtype": "turn_duration", "timestamp": ts(8) }),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let stops: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["hook"] == "Stop")
+            .map(|e| &e["payload"]["prompt_id"])
+            .collect();
+        assert_eq!(stops, [&json!("p1")]);
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(
+            s.prompts[0].outcome,
+            Some(crate::session::Outcome::Completed)
+        );
+        assert_eq!(s.prompts[0].ended_at.unwrap().timestamp() % 60, 8);
+    }
+
+    #[test]
+    fn work_a_background_task_starts_after_the_turn_counts_and_the_wait_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/later.jsonl");
+        let duration = |second: u32| json!({ "type": "system", "subtype": "turn_duration", "timestamp": ts(second) });
+        write_rows(
+            &path,
+            &[
+                user(1, "p1", json!("go"), json!({ "turnOrigin": "human" })),
+                tool_use(2, "t1", "Bash", json!({ "command": "make &" })),
+                result(3, "t1", json!({}), json!({})),
+                duration(5),
+                user(
+                    30,
+                    "n1",
+                    json!("<task-notification>done</task-notification>"),
+                    json!({ "turnOrigin": "task_notification" }),
+                ),
+                tool_use(31, "t2", "Bash", json!({ "command": "make test" })),
+                user(
+                    32,
+                    "n1",
+                    json!([{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]),
+                    json!({}),
+                ),
+                duration(35),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.prompts.len(), 1);
+        assert_eq!(s.active_ms, 4_000 + 4_000);
+    }
+
+    #[test]
+    fn an_interrupted_turn_is_over_and_takes_no_later_background_turn() {
+        // The background task's turn hours later, and within the pause that
+        // joins work under no prompt's id to a turn that did not stop: the
+        // interruption ends the turn all the same.
+        for times in [
+            ["13:00:00", "13:00:10", "13:00:50", "13:01:00"],
+            ["10:01:00", "10:01:10", "10:01:50", "10:02:00"],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("p/interrupted.jsonl");
+            let at = |mut row: Value, time: &str| {
+                row["timestamp"] = json!(format!("2026-11-01T{time}.000Z"));
+                row
+            };
+            write_rows(
+                &path,
+                &[
+                    user(0, "p1", json!("go"), json!({ "turnOrigin": "human" })),
+                    tool_use(1, "t1", "Bash", json!({ "command": "make &" })),
+                    result(2, "t1", json!({}), json!({})),
+                    user(
+                        3,
+                        "p1",
+                        json!([{ "type": "text", "text": "[Request interrupted by user]" }]),
+                        json!({}),
+                    ),
+                    at(
+                        user(
+                            0,
+                            "n1",
+                            json!("<task-notification>done</task-notification>"),
+                            json!({ "turnOrigin": "task_notification" }),
+                        ),
+                        times[0],
+                    ),
+                    at(
+                        tool_use(0, "t2", "Bash", json!({ "command": "make test" })),
+                        times[1],
+                    ),
+                    at(
+                        user(
+                            0,
+                            "n1",
+                            json!([{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]),
+                            json!({}),
+                        ),
+                        times[2],
+                    ),
+                    at(
+                        json!({ "type": "system", "subtype": "turn_duration" }),
+                        times[3],
+                    ),
+                ],
+            );
+            let events = events_from_transcript(&path).unwrap();
+            let stops: Vec<&Value> = events
+                .iter()
+                .filter(|e| e["hook"] == "Stop" || e["hook"] == "TurnResumed")
+                .map(|e| &e["payload"]["prompt_id"])
+                .collect();
+            assert_eq!(stops, [&json!("n1")], "{times:?}");
+            let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+            assert_eq!(s.prompts.len(), 1);
+            assert_eq!(s.prompts[0].outcome, None, "{times:?}");
+            assert_eq!(s.active_ms, 2_000, "{times:?}");
+        }
+    }
+
+    #[test]
+    fn a_background_stop_under_an_interrupted_prompt_does_not_complete_it() {
+        // The background task's notification came under the interrupted
+        // prompt's id, and so does the stop its turn ended with.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/interrupted.jsonl");
+        let at = |mut row: Value, time: &str| {
+            row["timestamp"] = json!(format!("2026-11-01T{time}.000Z"));
+            row
+        };
+        write_rows(
+            &path,
+            &[
+                user(0, "p1", json!("go"), json!({ "turnOrigin": "human" })),
+                tool_use(1, "t1", "Bash", json!({ "command": "make &" })),
+                result(2, "t1", json!({}), json!({})),
+                user(
+                    3,
+                    "p1",
+                    json!([{ "type": "text", "text": "[Request interrupted by user]" }]),
+                    json!({}),
+                ),
+                at(
+                    user(
+                        0,
+                        "p1",
+                        json!("<task-notification>done</task-notification>"),
+                        json!({ "turnOrigin": "task_notification" }),
+                    ),
+                    "10:01:00",
+                ),
+                at(
+                    tool_use(0, "t2", "Bash", json!({ "command": "make test" })),
+                    "10:01:10",
+                ),
+                at(
+                    user(
+                        0,
+                        "p1",
+                        json!([{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]),
+                        json!({}),
+                    ),
+                    "10:01:50",
+                ),
+                at(
+                    json!({ "type": "system", "subtype": "turn_duration" }),
+                    "10:02:00",
+                ),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let stops: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["hook"] == "Stop")
+            .map(|e| &e["payload"]["prompt_id"])
+            .collect();
+        assert_eq!(stops, [&json!("p1")]);
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.prompts.len(), 1);
+        assert_eq!(s.prompts[0].outcome, None);
+        assert_eq!(s.prompts[0].ended_at, None);
+        assert_eq!(s.active_ms, 2_000);
     }
 
     #[test]

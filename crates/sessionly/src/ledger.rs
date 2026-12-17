@@ -125,6 +125,12 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 );
 ";
 
+/// The rule a rewrite checkpoint's lines are measured by. 2 (0.14.0): only
+/// the files of the session's repository, as each is now in its checkout.
+/// 1: every file the session changed, outside files and worktree copies
+/// that have gone too.
+const REWRITE_BASIS: i64 = 2;
+
 /// The rewrite measurement of a session as it was at fixed ages after it
 /// ended (`rewrite::CHECKPOINTS`). A row is written once and never changed:
 /// what was there on day 7 cannot be measured again on day 8. Made apart from
@@ -133,7 +139,9 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 /// from: one of another end is of a session that went on since, or whose
 /// end was read again, and goes. `checkpoints_since` is when this ledger began keeping them:
 /// an age a session reached before that was not measured then, and is not
-/// made up later.
+/// made up later. `basis` is the rule the lines were measured by
+/// (`REWRITE_BASIS`): a row of an older one is kept, so that its age is not
+/// measured again, and is never read.
 const CHECKPOINT_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS rewrite_checkpoints (
     session_id  TEXT NOT NULL,
@@ -145,6 +153,7 @@ CREATE TABLE IF NOT EXISTS rewrite_checkpoints (
     age_seconds INTEGER NOT NULL,
     -- when the session had ended, as the age was counted
     ended_at    TEXT NOT NULL,
+    basis       INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (session_id, checkpoint)
 );
 CREATE TABLE IF NOT EXISTS checkpoints_since (
@@ -219,6 +228,8 @@ CREATE TABLE IF NOT EXISTS outcome_checkpoints (
     scope              TEXT NOT NULL,
     -- JSON array of OutcomeBy
     by_agent           TEXT NOT NULL DEFAULT '[]',
+    -- null from a build that did not note them
+    lines_landed       INTEGER,
     PRIMARY KEY (session_id, checkpoint)
 );
 CREATE TABLE IF NOT EXISTS outcome_scans (
@@ -232,7 +243,10 @@ CREATE TABLE IF NOT EXISTS outcome_scans (
     failures      INTEGER NOT NULL DEFAULT 0,
     -- the session's lines in repositories the last reading read; null from
     -- a build that did not note them
-    lines_tracked INTEGER
+    lines_tracked INTEGER,
+    -- of those, the most a commit in the history read had landed; null from
+    -- a build that did not note them
+    lines_landed  INTEGER
 );
 CREATE TABLE IF NOT EXISTS outcome_repos (
     -- a worktree's top, as sessions name it
@@ -287,6 +301,8 @@ pub struct OutcomeTarget {
     pub failures: u32,
     /// Its lines in the repositories the last reading read, if it noted them.
     pub tracked: Option<u64>,
+    /// Of those, the most a commit in the history read had landed, if it noted them.
+    pub landed: Option<u64>,
     /// The ages already counted.
     pub kept: Vec<String>,
 }
@@ -298,7 +314,8 @@ pub struct OutcomeTarget {
 pub struct OutcomeScan {
     pub session_id: String,
     pub ended_at: DateTime<Utc>,
-    pub read: Option<(Vec<OutcomeEvent>, String)>,
+    /// The events, how many of its lines a commit landed, and which refs were read.
+    pub read: Option<(Vec<OutcomeEvent>, u64, String)>,
     /// Its lines in the repositories read.
     pub tracked: u64,
 }
@@ -375,6 +392,9 @@ pub struct RewriteTarget {
     pub session_id: String,
     /// Repository root, or the session's working directory.
     pub base: Option<String>,
+    /// The session's repository root, and where it ran.
+    pub repo_root: Option<String>,
+    pub cwd: Option<String>,
     pub path: String,
     pub hashes: Vec<u64>,
 }
@@ -653,6 +673,8 @@ impl Ledger {
         tx.execute_batch(WORKTREE_TABLES)?;
         // A build from before the agent of a later commit was noted.
         for (table, column, kind) in [
+            // checkpoints kept before it were measured by the first rule
+            ("rewrite_checkpoints", "basis", "INTEGER NOT NULL DEFAULT 1"),
             ("outcome_events", "by_session", "TEXT"),
             ("outcome_events", "by_source", "TEXT"),
             (
@@ -662,6 +684,8 @@ impl Ledger {
             ),
             ("outcome_scans", "failures", "INTEGER NOT NULL DEFAULT 0"),
             ("outcome_scans", "lines_tracked", "INTEGER"),
+            ("outcome_scans", "lines_landed", "INTEGER"),
+            ("outcome_checkpoints", "lines_landed", "INTEGER"),
             ("outcome_repos", "failed_at", "TEXT"),
             ("outcome_repos", "timed_out", "INTEGER NOT NULL DEFAULT 0"),
         ] {
@@ -1066,7 +1090,8 @@ impl Ledger {
     /// Every changed file with tracked added lines.
     pub fn rewrite_targets(&self) -> Result<Vec<RewriteTarget>> {
         let mut query = self.conn.prepare(
-            "SELECT f.session_id, coalesce(s.repo_root, s.cwd), f.path, f.added_hashes
+            "SELECT f.session_id, coalesce(s.repo_root, s.cwd), f.path, f.added_hashes,
+                    s.repo_root, s.cwd
              FROM session_files f JOIN sessions s ON s.session_id = f.session_id
              WHERE f.added_hashes IS NOT NULL ORDER BY f.session_id, f.path",
         )?;
@@ -1076,6 +1101,8 @@ impl Ledger {
                 Ok(RewriteTarget {
                     session_id: r.get(0)?,
                     base: r.get(1)?,
+                    repo_root: r.get(4)?,
+                    cwd: r.get(5)?,
                     path: r.get(2)?,
                     hashes: blob
                         .as_chunks::<8>()
@@ -1158,7 +1185,9 @@ impl Ledger {
         {
             let mut ended_at = tx.prepare("SELECT ended_at FROM sessions WHERE session_id = ?1")?;
             let mut insert = tx.prepare(
-                "INSERT OR IGNORE INTO rewrite_checkpoints VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR IGNORE INTO rewrite_checkpoints (session_id, checkpoint, added,
+                    surviving, measured_at, age_seconds, ended_at, basis)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (session_id, added, surviving) in measured {
                 if *added == 0 {
@@ -1185,7 +1214,8 @@ impl Ledger {
                         surviving,
                         now.to_rfc3339(),
                         age,
-                        ended.to_rfc3339()
+                        ended.to_rfc3339(),
+                        REWRITE_BASIS
                     ])? as u64;
                 }
             }
@@ -1194,14 +1224,15 @@ impl Ledger {
         Ok(kept)
     }
 
-    /// The checkpoints kept of a session, the earliest age first.
+    /// The checkpoints kept of a session, the earliest age first. Those
+    /// measured by an older rule than `REWRITE_BASIS` are gone.
     pub fn checkpoints_of(&self, session_id: &str) -> Result<Vec<RewriteCheckpoint>> {
         let mut query = self.conn.prepare(
             "SELECT checkpoint, added, surviving, measured_at, age_seconds, ended_at
-             FROM rewrite_checkpoints WHERE session_id = ?1",
+             FROM rewrite_checkpoints WHERE session_id = ?1 AND basis = ?2",
         )?;
         let mut rows: Vec<RewriteCheckpoint> = query
-            .query_map([session_id], |r| {
+            .query_map(params![session_id, REWRITE_BASIS], |r| {
                 let measured_at: String = r.get(3)?;
                 let ended_at: String = r.get(5)?;
                 let time = |text: &str| {
@@ -1232,11 +1263,20 @@ impl Ledger {
     /// was read and which ages are counted; with its files' lines when
     /// `files`, else none (see `outcome_files`).
     pub fn outcome_targets(&self, files: bool) -> Result<Vec<OutcomeTarget>> {
-        type Scan = (Option<String>, String, String, u32, String, Option<u64>);
+        type Scan = (
+            Option<String>,
+            String,
+            String,
+            u32,
+            String,
+            Option<u64>,
+            Option<u64>,
+        );
         let mut scans: std::collections::HashMap<String, Scan> = self
             .conn
             .prepare(
-                "SELECT session_id, scanned_until, tried_at, scope, failures, ended_at, lines_tracked
+                "SELECT session_id, scanned_until, tried_at, scope, failures, ended_at, lines_tracked,
+                        lines_landed
                  FROM outcome_scans",
             )?
             .query_map([], |r| {
@@ -1249,6 +1289,7 @@ impl Ledger {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
                     ),
                 ))
             })?
@@ -1300,6 +1341,7 @@ impl Ledger {
                 tried_at: scan.as_ref().and_then(|s| time(Some(s.1.clone()))),
                 failures: scan.as_ref().map_or(0, |s| s.3),
                 tracked: scan.as_ref().and_then(|s| s.5),
+                landed: scan.as_ref().and_then(|s| s.6),
                 scope: scan.map(|s| s.2),
                 session_id: id,
                 source,
@@ -1359,10 +1401,11 @@ impl Ledger {
             let mut forget = tx.prepare("DELETE FROM outcome_events WHERE session_id = ?1")?;
             let mut read = tx.prepare(
                 "INSERT INTO outcome_scans
-                   (session_id, ended_at, scanned_until, tried_at, scope, failures, lines_tracked)
-                 VALUES (?1, ?2, ?3, ?3, ?4, 0, ?5)
+                   (session_id, ended_at, scanned_until, tried_at, scope, failures, lines_tracked,
+                    lines_landed)
+                 VALUES (?1, ?2, ?3, ?3, ?4, 0, ?5, ?6)
                  ON CONFLICT (session_id) DO UPDATE SET ended_at = ?2, scanned_until = ?3,
-                   tried_at = ?3, scope = ?4, failures = 0, lines_tracked = ?5",
+                   tried_at = ?3, scope = ?4, failures = 0, lines_tracked = ?5, lines_landed = ?6",
             )?;
             let mut failed = tx.prepare(
                 "INSERT INTO outcome_scans
@@ -1385,7 +1428,7 @@ impl Ledger {
                     continue;
                 }
                 let ended_at = scan.ended_at.to_rfc3339();
-                let Some((events, scope)) = &scan.read else {
+                let Some((events, landed, scope)) = &scan.read else {
                     failed.execute(params![
                         scan.session_id,
                         ended_at,
@@ -1400,7 +1443,8 @@ impl Ledger {
                     ended_at,
                     now.to_rfc3339(),
                     scope,
-                    scan.tracked
+                    scan.tracked,
+                    landed
                 ])?;
                 for e in events.iter().filter(|e| e.session_id == scan.session_id) {
                     insert.execute(params![
@@ -1465,8 +1509,9 @@ impl Ledger {
                 "INSERT OR IGNORE INTO outcome_checkpoints (session_id, checkpoint, lines_tracked,
                    fix_commits, likely_fix_commits, lines_fixed, rework_commits, lines_reworked,
                    revert_commits, lines_reverted, relanded, computed_at, age_seconds, ended_at,
-                   late, scope, by_agent)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                   late, scope, by_agent, lines_landed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                   ?18)",
             )?;
             for (id, o) in windows {
                 let now_ended: Option<String> =
@@ -1491,7 +1536,8 @@ impl Ledger {
                     o.ended_at.unwrap_or_default().to_rfc3339(),
                     o.late,
                     o.scope,
-                    serde_json::to_string(&o.by_agent)?
+                    serde_json::to_string(&o.by_agent)?,
+                    o.lines_landed
                 ])? as u64;
             }
         }
@@ -1504,7 +1550,7 @@ impl Ledger {
         let mut query = self.conn.prepare(
             "SELECT checkpoint, lines_tracked, fix_commits, likely_fix_commits, lines_fixed,
                     rework_commits, lines_reworked, revert_commits, lines_reverted, relanded,
-                    computed_at, age_seconds, ended_at, late, scope, by_agent
+                    computed_at, age_seconds, ended_at, late, scope, by_agent, lines_landed
              FROM outcome_checkpoints WHERE session_id = ?1",
         )?;
         let mut rows: Vec<OutcomeCheckpoint> = query
@@ -1512,6 +1558,7 @@ impl Ledger {
                 Ok(OutcomeCheckpoint {
                     checkpoint: r.get(0)?,
                     lines_tracked: r.get(1)?,
+                    lines_landed: r.get(16)?,
                     fix_commits: r.get(2)?,
                     likely_fix_commits: r.get(3)?,
                     lines_fixed: r.get(4)?,

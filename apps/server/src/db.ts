@@ -8,7 +8,8 @@ import pg from "pg";
 import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
-import { mergeOutcomes } from "./sessions.ts";
+import { CHECKPOINT_BASIS, COUNTED_ON, mergeOutcomes, ofBasis, storedNow } from "./sessions.ts";
+import { FILE_COUNTS, FROM_ROOT, GOES_UP, OUTSIDE_REPO, REWRITE_FIGURES } from "./within-repo.ts";
 
 /** Anything a statement can be sent to. */
 export interface Queryable {
@@ -1156,6 +1157,163 @@ const MIGRATIONS: string[] = [
   // handed them out), null with no comment that is known of. `attribution_at` is when the figures
   // were last changed, by matching again or by a report. A comment is behind when that is later than it.
   `ALTER TABLE pull_requests ADD COLUMN comment_at timestamptz, ADD COLUMN attribution_at timestamptz`,
+  // A partial estimate that priced nothing is no cost: an older collector sent
+  // one, as $0.00, for a session all on models without a known price. The
+  // rule is `pricedNothing` in @sessionly/schema, as SQL (`costOf` in
+  // sessions.ts applies it to an upload). Only those sessions are written again.
+  `UPDATE sessions SET cost_usd = NULL
+   WHERE cost_source = 'partial_estimate' AND cost_usd <= 0
+     AND NOT EXISTS (
+       SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload #> '{session,usage}') = 'array'
+                                               THEN payload #> '{session,usage}' ELSE '[]'::jsonb END) u
+       WHERE CASE WHEN jsonb_typeof(u->'estimated_cost_usd') = 'number' THEN (u->>'estimated_cost_usd')::double precision > 0 ELSE false END
+     )`,
+  // Sessions stored before a file outside a session's repository was none of
+  // its files. A session in no repository was filed under where it ran, and is
+  // filed under none; a home directory kept in git (an older collector sent it
+  // as a repository at `~`) is no repository either, but for a cloud
+  // sandbox's, which may well be its checkout (`inCloud` in within-repo.ts).
+  // Only these columns here: what the payloads hold of files outside the
+  // repository is taken out after the server has started
+  // (`keepWithinRepository`), which tells a home directory by the payload's
+  // `session.repo.root`, left as it was.
+  `UPDATE sessions SET repo = NULL WHERE repo_root IS NULL AND repo = cwd`,
+  `UPDATE sessions SET repo = NULL, repo_root = NULL WHERE repo_root = '~' AND runtime IS DISTINCT FROM 'cloud' AND machine_id <> 'cloud'`,
+  // Whether a session holds only what is stored of one now (`withinRepository`
+  // in within-repo.ts): true for one stored since, which this server makes so
+  // as it stores it. Null: stored before, and made so by `keepWithinRepository`
+  // after the server has started; until then what is read of it leaves out
+  // what that would take out.
+  `ALTER TABLE sessions ADD COLUMN paths_checked boolean`,
+  `CREATE INDEX sessions_unchecked_paths ON sessions (org_id, machine_id, source, session_id) WHERE paths_checked IS NULL`,
+  // Which token each of a person's machines uploaded with, and when it last
+  // did: a machine is named by its token's name, its id being no name of it.
+  // Written as a session is stored; gone with the token.
+  `CREATE TABLE machine_tokens (
+     org_id       text NOT NULL REFERENCES orgs ON DELETE CASCADE,
+     owner_email  text NOT NULL,
+     machine_id   text NOT NULL,
+     token_id     text NOT NULL REFERENCES tokens ON DELETE CASCADE,
+     last_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+     PRIMARY KEY (org_id, owner_email, machine_id, token_id)
+   )`,
+  toApp(`SELECT, INSERT, UPDATE, DELETE ON machine_tokens`),
+  ...rowLevelSecurity("machine_tokens"),
+  // What a session spent on each day, UTC (the upload's `session.cost.by_day`), as `{"2026-11-20": 1.5}`,
+  // beside the payload so that a summary by day does not open it (`SPENT_ON` in sessions.ts). Kept by the
+  // database itself whenever a payload is stored, as `agent_version` is and for the same reason. Null: not
+  // read yet, of a session already here, which is read after the server has started (`readCostByDay`).
+  // '{}': read, and the session names no days, or names something that is not a list of days and amounts:
+  // all of its cost is then of the day it started.
+  `ALTER TABLE sessions ADD COLUMN cost_by_day jsonb`,
+  `CREATE INDEX sessions_unread_days ON sessions (org_id, machine_id, source, session_id) WHERE cost_by_day IS NULL`,
+  // An amount is read as numeric, which no number in JSON is too large for, and one of a dollar trillion or
+  // more is not taken: what is kept is read as double precision.
+  `CREATE FUNCTION session_cost_by_day(p jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
+     WITH days AS (
+       SELECT d->>'day' AS day,
+              CASE WHEN jsonb_typeof(d->'day') = 'string'
+                        AND d->>'day' ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+                        AND jsonb_typeof(d->'usd') = 'number'
+                   THEN CASE WHEN (d->>'usd')::numeric >= 0 AND (d->>'usd')::numeric < 1e12 THEN (d->>'usd')::numeric END
+              END AS usd
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p #> '{session,cost,by_day}') = 'array'
+                                      THEN p #> '{session,cost,by_day}' ELSE '[]'::jsonb END) AS e(d)
+     )
+     SELECT CASE WHEN (SELECT bool_and(usd IS NOT NULL) FROM days)
+                 THEN (SELECT jsonb_object_agg(day, usd) FROM (SELECT day, sum(usd) AS usd FROM days GROUP BY day) AS summed)
+                 ELSE '{}'::jsonb END
+   $f$`,
+  `CREATE FUNCTION sessions_cost_by_day() RETURNS trigger LANGUAGE plpgsql AS $f$
+   BEGIN
+     NEW.cost_by_day := session_cost_by_day(NEW.payload);
+     RETURN NEW;
+   END $f$`,
+  `CREATE TRIGGER sessions_cost_by_day BEFORE INSERT OR UPDATE OF payload ON sessions
+   FOR EACH ROW EXECUTE FUNCTION sessions_cost_by_day()`,
+  // The machines a token named, found by the token: deleting one deletes them (ON DELETE CASCADE), which
+  // would otherwise read every machine of every person.
+  `CREATE INDEX machine_tokens_token ON machine_tokens (token_id)`,
+  // What a session spent on each day, as above, but for a day it spent nothing on, which is none of its
+  // days (no session spent on it, none of its cost a floor), and for a day that is not one of the calendar
+  // (`2026-02-31`), which makes the list none as any other entry that is not a day does. Read again of the
+  // sessions kept so far: as they were read, a day of nothing was one of their days.
+  `CREATE OR REPLACE FUNCTION session_cost_by_day(p jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
+     WITH days AS (
+       SELECT d->>'day' AS day,
+              CASE WHEN jsonb_typeof(d->'day') = 'string'
+                        AND d->>'day' ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+                        AND jsonb_typeof(d->'usd') = 'number'
+                   THEN CASE WHEN (d->>'usd')::numeric >= 0 AND (d->>'usd')::numeric < 1e12
+                                  -- No later day than its month has: the first of the month always is one.
+                                  AND substr(d->>'day', 9, 2)::int <= extract(day FROM (substr(d->>'day', 1, 7) || '-01')::date
+                                                                                         + interval '1 month' - interval '1 day')
+                             THEN (d->>'usd')::numeric END
+              END AS usd
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p #> '{session,cost,by_day}') = 'array'
+                                      THEN p #> '{session,cost,by_day}' ELSE '[]'::jsonb END) AS e(d)
+     )
+     SELECT CASE WHEN (SELECT bool_and(usd IS NOT NULL) FROM days)
+                 THEN coalesce((SELECT jsonb_object_agg(day, usd)
+                                FROM (SELECT day, sum(usd) AS usd FROM days GROUP BY day) AS summed WHERE usd > 0), '{}'::jsonb)
+                 ELSE '{}'::jsonb END
+   $f$`,
+  `UPDATE sessions SET cost_by_day = NULL WHERE cost_by_day IS NOT NULL AND cost_by_day <> '{}'::jsonb`,
+  // Every rewrite checkpoint kept so far was measured before `CHECKPOINT_BASIS` (sessions.ts), on every
+  // file a session touched, a scratch file in `/tmp` too: none is kept. An age that is past is not
+  // measured again. Those in a payload are taken out after the server has started (`keepWithinRepository`).
+  `UPDATE sessions SET checkpoints = '{}'::jsonb, paths_checked = NULL WHERE checkpoints <> '{}'::jsonb`,
+  // What a server from before this writes while the two run side by side (an update, or one gone back to),
+  // kept to what this one keeps. `paths_checked`: a statement that made the payload what it would be stored
+  // as now says so by writing false, which is kept as true and never stored; one that writes the payload
+  // and says nothing of it (a server from before) leaves it to be looked at again (`keepWithinRepository`).
+  // A session in no repository is filed under none, not under where it ran; a partial estimate that priced
+  // nothing is no cost (`pricedNothing` in @sessionly/schema, as above).
+  `CREATE FUNCTION sessions_kept_as_now() RETURNS trigger LANGUAGE plpgsql AS $f$
+   BEGIN
+     IF NEW.paths_checked IS FALSE THEN
+       NEW.paths_checked := true;
+     ELSIF TG_OP = 'UPDATE' AND NEW.payload IS DISTINCT FROM OLD.payload THEN
+       NEW.paths_checked := NULL;
+     END IF;
+     IF NEW.repo_root IS NULL AND NEW.repo IS NOT NULL AND NEW.repo = NEW.cwd THEN
+       NEW.repo := NULL;
+     END IF;
+     IF NEW.cost_source = 'partial_estimate' AND NEW.cost_usd <= 0 AND NOT EXISTS (
+       SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.payload #> '{session,usage}') = 'array'
+                                               THEN NEW.payload #> '{session,usage}' ELSE '[]'::jsonb END) u
+       WHERE CASE WHEN jsonb_typeof(u->'estimated_cost_usd') = 'number' THEN (u->>'estimated_cost_usd')::double precision > 0 ELSE false END
+     ) THEN
+       NEW.cost_usd := NULL;
+     END IF;
+     RETURN NEW;
+   END $f$`,
+  `CREATE TRIGGER sessions_kept_as_now BEFORE INSERT OR UPDATE OF payload, paths_checked, repo, repo_root, cwd, cost_usd, cost_source ON sessions
+   FOR EACH ROW EXECUTE FUNCTION sessions_kept_as_now()`,
+  // What a session spent on each day, as above, but for a day of the year 0, which is no date: read as one,
+  // it stopped the upload. It makes the list none, as any other entry that is not a day does. A session it
+  // stopped was not stored, and one it stopped being read is read again (`readCostByDay`).
+  `CREATE OR REPLACE FUNCTION session_cost_by_day(p jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $f$
+     WITH days AS (
+       SELECT d->>'day' AS day,
+              CASE WHEN jsonb_typeof(d->'day') = 'string'
+                        AND d->>'day' ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+                        AND jsonb_typeof(d->'usd') = 'number'
+                   THEN CASE WHEN substr(d->>'day', 1, 4) = '0000' THEN NULL
+                             WHEN (d->>'usd')::numeric >= 0 AND (d->>'usd')::numeric < 1e12
+                                  -- No later day than its month has: the first of the month always is one.
+                                  AND substr(d->>'day', 9, 2)::int <= extract(day FROM (substr(d->>'day', 1, 7) || '-01')::date
+                                                                                         + interval '1 month' - interval '1 day')
+                             THEN (d->>'usd')::numeric END
+              END AS usd
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p #> '{session,cost,by_day}') = 'array'
+                                      THEN p #> '{session,cost,by_day}' ELSE '[]'::jsonb END) AS e(d)
+     )
+     SELECT CASE WHEN (SELECT bool_and(usd IS NOT NULL) FROM days)
+                 THEN coalesce((SELECT jsonb_object_agg(day, usd)
+                                FROM (SELECT day, sum(usd) AS usd FROM days GROUP BY day) AS summed WHERE usd > 0), '{}'::jsonb)
+                 ELSE '{}'::jsonb END
+   $f$`,
 ];
 
 /**
@@ -1198,7 +1356,9 @@ export async function keepOutcomesFromPayloads(db: Db, atOnce = 100): Promise<{ 
         const shown = OUTCOME_AGES.filter((age) => merged[age]).map((age) => ({ checkpoint: age, ...merged[age] }));
         // Only while the row is what was read: those kept, the payload's, and the end.
         const done = await db.query(
-          `UPDATE sessions SET outcomes = $5::jsonb, payload = jsonb_set(payload, '{outcomes}', $6::jsonb)
+          `UPDATE sessions SET outcomes = $5::jsonb, payload = jsonb_set(payload, '{outcomes}', $6::jsonb),
+                                 -- Its outcomes alone: as checked as it was (sessions_kept_as_now).
+                                 paths_checked = CASE WHEN paths_checked THEN false END
            WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4
              AND outcomes = $7::jsonb AND payload->'outcomes' IS NOT DISTINCT FROM $8::jsonb
              AND payload #>> '{session,ended_at}' IS NOT DISTINCT FROM $9
@@ -1269,12 +1429,40 @@ export function readAgentVersions(db: Db, atOnce = 50): Promise<{ read: number; 
  * repository), and the two could each wait for the other. A session held is
  * passed over and is among the `failed` too.
  */
-async function readFromPayloads(
+function readFromPayloads(
   db: Db,
   atOnce: number,
   of: { column: string; value: string; also?: string; first: string[]; unread: (sessionId: string) => string },
 ): Promise<{ read: number; failed: number }> {
-  type Key = { org_id: string; machine_id: string; source: string; session_id: string };
+  return inBatches(db, atOnce, of, async (tx, free) => {
+    const rows = await tx.query(
+      `UPDATE sessions s SET ${of.column} = ${of.value}${of.also ?? ""}
+       FROM jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
+       WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source
+         AND s.session_id = k.session_id AND s.${of.column} IS NULL
+       RETURNING 1`,
+      [JSON.stringify(free)],
+    );
+    return rows.length;
+  });
+}
+
+/** A session's key. */
+type SessionKey = { org_id: string; machine_id: string; source: string; session_id: string };
+
+/**
+ * Go through the sessions whose `column` is null, some at a time, as
+ * `readFromPayloads` says. `write` is given those of a batch no other
+ * transaction holds, held now, and sets `column` of each it does; it
+ * answers how many it did.
+ */
+async function inBatches(
+  db: Db,
+  atOnce: number,
+  of: { column: string; first: string[]; unread: (sessionId: string) => string },
+  write: (tx: Queryable, free: SessionKey[]) => Promise<number>,
+): Promise<{ read: number; failed: number }> {
+  type Key = SessionKey;
   let read = 0;
   let failed = 0;
   for (const which of of.first) {
@@ -1292,9 +1480,9 @@ async function readFromPayloads(
       );
       if (keys.length === 0) break;
       try {
-        const { rows, held } = await db.transaction(async (tx) => {
+        const { done, held } = await db.transaction(async (tx) => {
           // The ones no other transaction holds, held now, in the order they were chosen in.
-          const free = await tx.query(
+          const free = await tx.query<Key>(
             `SELECT s.org_id, s.machine_id, s.source, s.session_id FROM sessions s
              JOIN jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
                ON s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id
@@ -1302,18 +1490,11 @@ async function readFromPayloads(
              FOR UPDATE OF s SKIP LOCKED`,
             [JSON.stringify(keys)],
           );
-          const rows = await tx.query(
-            `UPDATE sessions s SET ${of.column} = ${of.value}${of.also ?? ""}
-             FROM jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
-             WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source
-               AND s.session_id = k.session_id AND s.${of.column} IS NULL
-             RETURNING 1`,
-            [JSON.stringify(free)],
-          );
+          const done = await write(tx, free);
           // One deleted meanwhile is counted with them: the next time, it is not there to try.
-          return { rows, held: keys.length - free.length };
+          return { done, held: keys.length - free.length };
         }, PATIENT);
-        read += rows.length;
+        read += done;
         failed += held;
         last = keys[keys.length - 1];
         some = Math.min(atOnce, some * 2);
@@ -1517,6 +1698,205 @@ function rolesRace(err: unknown): boolean {
     (e.code === "23505" && /^pg_(authid|auth_members)$/.test(e.table ?? "")) ||
     /tuple concurrently updated/.test(e.message ?? "")
   );
+}
+
+/**
+ * Read what the sessions stored before it was kept beside the payload spent
+ * on each day, some at a time (`readFromPayloads`). Run after the server has
+ * started, and again while any are left. Until then a session's cost is all
+ * of the day it started. What it keeps is what the database keeps as a
+ * payload is stored (the `sessions_cost_by_day` trigger).
+ */
+export function readCostByDay(db: Db, atOnce = 50): Promise<{ read: number; failed: number }> {
+  return readFromPayloads(db, atOnce, {
+    column: "cost_by_day",
+    value: "session_cost_by_day(s.payload)",
+    first: [""],
+    unread: (id) => `What session ${id} spent on each day could not be read:`,
+  });
+}
+
+/**
+ * Make the sessions stored before what they would be stored as now: of the
+ * files they name, their repository's only (`withinRepository` in
+ * within-repo.ts, as an upload is stored), some at a time
+ * (`inBatches`). Run after the server has started, and again while any are
+ * left: a migration that opened every payload at once would hold the
+ * server's start, and every session, for as long as that takes. Each
+ * session is looked at once (`paths_checked`), and written again only where
+ * something is taken out: the payload, and the columns counted from what
+ * was. Those the database can tell nothing would be taken out of
+ * (`mayTakeOut`) are passed there; only the payloads of the rest are read
+ * here, one at a time, as a few large ones together would be more than a
+ * server has room for. Until then, what is read of one leaves out what this
+ * would take out.
+ */
+export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: number; failed: number }> {
+  return inBatches(
+    db,
+    atOnce,
+    { column: "paths_checked", first: [""], unread: (id) => `The files outside the repository of session ${id} could not be taken out:` },
+    async (tx, free) => {
+      // Those it would take nothing out of, as the database tells without handing their payloads over:
+      // most, and an upload can be tens of megabytes. Their kept checkpoints are left of `CHECKPOINT_BASIS`.
+      const done = await tx.query<SessionKey>(
+        `UPDATE sessions s SET paths_checked = true, checkpoints = ${checkpointsOnBasis()}
+         FROM jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
+         WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id
+           AND s.paths_checked IS NULL AND NOT coalesce(${mayTakeOut("s.payload", ["$2", "$3", "$4"])}, true)
+         RETURNING s.org_id, s.machine_id, s.source, s.session_id`,
+        [JSON.stringify(free), OUTSIDE_REPO, GOES_UP, FROM_ROOT],
+      );
+      const passed = new Set(done.map((key) => JSON.stringify([key.org_id, key.machine_id, key.source, key.session_id])));
+      // The rest, one payload at a time.
+      let read = done.length;
+      for (const key of free) {
+        if (passed.has(JSON.stringify([key.org_id, key.machine_id, key.source, key.session_id]))) continue;
+        const [row] = await tx.query<{ payload: unknown }>(
+          `SELECT payload FROM sessions WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4 AND paths_checked IS NULL`,
+          [key.org_id, key.machine_id, key.source, key.session_id],
+        );
+        if (!row) continue;
+        read += 1;
+        const stored = row.payload;
+        const before = ((typeof stored === "string" ? JSON.parse(stored) : stored) ?? {}) as Upload;
+        const set = keptColumns(before, storedNow(before));
+        const names = Object.keys(set);
+        await tx.query(
+          `UPDATE sessions SET paths_checked = ${"payload" in set ? "false" : "true"}${names.map((name, i) => `, ${name} = $${i + 5}${name === "payload" || name === "checkpoints" ? "::jsonb" : ""}`).join("")}
+             ${"checkpoints" in set ? "" : `, checkpoints = ${checkpointsOnBasis()}`}
+           WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
+          [key.org_id, key.machine_id, key.source, key.session_id, ...Object.values(set)],
+        );
+      }
+      return read;
+    },
+  );
+}
+
+/**
+ * Whether `withinRepository` and `storedNow` (sessions.ts) might take
+ * anything out of the payload `p`, as SQL that reads it in the database:
+ * true for one with a path outside the repository or with a `..` in it,
+ * of a home directory kept in git, of a session in no repository that
+ * names a file or counts one, run from the root of the file system, or with a checkpoint
+ * of before `CHECKPOINT_BASIS`. False only where nothing would be. `re` are
+ * the parameters holding `OUTSIDE_REPO`, `GOES_UP` (within-repo.ts) and
+ * `FROM_ROOT`.
+ */
+function mayTakeOut(p: string, [outside, goesUp, fromRoot]: string[]): string {
+  const list = (path: string) => `(CASE WHEN jsonb_typeof(${p} #> '${path}') = 'array' THEN ${p} #> '${path}' ELSE '[]'::jsonb END)`;
+  const text = (x: string) => `(CASE WHEN jsonb_typeof(${x}) = 'string' THEN ${x} #>> '{}' END)`;
+  // A path it keeps: none that is not text, as `outsideRepo` has it.
+  const ours = (x: string) => `coalesce(${text(x)} !~ ${outside} AND ${text(x)} !~ ${goesUp}, true)`;
+  const any = (path: string, where: string) => `EXISTS (SELECT 1 FROM jsonb_array_elements(${list(path)}) AS e(x) WHERE ${where})`;
+  const cloud = `(${p} #>> '{session,runtime,kind}' = 'cloud' OR ${p} #>> '{session,machine_id}' = 'cloud')`;
+  const home = `coalesce(${p} #> '{session,repo,root}' = '"~"'::jsonb AND NOT coalesce(${cloud}, false), false)`;
+  const repository = `(coalesce(${text(`${p} #> '{session,repo,root}'`)}, '') <> '' OR coalesce(${text(`${p} #> '{session,repo,remote}'`)}, '') <> '')`;
+  // A figure it counts again: one that is a number other than 0.
+  const counted = (of: string, names: readonly string[]) =>
+    `(${names.map((name) => `CASE WHEN jsonb_typeof(${p} #> '{${of},${name}}') = 'number' THEN (${p} #>> '{${of},${name}}')::numeric <> 0 ELSE false END`).join(" OR ")})`;
+  return `(${home} OR NOT ${repository} AND (
+      jsonb_array_length(${list("{session,files}")}) > 0 OR jsonb_array_length(${list("{session,instruction_files}")}) > 0
+      OR jsonb_array_length(${list("{rewrite,files}")}) > 0 OR jsonb_array_length(${list("{lines}")}) > 0
+      OR ${counted("session,counts", FILE_COUNTS)} OR ${counted("rewrite", REWRITE_FIGURES)} OR jsonb_array_length(${list("{checkpoints}")}) > 0
+      OR ${any("{session,tool_calls}", "coalesce(x->'file_path', 'null'::jsonb) <> 'null'::jsonb")})
+    OR ${any("{session,files}", `NOT ${ours("x->'path'")}`)}
+    OR ${any("{session,tool_calls}", `NOT ${ours("x->'file_path'")}`)}
+    OR ${any("{session,instruction_files}", `NOT ${ours("x")}`)}
+    OR ${any("{rewrite,files}", `NOT ${ours("x->'path'")}`)}
+    OR ${any("{lines}", `coalesce(${text("x->'path'")} ~ ${fromRoot} OR ${text("x->'path'")} ~ ${goesUp}, false)`)}
+    OR NOT coalesce(${cloud}, false) AND coalesce(${text(`${p} #> '{session,cwd}'`)} ~ ${fromRoot} OR ${text(`${p} #> '{session,cwd}'`)} ~ ${goesUp}, false)
+    OR ${any("{checkpoints}", `NOT ${onBasis("x", p)}`)})`;
+}
+
+/**
+ * A session's row as `keepWithinRepository` would leave it, for one it has
+ * not come to yet (`paths_checked` not true), as read whole (an export): the
+ * payload, and the columns counted from what it takes out. Any other is as
+ * it is.
+ */
+export function checkedRow(row: Record<string, unknown>): Record<string, unknown> {
+  if (row.paths_checked === true) return row;
+  const before = ((typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) ?? {}) as Upload;
+  const after = storedNow(before);
+  const set = keptColumns(before, after);
+  // Those kept of `CHECKPOINT_BASIS`, whether the payload changes or not (`checkpointsOnBasis`), or those
+  // its payload keeps where it does, each as the row holds them.
+  const column = (typeof row.checkpoints === "string" ? JSON.parse(row.checkpoints) : row.checkpoints) ?? {};
+  const left =
+    "checkpoints" in set
+      ? JSON.parse(set.checkpoints as string)
+      : Object.fromEntries(Object.entries(column).filter(([, c]) => ofBasis(c, before.session?.collector_version)));
+  return {
+    ...row,
+    ...set,
+    ...("payload" in set ? { payload: typeof row.payload === "string" ? set.payload : after } : {}),
+    ...(row.checkpoints == null ? {} : { checkpoints: typeof row.checkpoints === "string" ? JSON.stringify(left) : left }),
+  };
+}
+
+/**
+ * What changes of a session's columns as its payload `before` is made
+ * `after` by `withinRepository`: nothing where nothing was taken out, and
+ * else the payload and the columns `storeUpload` (sessions.ts) counts from
+ * what was, each as it does.
+ */
+function keptColumns(before: Upload, after: Upload): Record<string, unknown> {
+  const same = (of: (u: Upload) => unknown) => JSON.stringify(of(before) ?? null) === JSON.stringify(of(after) ?? null);
+  if (same((u) => u)) return {};
+  const set: Record<string, unknown> = { payload: JSON.stringify(after) };
+  const s = after.session ?? {};
+  if (!same((u) => u.session?.repo)) Object.assign(set, { repo: null, repo_root: null });
+  if (!same((u) => u.session?.cwd)) set.cwd = s.cwd ?? null;
+  if (!same((u) => u.session?.counts)) {
+    Object.assign(set, {
+      files_changed: s.counts?.files_changed ?? 0,
+      lines_added: s.counts?.lines_added ?? 0,
+      lines_removed: s.counts?.lines_removed ?? 0,
+    });
+  }
+  if (!same((u) => u.rewrite)) {
+    const r = after.rewrite ?? null;
+    Object.assign(set, {
+      rw_files_measured: r?.files_measured ?? null,
+      rw_files_rewritten: r?.files_rewritten ?? null,
+      rw_lines_added: r?.lines_added ?? null,
+      rw_lines_surviving: r?.lines_surviving ?? null,
+    });
+  }
+  // What it kept at an age was of every file measured, and is not known of the repository's alone; or
+  // was measured on before `CHECKPOINT_BASIS` (sessions.ts). Those left are kept as `storeUpload` keeps them.
+  if (!same((u) => u.checkpoints)) {
+    const left = Array.isArray(after.checkpoints) ? after.checkpoints : [];
+    set.checkpoints = JSON.stringify(Object.fromEntries(left.map(({ checkpoint, ...c }) => [checkpoint, c])));
+  }
+  return set;
+}
+
+/**
+ * A session's kept checkpoints, as SQL of its row, without those of before
+ * `CHECKPOINT_BASIS` (sessions.ts): a server from before it may have kept
+ * some since this one last looked.
+ */
+const checkpointsOnBasis = () => `(SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(checkpoints) AS kept(k, v)
+  WHERE ${onBasis("v", "payload")})`;
+
+/**
+ * Whether the checkpoint `c` kept with the payload `p` is of
+ * `CHECKPOINT_BASIS`, as SQL: `ofBasis` (sessions.ts). One without `basis`
+ * is where the payload's collector measures on it (`measuresOnBasis`), its
+ * version read as a collector writes it: numbers with dots between, and
+ * after a `-` what it is before.
+ */
+function onBasis(c: string, p: string): string {
+  const version = `regexp_match(${p} #>> '{session,collector_version}', '^[vV]?([0-9]{1,15})\\.([0-9]{1,15})(?:\\.([0-9]{1,15}))?(-[0-9A-Za-z.-]+)?(?:\\+\\S*)?(?:\\s.*)?$')`;
+  const core = `ARRAY[m[1], m[2], coalesce(m[3], '0')]::numeric[]`;
+  const from = `ARRAY[${COUNTED_ON.split(".").map(Number).join(", ")}]::numeric[]`;
+  // No version is none: an array with a null in it is greater than any without.
+  const measures = `coalesce((SELECT m IS NOT NULL AND (${core} > ${from} OR ${core} = ${from} AND m[4] IS NULL) FROM ${version} AS version(m)), false)`;
+  return `CASE WHEN jsonb_typeof(${c}->'basis') = 'number' THEN (${c}->>'basis')::numeric >= ${CHECKPOINT_BASIS}
+               WHEN ${c}->'basis' IS NULL THEN ${measures} ELSE false END`;
 }
 
 // An empty MCP object marks a processed session even when starting context is unknown.

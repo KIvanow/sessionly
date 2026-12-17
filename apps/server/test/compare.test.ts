@@ -30,7 +30,8 @@ interface Made {
   rw?: [number, number, number, number];
   model?: string;
   version?: string;
-  repo?: string;
+  /** Its repository; null for none. */
+  repo?: string | null;
   cloud?: boolean;
   /** Says no end. */
   open?: boolean;
@@ -44,7 +45,7 @@ function upload(m: Made): Upload {
     session: {
       schema_version: 1,
       source: m.tool ?? "claude-code",
-      collector_version: "0.11.0",
+      collector_version: "0.14.0",
       starting_context: m.input == null ? undefined : { input_tokens: m.input, cache_read_tokens: 0, basis: "first_request" },
       tool_calls: m.calls,
       machine_id: "m1",
@@ -65,7 +66,8 @@ function upload(m: Made): Upload {
           }),
       counts: { lines_added: m.lines ?? 0 },
       models: m.model ? [m.model] : [],
-      ...(m.repo ? { repo: { root: `~/src/${m.repo}`, remote: `github.com/acme/${m.repo}` } } : {}),
+      // In a repository of its own where none is named: a session in none counts no lines kept or rewritten.
+      repo: m.repo === null ? null : m.repo ? { root: `~/src/${m.repo}`, remote: `github.com/acme/${m.repo}` } : { root: "~/src/compared", remote: null },
       ...(m.cloud ? { runtime: { kind: "cloud", id: `cse_${m.id}` } } : {}),
       ...(m.version ? { agent_version: m.version } : {}),
     },
@@ -395,20 +397,20 @@ test("the size tertiles are of the sessions that added lines, before the size fi
 
   // The same of repositories: one with no repository is in none, and both controls hold together.
   const repos = await org("tertiles-repos");
-  // "web" has both agents on small tasks and one on large; "api" both on large, of two people; one small has none
+  // "web" has both agents on small tasks and one on large; "api" both on large, of two people; two are in none, and so count no lines
   await put(repos.ann, { id: "w1", repo: "web", lines: 1 });
   await put(repos.ann, { id: "w2", repo: "web", tool: "codex", lines: 1 });
   await put(repos.ann, { id: "w3", repo: "web", lines: 50 });
   await put(repos.ann, { id: "p1", repo: "api", lines: 50 });
   await put(repos.bob, { id: "p2", repo: "api", tool: "codex", lines: 50 });
-  await put(repos.bob, { id: "n1", tool: "codex", lines: 1 });
-  await put(repos.bob, { id: "n2", lines: 1 });
+  await put(repos.bob, { id: "n1", tool: "codex", repo: null, lines: 1 });
+  await put(repos.bob, { id: "n2", repo: null, lines: 1 });
   const shared = (await compared(repos.admin, "?common_repos=true")).cohort;
   // cut at 2 and 50 lines: no medium
   assert.deepEqual(shared.lines_added_sizes, [2, 0, 2]);
   assert.equal((await compared(repos.admin, "?common_repos=true&lines_min=1&lines_max=2")).cohort.sessions, 2);
   assert.equal((await compared(repos.admin, "?common_repos=true&lines_min=50")).cohort.sessions, 2);
-  // with people too: bob's small ones have no repository, and nobody used both agents on large tasks
+  // with people too: bob's in no repository are in none, and nobody used both agents on large tasks
   assert.deepEqual((await compared(repos.admin, "?common_repos=true&common_users=true")).cohort.lines_added_sizes, [2, 0, 0]);
   assert.equal((await compared(repos.admin, "?common_repos=true&common_users=true&lines_min=50")).cohort.sessions, 0);
 });

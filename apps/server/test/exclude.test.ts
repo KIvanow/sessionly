@@ -225,6 +225,19 @@ test("a stopped folder covers a clone inside it that is filed under its remote",
   assert.deepEqual((await put(cat, upload("elsewhere-2", { root: "~/Other/z", remote: "github.com/acme/client-x" }))).body, {
     stored: true,
   });
+
+  // One in no repository is filed under none, and a folder it ran in stops it all the same.
+  const loose = (id: string) => {
+    const body = upload(id, { root: "" });
+    body.session!.repo = null;
+    body.session!.cwd = "~/Downloads/notes";
+    return body;
+  };
+  assert.deepEqual((await put(cat, loose("loose"))).body, { stored: true });
+  const [row] = await db.query<{ repo: string | null }>(`SELECT repo FROM sessions WHERE session_id = 'loose'`);
+  assert.equal(row?.repo, null);
+  assert.equal((await call(cat, "PUT", "/repos/excluded", { repo: "~/Downloads" })).body.sessions_removed, 1);
+  assert.deepEqual((await put(cat, loose("loose-2"))).body, { stored: false, excluded: true });
 });
 
 test("a cloud session filed under the environment's address goes when its person has stopped the repository", async () => {

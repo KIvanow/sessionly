@@ -238,6 +238,11 @@ export interface Totals {
   /** Sessions whose cost is an estimate, or includes one. */
   sessions_with_estimated_cost: number;
   /**
+   * Of the sessions with a cost figure, those that leave requests out (to models without a known price): `cost_usd` is then a floor.
+   * In a summary by day, of the day's money as `cost_usd` is: those with a part of their cost on that day.
+   */
+  sessions_with_cost_partial: number;
+  /**
    * `cost_usd` by where the work went, every dollar in one of the three:
    * charged to pull requests that are merged or open (see `PullCost`), to
    * ones closed without merging, or to none. The last is the sessions whose
@@ -441,10 +446,10 @@ export interface InventoryAgent {
   /** `claude-code`, `cursor`, `grok`, `codex` or `opencode`. */
   agent: string;
   /**
-   * The newest version seen on a person's machine, which the others are
-   * measured against: of releases, or of versions from before a release
-   * where there is no other. Null where none can be put in order. Not of
-   * every version there is: of those these sessions ran on.
+   * The newest version seen, on a person's machine or in the cloud, which
+   * the others are measured against: of releases, or of versions from
+   * before a release where there is no other. Null where none can be put in
+   * order. Not of every version there is: of those these sessions ran on.
    */
   newest: string | null;
   newest_first_seen: string | null;
@@ -469,6 +474,8 @@ export interface InventoryMachine {
   owner_email: string;
   /** Made up by `sessionly` on the machine, and no name of it; `cloud` for all of a person's cloud sessions. */
   machine_id: string;
+  /** The name of the token the machine last uploaded with that has one (a sign-in's is none); null where none has, and for the cloud. */
+  name: string | null;
   runtime: "cloud" | null;
   last_active: string;
   /** Each agent with a session there, by name. */
@@ -491,7 +498,7 @@ export interface InventoryInstall {
   /** The version the last session that names one started on; null where none does. */
   version: string | null;
   status: InstallStatus;
-  /** How many newer versions were seen on people's machines; null where it cannot be told, or is not asked (cloud). */
+  /** How many newer versions were seen, on people's machines or in the cloud; null where it cannot be told, or is not asked (cloud). */
   behind_by: number | null;
   /** The first and last sessions on this version, on this machine, and how many there were: however the version is written. */
   first_seen: string;
@@ -546,6 +553,8 @@ export interface SessionRow {
   active_ms: number;
   cost_usd: number | null;
   cost_source: string | null;
+  /** Requests to models without a known price: `cost_usd` leaves them out, and is then a floor. */
+  unpriced_requests: number;
   primary_model: string | null;
   prompts: number;
   tool_calls: number;
@@ -1241,10 +1250,15 @@ export interface PullSession {
    * session has no lines in it now. Left out by a server from before this.
    */
   red_on_arrival?: boolean | null;
-  session: Pick<
-    SessionRow,
-    "owner_email" | "runtime" | "title" | "started_at" | "active_ms" | "cost_usd" | "cost_source" | "primary_model" | "prompts"
-  > | null;
+  session:
+    | (Pick<
+        SessionRow,
+        "owner_email" | "runtime" | "title" | "started_at" | "active_ms" | "cost_usd" | "cost_source" | "primary_model" | "prompts"
+      > & {
+        /** Requests its cost leaves out, as `SessionRow`'s: its cost is then a floor. Left out by a server from before this. */
+        unpriced_requests?: number;
+      })
+    | null;
 }
 
 /**
@@ -1939,4 +1953,92 @@ export interface McpToolRow extends McpCounts {
 export interface McpUsage {
   servers: McpServerRow[];
   pending_sessions: number;
+}
+
+/**
+ * What needs a look in the sessions asked about (`GET /attention`): models
+ * that have no price, and spending far above the usual. Each list empty when
+ * there is nothing to say.
+ */
+export interface Attention {
+  /** Most requests first. */
+  unpriced_models: UnpricedModel[];
+  sessions: SpendOutliers<CostlySession>;
+  days: SpendOutliers<CostlyDay>;
+}
+
+/**
+ * A model with requests that have no price: their cost is in no figure. A
+ * price is added to the collector's table once its maker publishes one.
+ */
+export interface UnpricedModel {
+  model: string;
+  /** Requests with no price. */
+  requests: number;
+  sessions: number;
+  /** The people whose sessions these are. Null for a member, who sees their own only. */
+  people: number | null;
+  /** When the last session with the model was last going. */
+  last_seen: string;
+}
+
+/**
+ * Sessions, or days, whose cost is far above the usual one: at least
+ * `floor_usd`, and at least `times_median` times the median cost of the
+ * sessions, or days, with a cost figure. A session with no cost figure is in
+ * neither. With one session, or one day, the median is that one and nothing
+ * is far above it.
+ */
+export interface SpendOutliers<T> {
+  floor_usd: number;
+  times_median: number;
+  /** Null when no session has a cost figure. */
+  median_usd: number | null;
+  /** The larger of `floor_usd` and `times_median` times the median. Null with no median. */
+  threshold_usd: number | null;
+  /** How many are at the threshold or above it. */
+  over: number;
+  /** The costliest of them, at most five. */
+  top: T[];
+}
+
+export interface CostlySession {
+  machine_id: string;
+  source: string;
+  session_id: string;
+  owner_email: string;
+  title: string | null;
+  repo: string | null;
+  /** The UTC day it is counted on, as the cost chart has it. */
+  day: string;
+  cost_usd: number;
+  /** The cost is an estimate, or includes one. */
+  estimated: boolean;
+  /** Some of its requests have no price, so it cost more than this: as `sessions_with_cost_partial` counts a session. */
+  partial: boolean;
+  files_changed: number;
+  /** The cost over the median. */
+  times_median: number;
+}
+
+export interface CostlyDay {
+  /** The UTC day, `2026-11-09`. */
+  day: string;
+  /** What was spent on it, as the cost per day has it: a session that went on for days has its part on each. */
+  cost_usd: number;
+  /** The sessions with a cost figure that spent on it. */
+  sessions: number;
+  /**
+   * The sessions counted on it, as choosing it on the cost chart lists them:
+   * those that started on it, with a cost figure or not. 0 for a day spent on
+   * only by sessions that started before it.
+   */
+  started: number;
+  /** Of the sessions that spent on it, the one that spent the most on it, and what it spent on it. */
+  top_session: { machine_id: string; source: string; session_id: string; cost: number };
+  /** Some of the day's cost is an estimate. */
+  estimated: boolean;
+  /** Some of the day's sessions have requests with no price. */
+  partial: boolean;
+  times_median: number;
 }
