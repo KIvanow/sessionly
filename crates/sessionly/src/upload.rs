@@ -333,7 +333,7 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
     let cloud = s.runtime.is_some() || s.machine_id == crate::runtime::CLOUD_MACHINE_ID;
     s.cwd = s.cwd.as_deref().and_then(|p| ran_in(p, home, cloud));
     if let Some(repo) = &mut s.repo {
-        repo.root = checkout_of(&repo.root, home, cloud);
+        repo.root = checkout_of(&repo.root, repo.remote.is_some(), home, cloud);
     }
 
     if content == Content::Metadata {
@@ -363,19 +363,27 @@ fn ran_in(cwd: &str, home: Option<&str>, cloud: bool) -> Option<String> {
 }
 
 /// A repository's checkout as it is sent: shortened to `~/…` under the home
-/// directory, and anywhere else by its folder's name only (`wt`), but in the
-/// cloud.
-fn checkout_of(root: &str, home: Option<&str>, cloud: bool) -> String {
+/// directory, and anywhere else by its folder's name (`wt`), but in the
+/// cloud. With no remote (`remote`) to name the repository, the name is
+/// followed by a short hash of where the checkout is (`wt-9d1964`): two
+/// checkouts of one name in two places are two repositories.
+fn checkout_of(root: &str, remote: bool, home: Option<&str>, cloud: bool) -> String {
+    use sha2::{Digest, Sha256};
     let short = relative_path(root, None, home);
     if cloud || under_home(&short) {
         return short;
     }
-    let name = root
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default();
-    name.to_string()
+    let path = root.trim_end_matches(['/', '\\']);
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    if remote {
+        return name.to_string();
+    }
+    let hash: String = Sha256::digest(path.as_bytes())
+        .iter()
+        .take(3)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{name}-{hash}")
 }
 
 /// Whether a path as `relative_path` has it is the home directory or in it.
@@ -879,15 +887,25 @@ mod tests {
             };
             redact_at_home(&s, Content::Metadata).repo.unwrap()
         };
+        // With no remote, its name says nothing of which checkout it is: two
+        // of one name in two places are two, told apart by a short hash of
+        // where each is.
+        let repo = checkout("/tmp/a/wt", None);
+        assert_eq!((repo.root.as_str(), repo.remote), ("wt-9d1964", None));
+        assert_eq!(checkout("/opt/x/wt", None).root, "wt-31495a");
+        assert_eq!(checkout("/opt/x/wt/", None).root, "wt-31495a");
+        // With one, the remote names the repository.
         let wt = "/tmp/claude-1000/-home-ann-projects-web/0f3c/scratchpad/wt";
-        let repo = checkout(wt, None);
-        assert_eq!((repo.root.as_str(), repo.remote), ("wt", None));
         let repo = checkout(wt, Some("github.com/acme/web"));
         assert_eq!(
             (repo.root.as_str(), repo.remote.as_deref()),
             ("wt", Some("github.com/acme/web"))
         );
-        assert_eq!(checkout(r"D:\code\web", None).root, "web");
+        assert_eq!(checkout(r"D:\code\web", None).root, "web-67e961");
+        assert_eq!(
+            checkout(r"D:\code\web", Some("github.com/acme/web")).root,
+            "web"
+        );
         assert_eq!(checkout("/home/ann/src/web", None).root, "~/src/web");
         assert_eq!(checkout("/home/ann", None).root, "~");
         // Kept on the machine: as it was.
