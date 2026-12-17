@@ -287,11 +287,11 @@ function Machines({
                   {showUsers && <th scope="row" className="nowrap">{m.owner_email}</th>}
                   {showUsers ? (
                     <td className="nowrap" title={m.runtime === "cloud" ? "All of this person's cloud sessions" : m.machine_id}>
-                      {shortMachine(m)}
+                      {shortMachine(m, machines)}
                     </td>
                   ) : (
                     <th scope="row" className="nowrap" title={m.runtime === "cloud" ? "All of your cloud sessions" : m.machine_id}>
-                      {shortMachine(m)}
+                      {shortMachine(m, machines)}
                     </th>
                   )}
                   {columns.map((agent) => (

@@ -1,9 +1,26 @@
 import type { SessionDetail } from "@sessionly/schema";
+import { useId } from "react";
 import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, sessionCost, share, toolName, toolRows, usd } from "./format.ts";
 import { reviewTarget } from "./pull.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
 import { useApi } from "./useApi.ts";
+
+/** The tools' column of calls that neither succeeded nor failed, with what it counts. */
+function NotCompletedHead() {
+  const why = useId();
+  return (
+    <th scope="col" className="num">
+      {/* Focusable, so that a keyboard or a tap opens what it means too. */}
+      <span className="explained" tabIndex={0} aria-describedby={why}>
+        <span>Not completed</span>
+        <span className="explanation" role="tooltip" id={why}>
+          Calls that neither succeeded nor failed: denied or rejected before they ran, interrupted, or with no result recorded.
+        </span>
+      </span>
+    </th>
+  );
+}
 
 /** One session, as it was uploaded. */
 export function SessionView({ token, address, onSignOut }: { token: string; address: string; onSignOut: () => void }) {
@@ -303,9 +320,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                   <th scope="col">Tool</th>
                   <th scope="col" className="num">Calls</th>
                   <th scope="col" className="num">Failed</th>
-                  <th scope="col" className="num" title="Denied, rejected, interrupted, or with no result recorded">
-                    No result
-                  </th>
+                  <NotCompletedHead />
                   <th scope="col" className="num">Total time</th>
                 </tr>
               </thead>

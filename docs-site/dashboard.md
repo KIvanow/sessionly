@@ -73,7 +73,8 @@ light or dark as the system is, and serves the same two typefaces itself, from
 
 Period, person, repository, tool and model filters apply to both Overview and Sessions; a
 session counts under its most used model. A repository is named in the filters as in the
-tables (`acme/web`), with its full name (`github.com/acme/web`) when you point at it. Some of them are shown only when there is something
+tables (`acme/web`), with its full name (`github.com/acme/web`) when you point at it. Where two
+would read the same (`github.com/acme/web` and `gitlab.com/acme/web`), both are named in full. Some of them are shown only when there is something
 to choose:
 
 - the person filter and the totals by person are an admin's: a member has one person to see;
@@ -87,11 +88,11 @@ Someone signed in to more than one organisation in the same browser gets a switc
 ## Needs attention
 
 On the Overview, under the cost per day. It is of the whole period with the filters as they
-are, as the cost chart is, and of the sessions you may see: an admin's of everyone's, a
-member's of their own. When there is nothing in it, it is not shown.
+are, as the cost chart is, and of the sessions you may see: an admin's and a viewer's of
+everyone's, a member's of their own. When there is nothing in it, it is not shown.
 
 - **Models with no price:** each model with requests that have no price, with how many
-  requests, in how many sessions, of how many people (for an admin), and when it was last
+  requests, in how many sessions, of how many people (for an admin and a viewer), and when it was last
   used. Those requests are in no cost figure, so the cost shown is lower than what was spent.
   A price is added to the table in
   [`pricing.rs`](https://github.com/KIvanow/sessionly/blob/main/crates/sessionly/src/pricing.rs)
@@ -106,7 +107,9 @@ member's of their own. When there is nothing in it, it is not shown.
   the days with a cost, and at least $100. A day's cost is what was spent on it, as the cost
   per day has it: a session that went on for several days counts its part on each, and is
   among the sessions of each. A day's link narrows the page to it, as choosing it on the chart
-  does.
+  does. A day on which none of those sessions started (all of it was spent by sessions that
+  started before) would show no sessions there: its link opens the session that spent the
+  most on it instead, and says so.
 
 A session with no cost figure is in neither the medians nor the lists. A cost that is an
 estimate is marked `~`, and one with requests that have no price reads "at least" and says

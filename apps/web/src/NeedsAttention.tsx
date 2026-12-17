@@ -2,7 +2,7 @@ import type { Attention, SpendOutliers } from "@sessionly/schema";
 import { useId, type ReactNode } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
-import { costMark, hasAttention, notListed, spendRule, timesMedian } from "./attention.ts";
+import { attentionFailed, costMark, current, dayLink, hasAttention, notListed, spendRule, timesMedian } from "./attention.ts";
 import { count, dateTime, dayLabel, modelName, repoName, toolName } from "./format.ts";
 import { sessionHref } from "./Sessions.tsx";
 import { useApi } from "./useApi.ts";
@@ -23,11 +23,13 @@ interface Props {
 /**
  * Models with no price, and sessions and days that cost far more than the
  * usual: over the whole period, as the cost chart is. Not shown when there is
- * nothing to say, or while it loads.
+ * nothing to say, or while it loads (nor what was loaded for another scope).
  */
 export function NeedsAttention({ token, scope, showUsers, onPick, onSignOut }: Props) {
-  const found = useApi<Attention>(token, `/attention${query(scopeParams(scope, true))}`, onSignOut);
-  const a = found.data;
+  const path = `/attention${query(scopeParams(scope, true))}`;
+  const found = useApi<Attention>(token, path, onSignOut);
+  if (found.error && found.dataPath === path) return <p role="alert">{attentionFailed(found.error)}</p>;
+  const a = current(found, path);
   if (!a || !hasAttention(a)) return null;
   return (
     <section className="card attention" aria-label="Needs attention">
@@ -86,17 +88,27 @@ export function NeedsAttention({ token, scope, showUsers, onPick, onSignOut }: P
       )}
       {a.days.over > 0 && (
         <Outliers title="Costly days" rule={a.days} what="day" heads={["Day", "Sessions"]}>
-          {a.days.top.map((d) => (
-            <tr key={d.day}>
-              <th scope="row" className="name">
-                <button className="quiet" onClick={() => onPick({ start: d.day, span: "day" })}>
-                  {dayLabel(d.day)}
-                </button>
-              </th>
-              <td className="num">{count(d.sessions)}</td>
-              <CostCells item={d} />
-            </tr>
-          ))}
+          {a.days.top.map((d) => {
+            const to = dayLink(d);
+            return (
+              <tr key={d.day}>
+                <th scope="row" className="name">
+                  {to.session ? (
+                    <>
+                      <a href={sessionHref(to.session)}>{dayLabel(d.day)}</a>
+                      <span className="under">{to.note}</span>
+                    </>
+                  ) : (
+                    <button className="quiet" onClick={() => onPick({ start: d.day, span: "day" })}>
+                      {dayLabel(d.day)}
+                    </button>
+                  )}
+                </th>
+                <td className="num">{count(d.sessions)}</td>
+                <CostCells item={d} />
+              </tr>
+            );
+          })}
         </Outliers>
       )}
     </section>

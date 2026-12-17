@@ -20,7 +20,7 @@ import {
   type Size,
 } from "./comparison.ts";
 import { COLUMNS, type ColumnDef } from "./comparisonColumns.tsx";
-import { count, counted, repoName, toolName } from "./format.ts";
+import { count, counted, repoChoiceName, repoName, toolName } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -73,6 +73,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
   }, [data, updating, settings]);
   // A repository chosen elsewhere may have no sessions now: it stays a choice while it is chosen.
   const repoChoices = settings.repo && !repos.includes(settings.repo) ? [settings.repo, ...repos] : repos;
+  const repoLabel = repoChoiceName(repoChoices);
   // So may a person, from a link: shown as chosen, and to a member too, who could not else clear it.
   const userChoices = settings.user && !users.includes(settings.user) ? [settings.user, ...users] : users;
 
@@ -104,7 +105,7 @@ export function Comparison({ token, showUsers, users, repos, runtimes, onSignOut
           <option value="">All repositories</option>
           {repoChoices.map((r) => (
             <option key={r} value={r} title={r}>
-              {repoName(r)}
+              {repoLabel(r)}
             </option>
           ))}
         </select>

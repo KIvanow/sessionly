@@ -1,10 +1,37 @@
 // What the Needs attention section says. Pure functions, tested in test/.
-import type { Attention, SpendOutliers } from "@sessionly/schema";
+import type { Attention, CostlyDay, SpendOutliers } from "@sessionly/schema";
 import { cost, count, usd } from "./format.ts";
 
 /** Whether there is anything to show: with nothing, the section is left out. */
 export function hasAttention(a: Attention): boolean {
   return a.unpriced_models.length > 0 || a.sessions.over > 0 || a.days.over > 0;
+}
+
+/**
+ * What was loaded, only where it was loaded for `path`: while another
+ * scope's loads, the last one's is kept, and is not this one's.
+ */
+export function current<T>(loaded: { data: T | null; dataPath: string | null }, path: string): T | null {
+  return loaded.dataPath === path ? loaded.data : null;
+}
+
+/**
+ * Where a costly day leads. Picking a day shows the sessions that started on
+ * it, so a day spent on only by sessions that started before leads to the one
+ * that spent the most, and says so; any other is picked, as on the chart.
+ */
+export function dayLink(d: Pick<CostlyDay, "sessions" | "started" | "top_session">): { session: CostlyDay["top_session"] | null; note: string | null } {
+  if (d.started > 0) return { session: null, note: null };
+  const note =
+    d.sessions > 1
+      ? `spent by ${count(d.sessions)} sessions that started on earlier days: this one spent the most`
+      : "spent by a session that started on an earlier day";
+  return { session: d.top_session, note };
+}
+
+/** What the section says in its place when it could not be loaded. */
+export function attentionFailed(error: string): string {
+  return `Needs attention could not be loaded: ${error}`;
 }
 
 /** When a session, or a day, is listed, with the figures it was worked out from here. */

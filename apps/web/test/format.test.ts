@@ -115,6 +115,10 @@ test("repository names", () => {
   assert.equal(f.repoName(null), "–");
   // the group of the sessions in no repository
   assert.equal(f.repoName("(unknown)"), "no repository");
+  // in a list of choices, two that would read the same are named in full
+  const choices = ["github.com/acme/web", "gitlab.com/acme/web", "github.com/acme/api", "~/src/web", "~/acme/web"];
+  assert.deepEqual(choices.map(f.repoChoiceName(choices)), ["github.com/acme/web", "gitlab.com/acme/web", "acme/api", "src/web", "~/acme/web"]);
+  assert.deepEqual(["github.com/acme/web", "(unknown)", "~"].map(f.repoChoiceName(["github.com/acme/web", "(unknown)", "~"])), ["acme/web", "no repository", "home directory"]);
 });
 
 test("the cost series is continuous and switches to weeks for long ranges", () => {
@@ -325,4 +329,15 @@ test("a column of the cost chart whose sessions all lack a cost figure has no co
   const [spent] = f.costSeries([{ ...day("2026-11-02", 3, 1, 1), sessions_with_cost_partial: 1 }]);
   assert.equal(f.unpriced(spent!), false);
   assert.equal(f.groupCost(spent!), "at least $3.00");
+});
+
+test("the headline cost says at least when a session of it leaves requests out", () => {
+  const total = { cost_usd: 12_940, sessions: 20, sessions_without_cost: 0, active_ms_with_cost: 0, cost_usd_active: 0 };
+  assert.deepEqual(f.headlineCost(total), { figure: "$12.9K", floor: false, title: "$12,940.00" });
+  assert.deepEqual(f.headlineCost({ ...total, sessions_with_cost_partial: 2 }), { figure: "$12.9K", floor: true, title: "at least $12,940.00" });
+  // none with a figure: no cost to show, and nothing to be at least
+  assert.deepEqual(f.headlineCost({ ...total, cost_usd: 0, sessions_without_cost: 20, sessions_with_cost_partial: 0 }), { figure: "–", floor: false, title: null });
+  // where the cost went: each part is at least what it shows, as the whole is
+  assert.equal(f.atLeast(true, 4.5), "at least $4.50");
+  assert.equal(f.atLeast(false, 4.5), "$4.50");
 });

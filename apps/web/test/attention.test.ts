@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Attention, SpendOutliers } from "@sessionly/schema";
-import { costMark, hasAttention, notListed, spendRule, timesMedian } from "../src/attention.ts";
+import { attentionFailed, costMark, current, dayLink, hasAttention, notListed, spendRule, timesMedian } from "../src/attention.ts";
 
 const none = <T,>(floor: number, times: number): SpendOutliers<T> => ({
   floor_usd: floor, times_median: times, median_usd: 3.5, threshold_usd: 35, over: 0, top: [],
@@ -39,6 +39,26 @@ test("an estimate, and a cost some requests are missing from, are marked", () =>
   assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: false }), { cost: "~$923.00", note: "estimate" });
   assert.deepEqual(costMark({ cost_usd: 923, estimated: true, partial: true }), { cost: "at least ~$923.00", note: "estimate; some requests have no price" });
   assert.deepEqual(costMark({ cost_usd: 64, estimated: false, partial: true }), { cost: "at least $64.00", note: "some requests have no price" });
+});
+
+test("what was loaded for another scope is not shown while this one's loads", () => {
+  const loaded = { data: quiet, dataPath: "/attention?period=30d" };
+  assert.equal(current(loaded, "/attention?period=30d"), quiet);
+  assert.equal(current(loaded, "/attention?period=7d"), null);
+  assert.equal(current({ data: null, dataPath: "/attention?period=7d" }, "/attention?period=7d"), null);
+});
+
+test("a costly day on which no session started leads to the session that spent the most on it", () => {
+  const top = { machine_id: "m1", source: "codex", session_id: "s1", cost: 240 };
+  const day = { day: "2026-11-09", cost_usd: 300, sessions: 1, estimated: false, partial: false, times_median: 5, started: 0, top_session: top };
+  assert.deepEqual(dayLink(day), { session: top, note: "spent by a session that started on an earlier day" });
+  assert.deepEqual(dayLink({ ...day, sessions: 3 }), { session: top, note: "spent by 3 sessions that started on earlier days: this one spent the most" });
+  // a session started on it: the day is picked, as on the chart
+  assert.deepEqual(dayLink({ ...day, started: 2 }), { session: null, note: null });
+});
+
+test("a section that could not be loaded says so", () => {
+  assert.equal(attentionFailed("The server could not be reached."), "Needs attention could not be loaded: The server could not be reached.");
 });
 
 test("how many more there are than are listed", () => {

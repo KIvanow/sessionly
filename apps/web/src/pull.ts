@@ -1,7 +1,7 @@
 // A pull request's page: where it is, how current its figures are, and its
 // reviews and comments counted by whose they are.
-import { MIN_N, type CiState, type LocalReviewRun, type LocalReviews, type OutcomeAge, type OutcomeKind, type PullCi, type PullCost, type PullDetail, type PullFeedback, type PullHead, type PullMatches, type PullOutcomeCommit, type PullOutcomes, type PullOutcomesAt, type PullOutcomesCi, type PullOutcomeWindow, type PullReviewer, type PullRow, type PullSession, type ReviewSplit } from "@sessionly/schema";
-import { count, dateTime, usd, usdEach } from "./format.ts";
+import { costIsFloor as costIsFloorOf, MIN_N, type CiState, type LocalReviewRun, type LocalReviews, type OutcomeAge, type OutcomeKind, type PullCi, type PullCost, type PullDetail, type PullFeedback, type PullHead, type PullMatches, type PullOutcomeCommit, type PullOutcomes, type PullOutcomesAt, type PullOutcomesCi, type PullOutcomeWindow, type PullReviewer, type PullRow, type PullSession, type ReviewSplit } from "@sessionly/schema";
+import { cost, count, dateTime, usd, usdEach } from "./format.ts";
 
 /** Whether a cost is a floor: a session of it has no cost figure, or one that leaves requests out. */
 export const costIsFloor = (c: Pick<PullCost, "sessions_without_cost" | "sessions_with_cost_partial">): boolean =>
@@ -138,6 +138,15 @@ export function sessionShare(s: Pick<PullSession, "cost_share_usd" | "uncounted"
     text: `${estimated ? "~" : ""}${usdEach(s.cost_share_usd)}`,
     why: s.unshared ? "it has lines in other pull requests, perhaps these: an estimate until they are shared out" : null,
   };
+}
+
+/**
+ * What a session cost in all, beside its share: "at least" where it is a
+ * partial estimate. (The row has no count of its requests with no price.)
+ */
+export function sessionWhole(s: Pick<NonNullable<PullSession["session"]>, "cost_usd" | "cost_source"> | null): string {
+  if (!s) return "–";
+  return cost(s.cost_usd, s.cost_source, usd, costIsFloorOf({ source: s.cost_source }));
 }
 
 /** The small print under the cost of several pull requests. */

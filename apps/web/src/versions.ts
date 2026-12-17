@@ -21,14 +21,22 @@ export function periodSince(period: string, now = Date.now()): string | undefine
 }
 
 /** A machine as it is named on the page: its token's name, else the start of its id, which is no name of it, or `Cloud`. */
-export function shortMachine(machine: Pick<InventoryMachine, "machine_id" | "runtime" | "name">): string {
-  return machine.runtime === "cloud" ? "Cloud" : (machine.name ?? machine.machine_id.slice(0, 8));
+export function shortMachine(
+  machine: Pick<InventoryMachine, "machine_id" | "runtime" | "name">,
+  machines: readonly Pick<InventoryMachine, "machine_id" | "runtime" | "name">[] = [],
+): string {
+  if (machine.runtime === "cloud") return "Cloud";
+  const id = machine.machine_id.slice(0, 8);
+  if (machine.name == null) return id;
+  // Another machine of the same name: the start of the id tells them apart.
+  const same = machines.some((m) => m.runtime !== "cloud" && m.name === machine.name && m.machine_id !== machine.machine_id);
+  return same ? `${machine.name} (${id})` : machine.name;
 }
 
 /** The machine a version change was on, named as the machines table names it. Changes are of people's machines alone. */
 export function changeMachine(event: Pick<VersionEvent, "owner_email" | "machine_id">, machines: InventoryMachine[]): string {
   const machine = machines.find((m) => m.runtime !== "cloud" && m.owner_email === event.owner_email && m.machine_id === event.machine_id);
-  return shortMachine(machine ?? { machine_id: event.machine_id, runtime: null, name: null });
+  return shortMachine(machine ?? { machine_id: event.machine_id, runtime: null, name: null }, machines);
 }
 
 /** How long ago, in days: `today`, `yesterday`, `3 days ago`. A time ahead of now is today. */

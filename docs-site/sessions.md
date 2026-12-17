@@ -97,3 +97,8 @@ Subagents
 ```
 
 A repository with an `origin` remote is shown as `host/owner/repo`.
+
+Under Tools, "without a successful result" counts every call that did not succeed: those that
+failed, and those denied, rejected, interrupted or with no result recorded. The session's page
+on the dashboard has them apart, under **Failed** and **Not completed**. Activity counts only
+those that failed, as the dashboard does.

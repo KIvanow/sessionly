@@ -120,6 +120,22 @@ export function costRates(total: {
 }
 
 /**
+ * The cost at the top of the Overview: compact, with the full amount on
+ * hover, and a floor where a session of it leaves requests out. With no
+ * session that has a cost figure, a dash.
+ */
+export function headlineCost(total: Parameters<typeof costRates>[0]): { figure: string; floor: boolean; title: string | null } {
+  const rates = costRates(total);
+  if (rates.priced === 0) return { figure: "–", floor: false, title: null };
+  return { figure: usdCompact(total.cost_usd), floor: rates.floor, title: atLeast(rates.floor, total.cost_usd) };
+}
+
+/** Dollars, read "at least" where they are a floor. */
+export function atLeast(floor: boolean, n: number): string {
+  return `${floor ? "at least " : ""}${usd(n)}`;
+}
+
+/**
  * Whether none of a group's sessions has a cost figure: there is then no cost
  * to show, and not one of nothing. Unless something was spent in it all the
  * same: by day, a session that started on another day spent on it.
@@ -365,6 +381,20 @@ export function repoName(repo: string | null): string {
   if (repo === "(unknown)") return "no repository";
   const parts = repo.split("/").filter((p) => p && p !== "~");
   return parts.slice(-2).join("/") || repo;
+}
+
+/**
+ * How a list of repositories to choose from names each: as `repoName` does,
+ * and in full where two would read the same (`github.com/acme/web` and
+ * `gitlab.com/acme/web`).
+ */
+export function repoChoiceName(repos: readonly string[]): (repo: string) => string {
+  const seen = new Map<string, number>();
+  for (const r of repos) seen.set(repoName(r), (seen.get(repoName(r)) ?? 0) + 1);
+  return (repo) => {
+    const short = repoName(repo);
+    return (seen.get(short) ?? 0) > 1 ? repo : short;
+  };
 }
 
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
