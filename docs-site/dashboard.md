@@ -94,7 +94,8 @@ everyone's, a member's of their own. When there is nothing in it, it is not show
 - **Models with no price:** each model with requests that have no price, with how many
   requests, in how many sessions, of how many people (for an admin and a viewer), and when it was last
   used. Those requests are in no cost figure, so the cost shown is lower than what was spent.
-  A price is added to the table in
+  A model whose requests are in a total the agent recorded is not one, unless the session
+  says it left requests out of its cost. A price is added to the table in
   [`pricing.rs`](https://github.com/KIvanow/sessionly/blob/main/crates/sessionly/src/pricing.rs)
   once the model's maker publishes one (see Prices in
   [CONTRIBUTING](https://github.com/KIvanow/sessionly/blob/main/CONTRIBUTING.md#prices)); it

@@ -1365,10 +1365,32 @@ test("a model with no price is one a session priced nothing on, and not one a re
         { model: "gpt-6.4-spark", requests: 2, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, estimated_cost_usd: null },
       ],
     }),
+    // A recorded total with an estimate beside it of what ran outside it: the recorded total covers a model with no
+    // estimate of its own where the session left no request out.
+    upload("unp-covered", {
+      repo, started_at: at, ended_at: at,
+      cost: { total_usd: 10, source: "recorded_and_estimated", unpriced_requests: 0 },
+      usage: [
+        { model: "claude-fable-5-2", requests: 6, input_tokens: 10, output_tokens: 50, estimated_cost_usd: null },
+        { model: "claude-opus-5-5", requests: 1, input_tokens: 10, output_tokens: 50, estimated_cost_usd: 1 },
+      ],
+    }),
+    // And where it did leave requests out, its model with no price is one.
+    upload("unp-outside", {
+      repo, started_at: at, ended_at: at,
+      cost: { total_usd: 10, source: "recorded_and_estimated", unpriced_requests: 4 },
+      usage: [
+        { model: "claude-opus-5-5", requests: 1, input_tokens: 10, output_tokens: 50, estimated_cost_usd: 1 },
+        { model: "grok-9", requests: 4, input_tokens: 10, output_tokens: 50, estimated_cost_usd: null },
+      ],
+    }),
   ];
   for (const s of sessions) assert.equal((await put(tokens.ann, s)).status, 200);
   const { body } = await get(tokens.admin, "/attention?repo_is=github.com/acme/unpriced");
-  assert.deepEqual(body.unpriced_models, [{ model: "gpt-6.3-astra", requests: 5, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" }]);
+  assert.deepEqual(body.unpriced_models, [
+    { model: "gpt-6.3-astra", requests: 5, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" },
+    { model: "grok-9", requests: 4, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" },
+  ]);
 });
 
 test("a day a session names but spent nothing on is none of its days", async () => {

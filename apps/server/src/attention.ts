@@ -148,8 +148,10 @@ const TOKENS = ["input_tokens", "output_tokens", "thinking_tokens", "cache_read_
  * priced nothing (`pricedNothing` in @sessionly/schema, as SQL), whose
  * rows an older collector priced at nothing. A row that says nothing of a
  * price is not taken to have none; nor is one of a session whose total the
- * agent recorded, which covers its requests; nor one that says it used no
- * tokens, which cost nothing.
+ * agent recorded, which covers its requests, nor of one whose recorded
+ * total has an estimate beside it and that leaves no request out
+ * (`unpriced_requests`); nor one that says it used no tokens, which cost
+ * nothing.
  */
 async function unpricedModels(db: OrgDb, viewer: Principal, filters: Filters): Promise<UnpricedModel[]> {
   const { sql, params } = where(viewer, filters);
@@ -165,7 +167,8 @@ async function unpricedModels(db: OrgDb, viewer: Principal, filters: Filters): P
             count(DISTINCT machine_id || '/' || source || '/' || session_id) AS sessions,
             ${seesAll(viewer) ? "count(DISTINCT owner_email)" : "NULL"} AS people, max(${ENDED_AT}) AS last_seen
      FROM sessions CROSS JOIN LATERAL jsonb_array_elements(${usage}) AS usage(u)
-     ${sql} AND (u->'estimated_cost_usd' = 'null'::jsonb OR ${pricedNothing}) AND ${requests} > 0
+     ${sql} AND (u->'estimated_cost_usd' = 'null'::jsonb AND (coalesce(cost_source, '') <> 'recorded_and_estimated' OR unpriced_requests > 0)
+                 OR ${pricedNothing}) AND ${requests} > 0
        AND coalesce(cost_source, '') <> 'recorded' AND NOT ${noTokens}
      GROUP BY 1`,
     params,
