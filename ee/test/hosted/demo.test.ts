@@ -58,6 +58,7 @@ function session(id: string, remote: string, lines: number[] = [1, 2, 3]) {
       schema_version: 1,
       source: "claude-code",
       machine_id: "m1",
+      collector_version: "0.14.0",
       session_id: id,
       content: "previews",
       title: "SECRET the title says what was asked",
@@ -356,7 +357,16 @@ test("one repository's sessions are copied into another organisation, and copied
   const keptAt = async (token: string) => (await call(token, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.kept_7d;
   assert.deepEqual(await keptAt(demo.admin), { lines_added: 6, lines_surviving: 4, sessions_reached: 2, sessions_total: 2 });
   assert.deepEqual(await keptAt(demo.admin), await keptAt(work.admin));
-  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.checkpoints, session("s1", REPO).checkpoints);
+  // as measured by a collector from 0.14.0, which the server says it was (`basis`)
+  const onBasis = session("s1", REPO).checkpoints.map((c) => ({ ...c, basis: 2 }));
+  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.checkpoints, onBasis);
+  // uploaded again by an older collector, which brings none: those kept stay, and are copied
+  const older = session("s2", REPO, [4, 5]);
+  older.session.collector_version = "0.13.2";
+  delete (older as { checkpoints?: unknown }).checkpoints;
+  assert.equal((await put(older)).status, 200);
+  await copy();
+  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s2")).body.upload.checkpoints, onBasis);
   assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.outcomes, session("s1", REPO).outcomes);
   assert.deepEqual((await call(demo.admin, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.outcomes_7d, (await call(work.admin, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.outcomes_7d);
   const pull = (await call(demo.admin, "GET", `/prs/detail?repo=${REPO}&number=1`)).body;

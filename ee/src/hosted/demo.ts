@@ -370,6 +370,8 @@ export function shown(upload: Upload, rules: Rules, key?: string): Upload {
       measured_at: c.measured_at,
       age_seconds: c.age_seconds,
       ended_at: c.ended_at,
+      // What it was measured on, as the server kept it: a copy takes it at its word.
+      ...(typeof (c as { basis?: unknown }).basis === "number" ? { basis: (c as { basis: number }).basis } : {}),
     })),
     // What later commits did to its lines, in counts: not which commits, nor their files.
     outcomes: (Array.isArray(upload.outcomes) ? upload.outcomes : []).filter((o) => o && typeof o === "object").map((o) => ({

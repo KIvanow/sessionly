@@ -136,9 +136,10 @@ export function storedNow(payload: Upload): Upload {
  * a session with no end has none. Of what an upload brings, a measurement
  * taken before the session was as old as the age it is for is not taken.
  * Nor is any of before `CHECKPOINT_BASIS`: one kept without it, or one an
- * upload of a collector before `COUNTED_ON` brings.
+ * upload of a collector before `COUNTED_ON` brings, but for one a copy
+ * (`copied`) brings that says it is of it.
  */
-export function mergeCheckpoints(kept: unknown, upload: Upload): Record<string, Checkpoint> {
+export function mergeCheckpoints(kept: unknown, upload: Upload, { copied = false }: { copied?: boolean } = {}): Record<string, Checkpoint> {
   const ended = Date.parse(upload.session?.ended_at ?? "");
   const out: Record<string, Checkpoint> = {};
   const take = (name: unknown, c: Partial<Checkpoint> | null | undefined) => {
@@ -159,8 +160,11 @@ export function mergeCheckpoints(kept: unknown, upload: Upload): Record<string, 
   const before = typeof kept === "string" ? JSON.parse(kept) : kept;
   for (const [name, c] of Object.entries((before ?? {}) as Record<string, Checkpoint>)) take(name, c);
   // What the collector says of what it measured on is its version: one from before measured on every file.
-  if (measuresOnBasis(upload.session?.collector_version)) {
-    for (const c of Array.isArray(upload.checkpoints) ? upload.checkpoints : []) take(c?.checkpoint, { ...c, basis: CHECKPOINT_BASIS });
+  // A copy this server made (`importDemo`) brings what it kept, which says what it was measured on.
+  const onBasis = measuresOnBasis(upload.session?.collector_version);
+  for (const c of Array.isArray(upload.checkpoints) ? upload.checkpoints : []) {
+    if (onBasis) take(c?.checkpoint, { ...c, basis: CHECKPOINT_BASIS });
+    else if (copied) take(c?.checkpoint, c as Partial<Checkpoint>);
   }
   return out;
 }
@@ -357,7 +361,7 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const usage = s.usage ?? [];
   const rewrite = upload.rewrite ?? null;
   // Kept in the payload too, which is what the session's page reads and what a copy is made from (demo.ts).
-  const checkpoints = mergeCheckpoints(existing?.checkpoints, upload);
+  const checkpoints = mergeCheckpoints(existing?.checkpoints, upload, { copied: copy });
   // Those a server from before outcomes kept are in the payload alone until
   // `keepOutcomesFromPayloads` gets to the row, beside those kept here before
   // when it ran beside this one or was gone back to: kept already, by the
