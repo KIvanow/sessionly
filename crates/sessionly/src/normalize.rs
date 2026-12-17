@@ -350,7 +350,10 @@ pub(crate) fn assemble(
                         prompt.ended_at = at;
                     }
                     if hook == "Stop" {
+                        // Taken up again after an error and done: the error
+                        // is no longer how it ended (it is still counted).
                         prompt.outcome = Some(Outcome::Completed);
+                        prompt.error = None;
                     } else {
                         prompt.outcome = Some(Outcome::ApiError);
                         prompt.error = text("error");
@@ -1234,6 +1237,29 @@ mod tests {
         assert_eq!(s.counts.api_errors, 1);
         assert_eq!(s.prompts[0].outcome, Some(Outcome::ApiError));
         assert_eq!(s.prompts[0].error.as_deref(), Some("rate_limit"));
+    }
+
+    #[test]
+    fn a_turn_that_failed_and_then_stopped_well_has_no_error() {
+        let events = vec![
+            event(
+                1,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p1", "prompt": "go" }),
+            ),
+            event(
+                2,
+                "StopFailure",
+                json!({ "prompt_id": "p1", "error": "rate_limit" }),
+            ),
+            event(3, "TurnResumed", json!({ "prompt_id": "p1" })),
+            event(4, "Stop", json!({ "prompt_id": "p1" })),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.prompts[0].outcome, Some(Outcome::Completed));
+        assert_eq!(s.prompts[0].error, None);
+        // The error it had is still counted.
+        assert_eq!(s.counts.api_errors, 1);
     }
 
     #[test]
