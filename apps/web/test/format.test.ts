@@ -115,6 +115,10 @@ test("repository names", () => {
   assert.equal(f.repoName(null), "–");
   // the group of the sessions in no repository
   assert.equal(f.repoName("(unknown)"), "no repository");
+  // in a list of choices, two that would read the same are named in full
+  const choices = ["github.com/acme/web", "gitlab.com/acme/web", "github.com/acme/api", "~/src/web", "~/acme/web"];
+  assert.deepEqual(choices.map(f.repoChoiceName(choices)), ["github.com/acme/web", "gitlab.com/acme/web", "acme/api", "src/web", "~/acme/web"]);
+  assert.deepEqual(["github.com/acme/web", "(unknown)", "~"].map(f.repoChoiceName(["github.com/acme/web", "(unknown)", "~"])), ["acme/web", "no repository", "home directory"]);
 });
 
 test("the cost series is continuous and switches to weeks for long ranges", () => {

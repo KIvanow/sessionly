@@ -73,7 +73,8 @@ light or dark as the system is, and serves the same two typefaces itself, from
 
 Period, person, repository, tool and model filters apply to both Overview and Sessions; a
 session counts under its most used model. A repository is named in the filters as in the
-tables (`acme/web`), with its full name (`github.com/acme/web`) when you point at it. Some of them are shown only when there is something
+tables (`acme/web`), with its full name (`github.com/acme/web`) when you point at it. Where two
+would read the same (`github.com/acme/web` and `gitlab.com/acme/web`), both are named in full. Some of them are shown only when there is something
 to choose:
 
 - the person filter and the totals by person are an admin's: a member has one person to see;

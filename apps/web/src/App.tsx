@@ -27,7 +27,7 @@ import { Sessions } from "./Sessions.tsx";
 import { Team } from "./Team.tsx";
 import { Versions } from "./Versions.tsx";
 import { Mcp } from "./Mcp.tsx";
-import { dayLabel, modelName, repoName, toolName } from "./format.ts";
+import { dayLabel, modelName, repoChoiceName, repoName, toolName } from "./format.ts";
 import { useApi } from "./useApi.ts";
 
 /** How long before asking a server that did not answer again. */
@@ -505,6 +505,7 @@ function Shell({
   // A stopped repository leaves the list once its sessions are gone. Keep it
   // while it is selected, so the control under the filters still names it.
   const repoChoices = scope.repo && !repos.includes(scope.repo) ? [scope.repo, ...repos] : repos;
+  const repoLabel = repoChoiceName(repoChoices);
   const orgName = me.org !== "default" && me.org_name ? me.org_name : null;
   const heading = HEADINGS[page === "team" ? (isAdmin ? page : "") : page === "pulls" ? (seesAll ? page : "") : page === "connect" && viewer ? "" : (page ?? "")];
   const link = (target: string, label: string) => (
@@ -593,7 +594,7 @@ function Shell({
                 <option value="">All repositories</option>
                 {repoChoices.map((r) => (
                   <option key={r} value={r} title={r}>
-                    {repoName(r)}
+                    {repoLabel(r)}
                   </option>
                 ))}
               </select>

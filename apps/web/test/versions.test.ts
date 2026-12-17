@@ -80,6 +80,25 @@ test("a version change is said of the machine named as the table names it", () =
   assert.equal(v.changeMachine({ owner_email: "bo@acme.dev", machine_id: "fedcba9876" }, machines), "fedcba98");
 });
 
+test("two machines that would be named the same have the start of their ids too", () => {
+  const machines = [
+    machine("ann@acme.dev", "bacc60ec12", [], "laptop"),
+    machine("bo@acme.dev", "fedcba9876", [], "laptop"),
+    machine("bo@acme.dev", "0011223344", [], "desk"),
+    machine("ann@acme.dev", "cloud", []),
+    machine("bo@acme.dev", "cloud", []),
+  ];
+  assert.equal(v.shortMachine(machines[0]!, machines), "laptop (bacc60ec)");
+  assert.equal(v.shortMachine(machines[1]!, machines), "laptop (fedcba98)");
+  assert.equal(v.shortMachine(machines[2]!, machines), "desk");
+  // each person's cloud sessions are one row of their own, named as the cloud
+  assert.equal(v.shortMachine(machines[3]!, machines), "Cloud");
+  assert.equal(v.changeMachine({ owner_email: "bo@acme.dev", machine_id: "fedcba9876" }, machines), "laptop (fedcba98)");
+  // the same machine listed for two people is one name
+  const shared = [machine("ann@acme.dev", "bacc60ec12", [], "laptop"), machine("bo@acme.dev", "bacc60ec12", [], "laptop")];
+  assert.equal(v.shortMachine(shared[0]!, shared), "laptop");
+});
+
 test("how long ago is said in days", () => {
   assert.equal(v.relative("2026-12-04T11:00:00Z", NOW), "today");
   assert.equal(v.relative("2026-12-03T11:00:00Z", NOW), "yesterday");

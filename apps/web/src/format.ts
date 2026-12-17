@@ -383,6 +383,20 @@ export function repoName(repo: string | null): string {
   return parts.slice(-2).join("/") || repo;
 }
 
+/**
+ * How a list of repositories to choose from names each: as `repoName` does,
+ * and in full where two would read the same (`github.com/acme/web` and
+ * `gitlab.com/acme/web`).
+ */
+export function repoChoiceName(repos: readonly string[]): (repo: string) => string {
+  const seen = new Map<string, number>();
+  for (const r of repos) seen.set(repoName(r), (seen.get(repoName(r)) ?? 0) + 1);
+  return (repo) => {
+    const short = repoName(repo);
+    return (seen.get(short) ?? 0) > 1 ? repo : short;
+  };
+}
+
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
 });
