@@ -1778,7 +1778,7 @@ function mayTakeOut(p: string, [outside, goesUp, fromRoot]: string[]): string {
     OR ${any("{session,instruction_files}", `NOT ${ours("x")}`)}
     OR ${any("{rewrite,files}", `NOT ${ours("x->'path'")}`)}
     OR ${any("{lines}", `coalesce(${text("x->'path'")} ~ ${fromRoot} OR ${text("x->'path'")} ~ ${goesUp}, false)`)}
-    OR coalesce(${text(`${p} #> '{session,cwd}'`)} ~ ${fromRoot} OR ${text(`${p} #> '{session,cwd}'`)} ~ ${goesUp}, false)
+    OR NOT coalesce(${cloud}, false) AND coalesce(${text(`${p} #> '{session,cwd}'`)} ~ ${fromRoot} OR ${text(`${p} #> '{session,cwd}'`)} ~ ${goesUp}, false)
     OR ${any("{checkpoints}", `NOT CASE WHEN jsonb_typeof(x->'basis') = 'number' THEN (x->>'basis')::numeric >= ${CHECKPOINT_BASIS} ELSE false END`)})`;
 }
 

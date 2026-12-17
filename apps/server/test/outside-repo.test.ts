@@ -122,6 +122,24 @@ test("sessions stored before with nothing to take out are told so without their 
   for (const id of ["scratch", "up", "home", "no-repo-file", "old-checkpoint", "ran-in-tmp"]) assert.notDeepEqual(now[id], Object.fromEntries(rows)[id], id);
 });
 
+test("where a cloud session ran is kept as it was sent, and a checkout outside the home directory named by its folder is a repository", () => {
+  const ran = (session: object) => withinRepository({ schema_version: 1, session } as any).session!;
+  // A sandbox holds nothing of anyone's, and a folder rule stops a session by where it ran.
+  for (const cloud of [{ runtime: { kind: "cloud" } }, { machine_id: "cloud" }]) {
+    assert.equal(ran({ ...cloud, cwd: "/tmp/notes", repo: null }).cwd, "/tmp/notes", JSON.stringify(cloud));
+    assert.equal(ran({ ...cloud, cwd: "/workspace/../srv", repo: { root: "/workspace", remote: null } }).cwd, "/workspace/../srv");
+  }
+  assert.equal(ran({ machine_id: "m1", cwd: "/tmp/notes", repo: null }).cwd, null);
+  // A collector from 0.14.0 sends a checkout outside the home directory by its folder's last name, and no cwd.
+  const named = {
+    machine_id: "m1", cwd: null, repo: { root: "wt", remote: "github.com/acme/web", branch: "main" },
+    counts: { files_changed: 1 }, files: [{ path: "src/a.ts", writes: 1 }], tool_calls: [{ tool: "Edit", file_path: "src/a.ts" }],
+  };
+  assert.deepEqual(ran(named), named);
+  const alone = { ...named, repo: { root: "web", remote: null, branch: null } };
+  assert.deepEqual(ran(alone), alone);
+});
+
 test("a file is rewritten below the share the collector counts it so at", () => {
   const rust = readFileSync(new URL("../../../crates/sessionly/src/rewrite.rs", import.meta.url), "utf8");
   assert.match(rust, new RegExp(`pub const REWRITTEN_BELOW: f64 = ${REWRITTEN_BELOW};`));

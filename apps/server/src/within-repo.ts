@@ -80,7 +80,8 @@ const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? 
  * out, the counts made of them are counted again from those left, as the
  * collector counts them, and the checkpoints it brings, which are of all the
  * files measured, are left out. Where it ran is kept in the repository's
- * checkout or under the home directory only, as the collector sends it.
+ * checkout or under the home directory only, as the collector sends it, or
+ * of a cloud session as it was sent.
  * A home directory kept in git (an older collector sent it as a repository
  * at `~`) is no repository, and its files none of one; but a cloud
  * sandbox's home directory is its checkout when the collector sends `~`, and
@@ -98,7 +99,8 @@ export function withinRepository(upload: Upload): Upload {
   const inRepo = (path: unknown) => repository && !outsideRepo(path);
   const session = { ...s };
   if (home) session.repo = null;
-  if (fromRoot(s.cwd) && !inCheckout(s.cwd as string, s.repo?.root)) session.cwd = null;
+  // A cloud session's as it was sent: a sandbox holds nothing of anyone's, and a folder rule stops it by where it ran.
+  if (!inCloud(s) && fromRoot(s.cwd) && !inCheckout(s.cwd as string, s.repo?.root)) session.cwd = null;
 
   const files = list(s.files);
   const kept = files.filter((f) => inRepo(f?.path));

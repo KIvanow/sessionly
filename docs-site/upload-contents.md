@@ -45,7 +45,8 @@ Before a record leaves the machine:
   named one is sent without its path. A session in no repository is sent with no files, and a
   home directory kept in git is no repository (a cloud sandbox's home directory that is its
   checkout is: it is sent as `~`). A server stores an upload from an earlier
-  Sessionly the same way, working directory too, but for its line hashes under the home
+  Sessionly the same way, working directory too (but for a cloud session's, kept as it was
+  sent), but for its line hashes under the home
   directory (`~/…`): they are not shown, and are how a worktree's copy of a file is matched to
   a pull request. Those of a path from the root of the file system are not kept. A path that
   goes above the repository partway (`a/../../x`, read as text, not on the disk) is outside
