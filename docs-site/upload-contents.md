@@ -65,9 +65,9 @@ Before a record leaves the machine:
   session none of whose paths, read, searched or written, was in a worktree other than its
   repository's checkout is sent as before. A file edited in two worktrees is sent once,
     with what was done in each: its counts, line hashes and rewrite figures add up both. A
-  copy in a worktree removed since is not measured again: it says nothing of the
-  repository's file. Where a copy is still there, one that was measured as gone is left
-  out, so a file is never measured more often than it was changed.
+  copy in a worktree removed since is measured as the file is in the repository's checkout.
+  Where a copy is there, one that was measured as gone is left out, so a file is never
+  measured more often than it was changed.
 - **The content level is applied** and written into the record's `content` field:
 
 | Level | What is sent |
