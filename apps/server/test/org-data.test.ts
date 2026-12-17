@@ -221,6 +221,8 @@ test("an owner can export every row of the organisation, and an admin or a membe
   assert.equal(file.lines[0]?.version, "unreleased");
   assert.equal(typeof file.lines[0]?.created_at, "string");
   assert.equal(typeof file.lines[0]?.exported_at, "string");
+  // with the prices its admins entered for review bots
+  assert.deepEqual(file.lines[0]?.review_prices, []);
 
   const of = (type: string) => file.lines.filter((row) => row.type === type);
   const count = async (table: string, org = "org-out") => {

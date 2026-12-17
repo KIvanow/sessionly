@@ -572,3 +572,25 @@ test("a checkpoint a server from before kept without what it was measured on is 
   const [again] = await db.query<any>(`SELECT checkpoints FROM sessions WHERE session_id = 'new'`);
   assert.deepEqual(json(again.checkpoints), { "1d": { ...checkpoint, measured_at: "2026-11-11T10:30:00.000Z", ended_at: "2026-11-10T10:30:00.000Z", basis: 2 } });
 });
+
+test("where review runs' findings point: places in the repository's files only, a session in none keeps none", () => {
+  const at = (path: string, line = 3) => ({ path, line });
+  const sent = (root: string | null) =>
+    ({
+      schema_version: 1,
+      session: {
+        repo: root === null ? null : { root, remote: "github.com/acme/web", branch: null },
+        reviews: [
+          { id: "r1", findings: 9, locations: [at("src/a.ts"), at("/tmp/x.ts"), at("~/notes.md"), at("..\\client\\x.ts"), at("src/../../x.ts"), at("file:///etc/x"), at("\\\\server\\x"), at("src/b.ts", 0), at("x".repeat(1001))] },
+          { id: "r2", findings: 2 },
+        ],
+      },
+    }) as any;
+  const kept = withinRepository(sent("~/src/web")).session!.reviews!;
+  assert.deepEqual(kept.map((r: any) => r.locations), [[at("src/a.ts")], undefined]);
+  assert.deepEqual(withinRepository(sent(null)).session!.reviews![0]!.locations, []);
+  // all in the repository: the run as it was sent
+  const clean = sent("~/src/web");
+  clean.session.reviews[0].locations = [at("src/a.ts")];
+  assert.equal(withinRepository(clean).session!.reviews![0], clean.session.reviews[0]);
+});

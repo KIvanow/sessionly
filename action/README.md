@@ -142,7 +142,9 @@ Reporting several is for bringing a repository up to date: after adding the Acti
 updating it to a version that reports more than the one before. It differs from reporting one:
 
 - **At most 100 in one run.** Each takes six requests to GitHub (eight with `backfill`), and a
-  workflow's token is allowed a thousand an hour. `all` takes the latest 100 created since
+  workflow's token is allowed a thousand an hour. Comparing commits for what followed review
+  takes at most 20 more for one pull request and 300 in the run; past that, or with fewer than
+  100 requests left, what followed is left as the server has it, to a later run. `all` takes the latest 100 created since
   `since`; when there are more, the run's warning names the range to start it with next
   (`371-412`, say), which holds the rest of them and none from before `since`. A range you
   write yourself takes no notice of `since`.

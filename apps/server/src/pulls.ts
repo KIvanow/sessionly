@@ -846,7 +846,8 @@ function checkOutcomes<T extends string>(value: unknown, field: string, counts: 
   if (typeof value !== "object" || Array.isArray(value)) throw bad();
   const entries = Object.entries(value as Record<string, unknown>);
   if (entries.length > MAX_OUTCOMES) throw bad();
-  const checked: Record<string, Record<T, number>> = {};
+  // A login may be any name an object has already (`constructor`): no such name of its own.
+  const checked: Record<string, Record<T, number>> = Object.create(null);
   for (const [name, said] of entries) {
     if (!named(name) || !said || typeof said !== "object") throw bad();
     const one = {} as Record<T, number>;
@@ -1619,7 +1620,7 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
     // still counts as an older Action, so it replaces a version that was stored.
     reporter_name: report.reporter?.name || null,
     reporter_version: report.reporter?.name === ACTION_REPORTER ? (report.reporter.version ?? null) : null,
-    // What followed its reviews, as this report says: null from an Action that does not say, never a report's before.
+    // What followed its reviews, as this report says; what it leaves out is kept from those before (`set` below).
     review_outcomes: report.review_outcomes ? JSON.stringify(report.review_outcomes) : null,
     run_outcomes: report.run_outcomes ? JSON.stringify(report.run_outcomes) : null,
     // only used when the row is new
@@ -1643,7 +1644,11 @@ export async function storePull(db: OrgDb, report: PullReport, key?: string): Pr
   const kept = ["org_id", "repo", "number", "first_event", "first_files"];
   // Reviews and comments, and how many there are, stay as they are when a report has none.
   const set = (name: string) =>
-    name === "feedback" || name === "feedback_total"
+    // What followed review, by reviewer and by run: each one a report says replaces what was there, and the
+    // others stay, as a report leaves out what it could not work out (GitHub would not compare commits then).
+    name === "review_outcomes" || name === "run_outcomes"
+      ? `CASE WHEN EXCLUDED.${name} IS NULL THEN pull_requests.${name} ELSE coalesce(pull_requests.${name}, '{}'::jsonb) || EXCLUDED.${name} END`
+      : name === "feedback" || name === "feedback_total"
       ? `CASE WHEN EXCLUDED.feedback IS NULL THEN pull_requests.${name} ELSE EXCLUDED.${name} END`
       : // An Action before 0.5.0 names neither: what a later one said stays. A merged one stays merged as it was.
         name === "head_sha"
@@ -2934,6 +2939,7 @@ async function localReviewsIn(
       if (run.estimated_cost_usd != null) into.cost_usd = money((into.cost_usd ?? 0) + run.estimated_cost_usd);
       if (named === null && row.matched === true) into.shared_with = Math.max(into.shared_with, num(row.pulls) - 1);
       if (each) {
+        const runOf = runKey(row, run);
         (into.each ??= []).push({
           at: run.at ?? null,
           command: run.command ?? "",
@@ -2946,11 +2952,11 @@ async function localReviewsIn(
           subagents: run.subagents ?? 0,
           cost_usd: run.estimated_cost_usd ?? null,
           findings: run.findings ?? null,
-          outcomes: findingOutcomes(run, said.get(key)?.[runKey(row, run)]),
+          outcomes: findingOutcomes(run, said.get(key)?.[runOf]),
           machine_id: String(row.machine_id),
           source: String(row.source),
           session_id: String(row.session_id),
-          key: runKey(row, run),
+          key: runOf,
           ...(places ? { locations: run.locations ?? null } : {}),
         });
       }
@@ -2987,9 +2993,10 @@ export function runKey(session: Record<string, unknown>, run: ReviewRun): string
  */
 export function findingOutcomes(run: Pick<ReviewRun, "findings">, said: FindingOutcomes | undefined): FindingOutcomes | null {
   if (run.findings == null) return null;
-  const o = said ?? { changed: 0, unchanged: 0, unknown: 0 };
-  const told = o.changed + o.unchanged + o.unknown;
-  return { changed: o.changed, unchanged: o.unchanged, unknown: o.unknown + Math.max(0, run.findings - told) };
+  // Never more than it found, whatever a report says.
+  const changed = Math.min(said?.changed ?? 0, run.findings);
+  const unchanged = Math.min(said?.unchanged ?? 0, run.findings - changed);
+  return { changed, unchanged, unknown: run.findings - changed - unchanged };
 }
 
 /** No more runs' findings than this are handed to the Action for one pull request, and no more places in all. */
@@ -3012,8 +3019,9 @@ export async function findingsToCheck(db: OrgDb, repo: string, number: number): 
     const locations = (run.locations ?? []).filter(
       (l): l is Required<FindingAt> => typeof l?.path === "string" && l.path !== "" && Number.isInteger(l.line) && l.line! > 0,
     );
-    if (locations.length === 0 || seen.has(run.key) || runs.length >= MOST_RUNS_TO_CHECK) continue;
-    if (places + locations.length > MOST_PLACES_TO_CHECK) break;
+    // One with no time has no commit to be followed from.
+    if (locations.length === 0 || run.at == null || seen.has(run.key) || runs.length >= MOST_RUNS_TO_CHECK) continue;
+    if (places + locations.length > MOST_PLACES_TO_CHECK) continue;
     seen.add(run.key);
     places += locations.length;
     runs.push({ key: run.key, at: run.at, locations: locations.map(({ path, line }) => ({ path, line })) });

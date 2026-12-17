@@ -231,9 +231,11 @@ const valueRow = (reviewer: ReviewValueRow["reviewer"]): Row => ({
   unchanged: 0,
   unknown: 0,
   rounds_alone: reviewer.kind === "local" ? null : 0,
+  pulls_with_rounds_known: reviewer.kind === "local" ? null : 0,
+  items_known: reviewer.kind !== "local",
   cost_usd: null,
   cost_per_reviewed_pull_usd: null,
-  cost_per_repository_pull_usd: null,
+  cost_per_month_pull_usd: null,
   cost_per_change_usd: null,
   cost_is_floor: false,
   too_few: false,
@@ -253,12 +255,15 @@ const valueRow = (reviewer: ReviewValueRow["reviewer"]): Row => ({
  *   findings. Each is followed by a change, by a change the bot made itself,
  *   by none, or not known: all of a pull request's are not known when its
  *   last report did not say.
- * - A local run counts once, on the first of its pull requests it is in.
+ * - A local run counts once, on the first of its pull requests it is in;
+ *   where its pull requests say different things followed it, they are not
+ *   known.
  * - Cost is never guessed. A bot's is its price: by the pull request, that
  *   many times; by the seat, each month's seats spread over the pull
  *   requests it reviewed that month (`months`, in all repositories), the
  *   share of these. That price is also given spread over every pull request
- *   of those months. A bot with no price, and people, have a cost that is
+ *   opened in those months, in all repositories. One whose pull requests are
+ *   not all of a known month has a cost by the seat that is not known. A bot with no price, and people, have a cost that is
  *   not known. A local command's is what its runs' subagents cost: a floor,
  *   and not known for a run in the cloud.
  * - Too few: fewer pull requests than the comparison takes (`MIN_N`).
@@ -276,6 +281,16 @@ export function reviewValue(pulls: ValueOf[], prices: ReviewPrice[], months: Mon
     return row;
   };
   const counted = new Set<string>();
+  // A run counted in two pull requests is followed from each: where the two say different things, it is not known.
+  const saidOf = new Map<string, string>();
+  const disagreed = new Set<string>();
+  for (const pull of pulls) {
+    for (const run of pull.runs) {
+      const said = JSON.stringify(run.outcomes ?? null);
+      if (saidOf.has(run.key) && saidOf.get(run.key) !== said) disagreed.add(run.key);
+      saidOf.set(run.key, said);
+    }
+  }
   for (const pull of pulls) {
     const month = monthOf(pull.created_at);
     const split = pull.split;
@@ -287,7 +302,8 @@ export function reviewValue(pulls: ValueOf[], prices: ReviewPrice[], months: Mon
         const row = r.bot ? botRow(r.author) : people;
         if (r.bot) botsHere.add(r.author);
         else peopleHere = true;
-        const said = pull.outcomes?.[r.author];
+        // Its own entry only: a login may be any name an object has already (`constructor`).
+        const said = pull.outcomes && Object.hasOwn(pull.outcomes, r.author) ? pull.outcomes[r.author] : undefined;
         if (said) {
           row.items += said.changed + said.applied + said.unchanged + said.unknown;
           row.changed += said.changed;
@@ -313,6 +329,7 @@ export function reviewValue(pulls: ValueOf[], prices: ReviewPrice[], months: Mon
       }
       for (const row of [...[...botsHere].map(botRow), ...(peopleHere ? [people] : [])]) {
         row.pulls += 1;
+        if (split.round_authors) row.pulls_with_rounds_known! += 1;
         if (month) row.months.set(month, (row.months.get(month) ?? 0) + 1);
       }
     }
@@ -328,7 +345,8 @@ export function reviewValue(pulls: ValueOf[], prices: ReviewPrice[], months: Mon
       row.cost_is_floor = true;
       if (run.cost_usd != null) row.cost_usd = (row.cost_usd ?? 0) + run.cost_usd;
       if (run.findings == null) continue;
-      const o = run.outcomes ?? { changed: 0, unchanged: 0, unknown: run.findings };
+      row.items_known = true;
+      const o = run.outcomes && !disagreed.has(run.key) ? run.outcomes : { changed: 0, unchanged: 0, unknown: run.findings };
       row.items += o.changed + o.unchanged + o.unknown;
       row.changed += o.changed;
       row.unchanged += o.unchanged;
@@ -346,7 +364,9 @@ export function reviewValue(pulls: ValueOf[], prices: ReviewPrice[], months: Mon
       row.cost_usd = price.usd * row.pulls;
       continue;
     }
-    // By the seat: each month's seats, of which these pull requests carry their share.
+    // By the seat: each month's seats, of which these pull requests carry their share. Of one opened at no
+    // known time, the month is not known, nor so what share of which it carries.
+    if ([...row.months.values()].reduce((sum, n) => sum + n, 0) < row.pulls) continue;
     const month = price.usd * (price.seats ?? 1);
     let cost = 0;
     let spent = 0;
@@ -358,14 +378,16 @@ export function reviewValue(pulls: ValueOf[], prices: ReviewPrice[], months: Mon
       all += Math.max(here, that?.pulls ?? 0);
     }
     row.cost_usd = cost;
-    row.cost_per_repository_pull_usd = all > 0 ? dollars(spent / all) : null;
+    row.cost_per_month_pull_usd = all > 0 ? dollars(spent / all) : null;
   }
 
   const finish = (row: Row): ReviewValueRow => {
     const { months: _, ...out } = row;
     if (out.cost_usd != null) {
       out.cost_per_reviewed_pull_usd = out.pulls > 0 ? dollars(out.cost_usd / out.pulls) : null;
-      out.cost_per_change_usd = out.changed > 0 ? dollars(out.cost_usd / out.changed) : null;
+      // A change is one someone made or the bot's own suggestion applied: both followed it.
+      const changes = out.changed + out.applied_suggestions;
+      out.cost_per_change_usd = changes > 0 ? dollars(out.cost_usd / changes) : null;
       out.cost_usd = dollars(out.cost_usd);
     }
     out.too_few = out.pulls < MIN_N;

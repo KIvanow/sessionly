@@ -64,10 +64,13 @@ light or dark as the system is, and serves the same two typefaces itself, from
   with **Compare two** and **Download CSV** (see [Comparing two groups](pull-requests.md#comparing-two-groups));
   and **Review bots** has a row for each bot that reviewed them and one for all people: pull
   requests, comments on the diff, and the
-  [rounds that followed its feedback](pull-requests.md#rounds-by-who-asked), alone or shared.
+  [rounds that followed its feedback](pull-requests.md#rounds-by-who-asked), alone or shared;
+  **Review value** has what each bot, each review command at each effort and all people led to
+  and what each cost, with **Download CSV** (see [Review value](pull-requests.md#review-value)).
 - **Team** (admins): add and remove people where they sign in with Google or GitHub, and create
   and revoke tokens for what cannot sign in: a cloud environment, CI, or a machine set up for
-  someone. On a server of your own it also shows the [license](editions.md).
+  someone; and enter what each hosted review bot costs, for [Review value](pull-requests.md#review-value).
+  On a server of your own it also shows the [license](editions.md).
 - **Connect:** a token of your own for each of your machines, with the commands to run. For
   admins it also has what to set up for cloud agents and for pull requests.
 

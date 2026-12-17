@@ -8,7 +8,7 @@ import { saveFile } from "./download.ts";
 import { Loader } from "./Loader.tsx";
 import { Names, Tile } from "./Overview.tsx";
 import { ActionNotice } from "./ActionNotice.tsx";
-import { costIsFloor, costText, followedCell, matchAll, mergeHoursText, reviewCosts, reviewerName, MIN_PULLS, nameSome, ofEnough, rowBadges, outcomeCiRows, outcomeRows, perThousand, pullCost, pullHref, pullsCostNote, reachedOf, revertedShare, roundsTitle, survivingOnce, web } from "./pull.ts";
+import { appliedCell, costIsFloor, costText, followedCell, roundsAloneCell, matchAll, mergeHoursText, reviewCosts, reviewerName, MIN_PULLS, nameSome, ofEnough, rowBadges, outcomeCiRows, outcomeRows, perThousand, pullCost, pullHref, pullsCostNote, reachedOf, revertedShare, roundsTitle, survivingOnce, web } from "./pull.ts";
 import { useApi } from "./useApi.ts";
 
 const PAGE = 50;
@@ -156,7 +156,8 @@ export function Pulls({ token, scope, setScope, repos, readOnly = false, onSignO
           {/* A server from before this sends none. */}
           <ReviewBots rows={summary.data!.by_reviewer ?? []} pending={summary.data!.reviewers_pending ?? 0} />
           {/* A server from before this sends none. */}
-          {summary.data!.review_value && (
+          {/* Only once it is of these filters: the rows of the last ones would go out under these. */}
+          {summary.data!.review_value && summary.dataPath === summaryPath && (
             <ReviewValue
               rows={summary.data!.review_value}
               mergeHours={summary.data!.merge_hours}
@@ -739,10 +740,11 @@ export function ReviewValue({ rows, mergeHours, about }: { rows: ReviewValueRow[
         Each hosted review bot, each review command run in sessions at each effort, and all people together. A comment
         on the diff that starts a thread, or a finding, is <em>followed by a change</em> when a later commit in the pull
         request changed a line within 3 lines of it, in the same file. That is a proxy: it says the code there changed,
-        not that the comment was right. The share is of those whose outcome is known: comments from before version 0.7.0
-        of the Action, findings that name no line, and lines GitHub no longer places are left out of it. A bot's cost is
-        the price an admin entered on the Team page; a seat is spread over the pull requests it reviewed each month, and
-        over every pull request of that month. A command's cost is what its runs' subagents cost: a floor. The rows are
+        not that the comment was right. A bot's own suggestion applied is one of those, and counted apart too. The share is
+        of those whose outcome is known: comments from before version 0.7.0 of the Action, findings that name no line, and
+        lines GitHub no longer places are left out of it. A bot's cost is the price an admin entered on the Team page; a
+        seat is spread over the pull requests it reviewed each month, and over every pull request opened that month, in
+        every repository. A command's cost is what its runs' subagents cost: a floor. The rows are
         not added up: a bot and a run often find the same thing.
       </p>
       <div className="scroll">
@@ -753,22 +755,24 @@ export function ReviewValue({ rows, mergeHours, about }: { rows: ReviewValueRow[
               <th scope="col" className="num">Pull requests</th>
               <th scope="col" className="num" title="Comments on the diff that start a thread, or findings">Comments or findings</th>
               <th scope="col" className="num" title="Of those whose outcome is known: a later commit changed a line within 3 lines of it">Followed by a change</th>
-              <th scope="col" className="num" title="Changes the bot's own commit made: a committable suggestion applied. Not in the column before.">Applied suggestions</th>
+              <th scope="col" className="num" title="Of those followed by a change, those the bot's own commit made: a committable suggestion applied">Applied suggestions</th>
               <th scope="col" className="num" title="Rounds that followed its feedback and no one else's">Rounds alone</th>
               <th scope="col" className="num">Cost</th>
               <th scope="col" className="num">Per reviewed pull request</th>
-              <th scope="col" className="num" title="A seat's price spread over every pull request opened in the months it reviewed one">Per pull request in the repository</th>
-              <th scope="col" className="num" title="Cost over the comments or findings followed by a change">Per change</th>
+              <th scope="col" className="num" title="A seat's price spread over every pull request opened in the months it reviewed one, in every repository">Per pull request opened that month</th>
+              <th scope="col" className="num" title="Cost over the comments or findings followed by a change, suggestions applied among them">Per change</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => {
               const costs = reviewCosts(r);
               const followed = followedCell(r);
+              const [applied, alone] = [appliedCell(r), roundsAloneCell(r)];
               return (
                 <tr key={reviewerName(r)}>
                   <th scope="row" className="name">
                     {reviewerName(r)}
+                    {r.price_since && <span className="under">price entered {dateTime(r.price_since)}</span>}
                     {r.too_few && (
                       <span className="under" title={`Fewer than ${count(MIN_PULLS)} pull requests: too few to rank it by`}>
                         too few
@@ -776,13 +780,13 @@ export function ReviewValue({ rows, mergeHours, about }: { rows: ReviewValueRow[
                     )}
                   </th>
                   <td className="num">{count(r.pulls)}</td>
-                  <td className="num">{count(r.items)}</td>
+                  <td className="num" title={r.items_known ? undefined : "Not known: none of its runs said how many it found"}>{r.items_known ? count(r.items) : "–"}</td>
                   <td className="num" title={followed.title}>{followed.text}</td>
-                  <td className="num">{r.reviewer.kind === "bot" ? count(r.applied_suggestions) : "–"}</td>
-                  <td className="num" title={r.rounds_alone == null ? "A local run makes no round" : undefined}>{r.rounds_alone == null ? "–" : count(r.rounds_alone)}</td>
+                  {cell(applied)}
+                  {cell(alone)}
                   {cell(costs.cost)}
                   {cell(costs.perReviewed)}
-                  {cell(costs.perRepository)}
+                  {cell(costs.perMonth)}
                   {cell(costs.perChange)}
                 </tr>
               );

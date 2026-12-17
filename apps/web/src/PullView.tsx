@@ -337,8 +337,8 @@ export function PullView({
                         <td className="num">{count(row.inline)}</td>
                         <td className="num">{count(row.replies)}</td>
                         <td className="num">{count(row.conversation)}</td>
-                        <td className="num" title={p.review_outcomes == null ? "Not known: the Action that last reported it, before 0.7.0, did not say" : undefined}>
-                          {group.by === "author" ? "–" : commentOutcomesText(p.review_outcomes?.[row.author])}
+                        <td className="num" title={group.by === "author" ? "The author's own comments are answers, not review" : p.review_outcomes == null || !Object.hasOwn(p.review_outcomes, row.author) ? "Not known: no report of it said, from an Action before 0.7.0, or one that could not compare its commits" : undefined}>
+                          {group.by === "author" ? "–" : commentOutcomesText(p.review_outcomes && Object.hasOwn(p.review_outcomes, row.author) ? p.review_outcomes[row.author] : null)}
                         </td>
                       </tr>
                     ))

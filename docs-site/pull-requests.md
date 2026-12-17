@@ -797,15 +797,18 @@ and one for all people together. For the period and repository chosen, each row 
   comments on the diff that start a thread (replies are not counted), or a command's findings.
 - **Followed by a change**: how many of those a later commit in the pull request followed by
   changing a line within 3 lines of the one it is on, in the same file, and what share that is
-  of those whose outcome is known. **Applied suggestions** are changes the bot's own commit made
-  (a committable suggestion someone accepted, or a commit made as the bot): counted apart, not
-  in the share.
+  of those whose outcome is known. **Applied suggestions** are those of them the bot's own commit
+  changed (a committable suggestion someone accepted, or a commit made as the bot), shown apart
+  too.
 - **Rounds alone**: rounds that followed its feedback and nobody else's (see
-  [Rounds by who asked](#rounds-by-who-asked)). A local run makes no round.
-- **Cost**: for a bot, the price an admin entered (below); for a command, what its runs'
-  subagents cost, a floor as on the pull request's page; for people, not known. **Per reviewed
-  pull request**, **per pull request in the repository** (a price by the seat only) and **per
-  change** (cost over the comments or findings followed by a change).
+  [Rounds by who asked](#rounds-by-who-asked)), over the pull requests whose rounds are known. A
+  local run makes no round.
+- **Cost**: for a bot, the price an admin entered (below), and when it was entered under its
+  name; for a command, what its runs' subagents cost, a floor as on the pull request's page; for
+  people, not known. **Per reviewed pull request**, **per pull request opened that month** (a
+  price by the seat only) and **per change** (cost over the comments or findings followed by a
+  change, suggestions applied among them). The cost of a change is an estimate (`~`) where the
+  cost is a floor or some outcomes are not known: those may be changes too.
 
 A figure that is not known is a dash, with why in its tooltip, never a 0. A row with fewer than
 10 pull requests says **too few**, as Compare does. The rows are never added up: a bot and a
@@ -817,26 +820,43 @@ reviewed, and of the others.
 comment was right: a comment can be ignored and its line changed for another reason, or acted on
 in another file. How it is told:
 
-- **A comment** is compared from the commit it was made on to the pull request's head (GitHub's
-  compare): changed when the diff between the two removes or rewrites a line within the window,
-  or adds lines inside it. A comment on several lines takes the window from the first to the
-  last. A file deleted since changed them all; one renamed is followed to its new name.
+- **A comment** is followed from when it could be seen: when it was posted, or for one of a
+  review, when the review was submitted. A commit pushed before then (while a bot was still
+  reviewing) came before it: its lines are followed through that commit to where they were
+  then, and one whose lines that commit changed is not known. From the last commit then, it is
+  compared to the pull request's head (GitHub's compare): changed when the diff between the two
+  removes or rewrites a line within the window, or adds lines inside it. A comment on several
+  lines takes the window from the first to the last. A file deleted since changed them all; one
+  renamed is followed to its new name.
 - **A finding** of a review run is compared the same way, from the last commit the pull request
   had when the run started. A run on changes not committed yet is compared from the commit
-  before them, so what was committed after it counts as following it.
+  before them, so what was committed after it counts as following it; so does one whose commit
+  was amended or squashed after it.
 - **An applied suggestion** is a comment by a bot whose window first changed in a commit made
-  as the bot, or co-authored by it (`Co-authored-by: coderabbitai[bot] <…>`), after the comment.
+  as the bot, or co-authored by it (`Co-authored-by: coderabbitai[bot] <…>`), after the comment:
+  the first of the bot's commits that changed it, when no one else's did before.
+- **Merging the base branch** into the pull request ("Update branch") brings its changes into
+  the comparison: a line another pull request changed there counts as followed.
 
 **Not known**, and left out of the share:
 
 - a pull request last reported by an Action before 0.7.0, which does not say;
-- a comment on the file as it was before the pull request (the left side of the diff), or on the
-  whole file and no line;
-- a commit a rebase or force-push left (the comparison has diverged), or one GitHub could not
-  compare, or a file whose diff GitHub gave none of (too large, binary);
+- a comment on the file as it was before the pull request (the left side of the diff, where a
+  comment on several lines begins or ends), or on the whole file and no line;
+- a commit a rebase or force-push left, or took the head back before (the comparison has
+  diverged or is behind), one GitHub no longer has, or a file whose diff GitHub gave none of
+  (too large, binary);
 - a finding that names no file and line (one reported in words, not as a list), one whose run
   has no time, or one that ran before the pull request's first commit;
-- past 20 comparisons for one pull request, or 300 in one run of the Action.
+- a run counted in two pull requests whose reports say different things followed it;
+- on a pull request with more than 250 commits, what GitHub does not list.
+
+**Left as it was.** What could not be compared at all (past 20 comparisons for one pull request
+or 300 in one run, with fewer than 100 GitHub requests left, GitHub refusing or failing) is left
+out of the report, reviewer by reviewer and run by run, and the server keeps what an earlier
+report said of it. A first report of a pull request says nothing of its runs yet, and a session
+uploaded after its last report waits for the next one: run the workflow with `pr-number` for a
+merged one.
 
 **Prices.** An admin enters each bot's price on the Team page, by its login
 (`coderabbitai[bot]`): by the seat each month (with how many seats, 1 when not said), or by the
@@ -844,12 +864,13 @@ pull request. A bot with none has a cost that is not known. A price applies to e
 shown, whenever it was entered; the table says when it was entered. By the pull request, it is
 that much for each one the bot reviewed. By the seat, each month's price is spread over the pull
 requests the bot reviewed that month (opened that month, in every repository): the pull requests
-shown carry their share. **Per pull request in the repository** spreads the same months' price
+shown carry their share. **Per pull request opened that month** spreads the same months' price
 over every pull request opened in them, in every repository, as if the seat were for all of
-them. A run in the cloud (`/ultrareview`, `/code-review ultra`) is billed apart and has no cost.
+them. A bot by the seat with a pull request opened at no known time has a cost that is not
+known. A run in the cloud (`/ultrareview`, `/code-review ultra`) is billed apart and has no cost.
 
-The Action needs `contents: read` to compare commits; without it every outcome is not known and
-the run says so once. A finding's file and line reach the Action through the server
+The Action needs `contents: read` to compare commits; without it nothing is compared and the run
+says so once. A finding's file and line reach the Action through the server
 (`GET /prs/findings`), and only counts go back: see [What is sent](#what-is-sent).
 
 ## How to read it

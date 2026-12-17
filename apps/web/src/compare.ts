@@ -239,27 +239,41 @@ export function outcomesCsv(
   return `${lines.join("\r\n")}\r\n`;
 }
 
+/** A sum of dollars in a CSV: to the millionth the server keeps, where `cell` keeps four places. Empty for none. */
+const dollarCell = (usd: number | null): string => (usd == null || !Number.isFinite(usd) ? "" : String(Math.round(usd * 1e6) / 1e6));
+
 /**
  * The review value table as a CSV, one row a reviewer, with the filter it
- * was read under in every row. Not known is an empty cell, never 0.
+ * was read under in every row. Followed by a change counts the bot's own
+ * suggestions applied, as the table does, and those are a column too. Not
+ * known is an empty cell, never 0.
  */
 export function reviewValueCsv(rows: ReviewValueRow[], about: { repo: string; since: string; state: string }): string {
   const columns = [
     "reviewer", "kind", "command", "effort", "repo", "since", "state", "pull_requests", "comments_or_findings",
     "followed_by_a_change", "applied_suggestions", "unchanged", "not_known", "rounds_alone",
-    "cost_usd", "cost_is_floor", "cost_per_reviewed_pull_request_usd", "cost_per_pull_request_in_the_repository_usd", "cost_per_change_usd",
+    "cost_usd", "cost_is_floor", "cost_per_reviewed_pull_request_usd", "cost_per_pull_request_opened_that_month_usd", "cost_per_change_usd",
     "price_entered", "too_few",
   ];
   const lines = [columns.map(cell).join(",")];
   for (const r of rows) {
     const who = r.reviewer;
+    const items = r.items_known;
+    const anyKnown = r.changed + r.applied_suggestions + r.unchanged > 0 || r.unknown === 0;
+    const roundsKnown = r.rounds_alone != null && (r.pulls_with_rounds_known ?? r.pulls) > 0;
     lines.push(
       [
-        reviewerName(r), who.kind, who.kind === "local" ? who.command : "", who.kind === "local" ? (who.effort ?? "") : "",
-        about.repo, about.since, about.state, r.pulls, r.items, r.changed, r.applied_suggestions, r.unchanged, r.unknown, r.rounds_alone,
-        r.cost_usd, r.cost_usd == null ? null : r.cost_is_floor ? "yes" : "no", r.cost_per_reviewed_pull_usd, r.cost_per_repository_pull_usd, r.cost_per_change_usd,
-        r.price_since, r.too_few ? "yes" : "no",
-      ].map(cell).join(","),
+        ...[
+          reviewerName(r), who.kind, who.kind === "local" ? who.command : "", who.kind === "local" ? (who.effort ?? "") : "",
+          about.repo, about.since, about.state, r.pulls, items ? r.items : null,
+          items ? r.changed + r.applied_suggestions : null, who.kind === "bot" && anyKnown ? r.applied_suggestions : null,
+          items ? r.unchanged : null, items ? r.unknown : null, roundsKnown ? r.rounds_alone : null,
+        ].map(cell),
+        dollarCell(r.cost_usd),
+        cell(r.cost_usd == null ? null : r.cost_is_floor ? "yes" : "no"),
+        ...[r.cost_per_reviewed_pull_usd, r.cost_per_month_pull_usd, r.cost_per_change_usd].map(dollarCell),
+        ...[r.price_since, r.too_few ? "yes" : "no"].map(cell),
+      ].join(","),
     );
   }
   return `${lines.join("\n")}\n`;

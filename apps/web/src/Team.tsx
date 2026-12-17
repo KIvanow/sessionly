@@ -513,7 +513,9 @@ function ReviewPrices({ token, onSignOut }: { token: string; onSignOut: () => vo
   const [drafts, setDrafts] = useState<PriceDraft[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const rows = drafts ?? saved.data?.prices.map(draftOf) ?? [];
+  // What the last save answered: what is there now, until it is read again.
+  const [stored, setStored] = useState<ReviewPrice[] | null>(null);
+  const rows = drafts ?? (stored ?? saved.data?.prices)?.map(draftOf) ?? [];
   const edit = (i: number, change: Partial<PriceDraft>) => setDrafts(rows.map((row, j) => (j === i ? { ...row, ...change } : row)));
 
   async function save(e: React.FormEvent) {
@@ -527,9 +529,10 @@ function ReviewPrices({ token, onSignOut }: { token: string; onSignOut: () => vo
         usd: Number(row.usd),
         seats: row.per === "seat_month" && row.seats.trim() !== "" ? Number(row.seats) : null,
       }));
-      await api(token, "/review-prices", { method: "PUT", body: { prices } });
+      // Nothing can be changed while it is saved (the form is disabled): what was sent is what is there.
+      const answer = await api<{ prices: ReviewPrice[] }>(token, "/review-prices", { method: "PUT", body: { prices } });
+      setStored(answer.prices);
       setDrafts(null);
-      saved.reload();
     } catch (err) {
       setProblem((err as Error).message);
     } finally {
@@ -549,6 +552,7 @@ function ReviewPrices({ token, onSignOut }: { token: string; onSignOut: () => vo
       {!saved.data && !saved.error && <Loader label="Loading prices" />}
       {saved.data && (
         <form onSubmit={save}>
+          <fieldset disabled={busy} className="bare">
           {rows.length > 0 && (
             <div className="scroll">
               <table>
@@ -601,6 +605,7 @@ function ReviewPrices({ token, onSignOut }: { token: string; onSignOut: () => vo
             </button>
             <button type="submit" disabled={busy || drafts === null}>{busy ? "Saving…" : "Save prices"}</button>
           </div>
+          </fieldset>
           {problem && <p role="alert">{problem}</p>}
         </form>
       )}

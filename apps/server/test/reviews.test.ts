@@ -160,21 +160,22 @@ const months: Months = new Map([
   ["2026-11", { pulls: 8, reviewed: new Map([[BOT, 4]]) }],
   ["2026-12", { pulls: 2, reviewed: new Map([[BOT, 1]]) }],
 ]);
-const notPriced = { applied_suggestions: 0, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_repository_pull_usd: null, cost_per_change_usd: null, cost_is_floor: false, price_since: null };
+const notPriced = { applied_suggestions: 0, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, cost_is_floor: false, price_since: null };
 
 test("review value: a row a bot, a command at an effort, and the people; outcomes, rounds alone and a seat spread both ways", () => {
   const rows = reviewValue(reviewed(), [seat], months);
   assert.deepEqual(rows, [
     // 2 seats at $24 is $48 a month: half of November's (2 of the 4 it reviewed), all of December's
     {
-      reviewer: { kind: "bot", login: BOT }, pulls: 3, items: 6, changed: 2, applied_suggestions: 1, unchanged: 1, unknown: 2, rounds_alone: 1,
-      cost_usd: 72, cost_per_reviewed_pull_usd: 24, cost_per_repository_pull_usd: 9.6, cost_per_change_usd: 36, cost_is_floor: false, too_few: true, price_since: seat.since,
+      reviewer: { kind: "bot", login: BOT }, pulls: 3, items: 6, items_known: true, changed: 2, applied_suggestions: 1, unchanged: 1, unknown: 2, rounds_alone: 1, pulls_with_rounds_known: 3,
+      // a change is one someone made or the bot's suggestion applied: 3 of them
+      cost_usd: 72, cost_per_reviewed_pull_usd: 24, cost_per_month_pull_usd: 9.6, cost_per_change_usd: 24, cost_is_floor: false, too_few: true, price_since: seat.since,
     },
-    { ...notPriced, reviewer: { kind: "local", command: "code-review", effort: "high" }, pulls: 1, items: 4, changed: 2, unchanged: 1, unknown: 1, rounds_alone: null, cost_usd: 0.5, cost_per_reviewed_pull_usd: 0.5, cost_per_change_usd: 0.25, cost_is_floor: true, too_few: true },
-    { ...notPriced, reviewer: { kind: "local", command: "code-review", effort: "xhigh" }, pulls: 1, items: 0, changed: 0, unchanged: 0, unknown: 0, rounds_alone: null, cost_usd: 0.25, cost_per_reviewed_pull_usd: 0.25, cost_is_floor: true, too_few: true },
-    { ...notPriced, reviewer: { kind: "local", command: "ultrareview", effort: "ultra" }, pulls: 1, items: 2, changed: 0, unchanged: 0, unknown: 2, rounds_alone: null, cost_is_floor: true, too_few: true },
+    { ...notPriced, reviewer: { kind: "local", command: "code-review", effort: "high" }, pulls: 1, items: 4, changed: 2, unchanged: 1, unknown: 1, rounds_alone: null, pulls_with_rounds_known: null, items_known: true, cost_usd: 0.5, cost_per_reviewed_pull_usd: 0.5, cost_per_change_usd: 0.25, cost_is_floor: true, too_few: true },
+    { ...notPriced, reviewer: { kind: "local", command: "code-review", effort: "xhigh" }, pulls: 1, items: 0, items_known: false, changed: 0, unchanged: 0, unknown: 0, rounds_alone: null, pulls_with_rounds_known: null, cost_usd: 0.25, cost_per_reviewed_pull_usd: 0.25, cost_is_floor: true, too_few: true },
+    { ...notPriced, reviewer: { kind: "local", command: "ultrareview", effort: "ultra" }, pulls: 1, items: 2, items_known: true, changed: 0, unchanged: 0, unknown: 2, rounds_alone: null, pulls_with_rounds_known: null, cost_is_floor: true, too_few: true },
     // bob reviewed the first, and the second's round followed him and the bot together
-    { ...notPriced, reviewer: { kind: "people" }, pulls: 2, items: 1, changed: 1, unchanged: 0, unknown: 0, rounds_alone: 1, too_few: true },
+    { ...notPriced, reviewer: { kind: "people" }, pulls: 2, items: 1, items_known: true, changed: 1, unchanged: 0, unknown: 0, rounds_alone: 1, pulls_with_rounds_known: 2, too_few: true },
   ]);
 });
 
@@ -182,15 +183,15 @@ test("review value: a price by the pull request, no price, and not as many month
   const each: ReviewPrice = { login: BOT, per: "pull_request", usd: 15, since: "2026-10-01T00:00:00.000Z" };
   const [bot] = reviewValue(reviewed(), [each], months);
   assert.deepEqual(
-    [bot!.cost_usd, bot!.cost_per_reviewed_pull_usd, bot!.cost_per_repository_pull_usd, bot!.cost_per_change_usd, bot!.price_since],
-    [45, 15, null, 22.5, each.since],
+    [bot!.cost_usd, bot!.cost_per_reviewed_pull_usd, bot!.cost_per_month_pull_usd, bot!.cost_per_change_usd, bot!.price_since],
+    [45, 15, null, 15, each.since],
   );
   // never guessed: no price is a cost not known, not none
   const [unpriced] = reviewValue(reviewed(), [{ ...each, login: "sonarcloud[bot]" }], months);
   assert.deepEqual([unpriced!.cost_usd, unpriced!.cost_per_reviewed_pull_usd, unpriced!.cost_per_change_usd, unpriced!.price_since], [null, null, null, null]);
   // with no counts of all repositories, the pull requests here are all there are; one seat when not said
   const [alone] = reviewValue(reviewed(), [{ ...seat, seats: null }]);
-  assert.deepEqual([alone!.cost_usd, alone!.cost_per_reviewed_pull_usd, alone!.cost_per_repository_pull_usd], [48, 16, 16]);
+  assert.deepEqual([alone!.cost_usd, alone!.cost_per_reviewed_pull_usd, alone!.cost_per_month_pull_usd], [48, 16, 16]);
 });
 
 test("review value: a run counted in two pull requests counts once, and ten pull requests are enough", () => {
@@ -216,4 +217,21 @@ test("hours from opening to merging, of those a bot reviewed and of the others",
     { created_at: at(0), merged_at: at(60), split: null },
   ]);
   assert.deepEqual(found, { bot_reviewed: { pulls: 2, median_hours: 3.5 }, not_bot_reviewed: { pulls: 3, median_hours: 4 } });
+});
+
+test("review value: a login an object has already, a run two pull requests disagree about, and a seat over a month not known", () => {
+  // `constructor` reviewed with nothing said of it: its comments are not known, and no row turns to nothing
+  const said = { [BOT]: { changed: 1, applied: 0, unchanged: 0, unknown: 0 } };
+  const odd = reviewValue([{ created_at: null, split: split([inline("constructor", 1), inline(BOT, 2)]), outcomes: JSON.parse(JSON.stringify(said)), runs: [] }], []);
+  assert.deepEqual(odd.map((r) => [r.reviewer.kind, r.items, r.changed, r.unknown]), [["bot", 1, 1, 0], ["people", 1, 0, 1]]);
+  // the same run, followed from two pull requests, said to be changed in one and not in the other
+  const shared = (outcomes: LocalReviewRun["outcomes"]) => run("same", { findings: 2, outcomes });
+  const [both] = reviewValue([
+    { created_at: null, split: null, outcomes: null, runs: [shared({ changed: 2, unchanged: 0, unknown: 0 })] },
+    { created_at: null, split: null, outcomes: null, runs: [shared({ changed: 0, unchanged: 2, unknown: 0 })] },
+  ], []);
+  assert.deepEqual([both!.changed, both!.unchanged, both!.unknown], [0, 0, 2]);
+  // a pull request opened at no known time: what share of a seat it carries is not known
+  const [seated] = reviewValue([{ created_at: null, split: split([inline(BOT, 1)]), outcomes: null, runs: [] }, ...reviewed().slice(0, 1)], [seat], months);
+  assert.deepEqual([seated!.cost_usd, seated!.cost_per_reviewed_pull_usd, seated!.cost_per_month_pull_usd, seated!.price_since], [null, null, null, seat.since]);
 });

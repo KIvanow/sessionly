@@ -406,6 +406,18 @@ test("a report says what followed each reviewer's comments and the local runs' f
     log: (line) => lines.push(line),
   });
   assert.deepEqual([older.length, older[0].run_outcomes, lines.filter((l) => /findings/.test(l))], [1, {}, []]);
+  // One that failed to answer: no run is said of, and the server keeps what it had.
+  const failed = [];
+  await run(environment({ SESSIONLY_COMMENT: "false" }), {
+    api: fakeGithub(),
+    deliver: async (url, token, report) => (failed.push(report), ANSWER),
+    server: async (method, path) => {
+      if (path.startsWith("/prs/findings?")) throw Object.assign(new Error("the Sessionly server answered 503: busy"), { status: 503 });
+      return {};
+    },
+    log() {},
+  });
+  assert.deepEqual([failed.length, "run_outcomes" in failed[0], Object.keys(failed[0].review_outcomes)], [1, false, ["coderabbitai[bot]", "bob"]]);
 });
 
 test("the figures are posted as one comment, kept up to date rather than repeated, unless switched off", async () => {

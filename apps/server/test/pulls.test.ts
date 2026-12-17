@@ -3129,6 +3129,16 @@ test("review value: what followed each reviewer's comments and each run's findin
     [first, { changed: 1, unchanged: 1, unknown: 1 }],
     [second, { changed: 0, unchanged: 0, unknown: 2 }],
   ]);
+  // A report that says nothing of them, or of some, keeps what was said; one that says replaces it.
+  await send(1, { event: "synchronize", feedback });
+  assert.deepEqual((await detail(1)).review_outcomes, outcomes.review_outcomes);
+  await send(1, { event: "synchronize", feedback, review_outcomes: { bob: { changed: 0, applied: 0, unchanged: 1, unknown: 0 } }, run_outcomes: {} });
+  assert.deepEqual((await detail(1)).review_outcomes, { ...outcomes.review_outcomes, bob: { changed: 0, applied: 0, unchanged: 1, unknown: 0 } });
+  assert.deepEqual((await detail(1)).local_reviews.each[0].outcomes, { changed: 1, unchanged: 1, unknown: 1 });
+  // never more than a run found, whatever a report says
+  await send(1, { event: "synchronize", feedback, ...outcomes, run_outcomes: { [first]: { changed: 9, unchanged: 9, unknown: 0 } } });
+  assert.deepEqual((await detail(1)).local_reviews.each[0].outcomes, { changed: 3, unchanged: 0, unknown: 0 });
+  await send(1, { event: "synchronize", feedback, ...outcomes });
   for (const bad of [{ review_outcomes: { [BOT]: { changed: -1 } } }, { review_outcomes: [] }, { run_outcomes: { "not-a-key": { changed: 1 } } }, { review_outcomes: { "": { changed: 1 } } }]) {
     assert.equal((await send(1, bad)).status, 422, JSON.stringify(bad));
   }
@@ -3150,8 +3160,8 @@ test("review value: what followed each reviewer's comments and each run's findin
   // March has two pull requests, one the bot reviewed: its seat is all on that one, and half on each of the two.
   const [bot, high, ultra] = (await summary()).review_value;
   assert.deepEqual(bot, {
-    reviewer: { kind: "bot", login: BOT }, pulls: 1, items: 2, changed: 1, applied_suggestions: 1, unchanged: 0, unknown: 0, rounds_alone: 0,
-    cost_usd: 30, cost_per_reviewed_pull_usd: 30, cost_per_repository_pull_usd: 15, cost_per_change_usd: 30, cost_is_floor: false, too_few: true, price_since: set[0].since,
+    reviewer: { kind: "bot", login: BOT }, pulls: 1, items: 2, items_known: true, changed: 1, applied_suggestions: 1, unchanged: 0, unknown: 0, rounds_alone: 0, pulls_with_rounds_known: 1,
+    cost_usd: 30, cost_per_reviewed_pull_usd: 30, cost_per_month_pull_usd: 15, cost_per_change_usd: 15, cost_is_floor: false, too_few: true, price_since: set[0].since,
   });
   assert.deepEqual([high.items, high.changed, high.unchanged, high.unknown, high.cost_usd, high.cost_per_change_usd, high.cost_is_floor], [3, 1, 1, 1, 0.6, 0.6, true]);
   assert.deepEqual([ultra.items, ultra.unknown, ultra.cost_usd], [2, 2, null]);
@@ -3159,7 +3169,7 @@ test("review value: what followed each reviewer's comments and each run's findin
 
   // By the pull request, and none at all: what is not entered is not known.
   await call(tokens.admin, "PUT", "/review-prices", { prices: [{ login: BOT, per: "pull_request", usd: 12 }] });
-  assert.deepEqual([(await summary()).review_value[0].cost_usd, (await summary()).review_value[0].cost_per_repository_pull_usd], [12, null]);
+  assert.deepEqual([(await summary()).review_value[0].cost_usd, (await summary()).review_value[0].cost_per_month_pull_usd], [12, null]);
   await call(tokens.admin, "PUT", "/review-prices", { prices: [] });
   assert.equal((await summary()).review_value[0].cost_usd, null);
 });

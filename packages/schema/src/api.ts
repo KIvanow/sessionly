@@ -866,6 +866,8 @@ export interface ReviewValueRow {
   pulls: number;
   /** Comments on the diff that start a thread, or findings. */
   items: number;
+  /** Whether `items` is known: false for a command none of whose runs' findings could be counted. */
+  items_known: boolean;
   /** Of `items`, those followed by a change (see `CommentOutcomes`). */
   changed: number;
   /** Of `items`, those followed by a change the bot made itself. Not in `changed`; 0 but for bots. */
@@ -875,12 +877,14 @@ export interface ReviewValueRow {
   unknown: number;
   /** Rounds that followed its feedback alone, over the pull requests whose rounds are known. Null for local runs. */
   rounds_alone: number | null;
+  /** Of `pulls`, those whose rounds are known: `rounds_alone` is over these. Null for local runs. */
+  pulls_with_rounds_known: number | null;
   /** What it cost over `pulls`. Null when not known: a bot with no price, people, a run in the cloud. */
   cost_usd: number | null;
   cost_per_reviewed_pull_usd: number | null;
-  /** A price by the seat, spread over every pull request reported in each month it reviewed one, in all repositories. Null otherwise. */
-  cost_per_repository_pull_usd: number | null;
-  /** `cost_usd` over `changed`. Null when either is not known or there is no change. */
+  /** A price by the seat, spread over every pull request opened in each month it reviewed one, in all repositories. Null otherwise. */
+  cost_per_month_pull_usd: number | null;
+  /** `cost_usd` over the changes that followed (`changed` and `applied_suggestions`). Null when either is not known or there is none. */
   cost_per_change_usd: number | null;
   /** The cost is a floor: a local run's is what its subagents cost, without the main thread's own tokens. */
   cost_is_floor: boolean;
