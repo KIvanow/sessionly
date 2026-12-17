@@ -1913,6 +1913,70 @@ mod tests {
     }
 
     #[test]
+    fn a_background_stop_under_an_interrupted_prompt_does_not_complete_it() {
+        // The background task's notification came under the interrupted
+        // prompt's id, and so does the stop its turn ended with.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/interrupted.jsonl");
+        let at = |mut row: Value, time: &str| {
+            row["timestamp"] = json!(format!("2026-11-01T{time}.000Z"));
+            row
+        };
+        write_rows(
+            &path,
+            &[
+                user(0, "p1", json!("go"), json!({ "turnOrigin": "human" })),
+                tool_use(1, "t1", "Bash", json!({ "command": "make &" })),
+                result(2, "t1", json!({}), json!({})),
+                user(
+                    3,
+                    "p1",
+                    json!([{ "type": "text", "text": "[Request interrupted by user]" }]),
+                    json!({}),
+                ),
+                at(
+                    user(
+                        0,
+                        "p1",
+                        json!("<task-notification>done</task-notification>"),
+                        json!({ "turnOrigin": "task_notification" }),
+                    ),
+                    "10:01:00",
+                ),
+                at(
+                    tool_use(0, "t2", "Bash", json!({ "command": "make test" })),
+                    "10:01:10",
+                ),
+                at(
+                    user(
+                        0,
+                        "p1",
+                        json!([{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]),
+                        json!({}),
+                    ),
+                    "10:01:50",
+                ),
+                at(
+                    json!({ "type": "system", "subtype": "turn_duration" }),
+                    "10:02:00",
+                ),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let stops: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["hook"] == "Stop")
+            .map(|e| &e["payload"]["prompt_id"])
+            .collect();
+        assert_eq!(stops, [&json!("p1")]);
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.prompts.len(), 1);
+        assert_eq!(s.prompts[0].outcome, None);
+        assert_eq!(s.prompts[0].ended_at, None);
+        assert_eq!(s.active_ms, 2_000);
+    }
+
+    #[test]
     fn a_transcript_without_dated_rows_imports_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p/empty.jsonl");

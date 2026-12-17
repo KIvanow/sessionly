@@ -252,6 +252,9 @@ pub(crate) fn assemble(
     let mut stops: Vec<(String, DateTime<Utc>)> = Vec::new();
     let mut interrupts: Vec<(String, DateTime<Utc>)> = Vec::new();
     let mut resumed: HashSet<String> = HashSet::new();
+    // Turns interrupted and not taken up again since: a stop that names one
+    // later is a background task's, not its.
+    let mut cut: HashSet<String> = HashSet::new();
 
     for record in events {
         let p = &record["payload"];
@@ -330,14 +333,27 @@ pub(crate) fn assemble(
                 }
             }
             "SessionEnd" => s.end_reason = text("reason"),
-            "UserPromptSubmit" => s.prompts.push(Prompt {
-                prompt_id: turn_of(p),
-                at,
-                text: summarize(p["prompt"].as_str().unwrap_or_default()),
-                ..Default::default()
-            }),
+            "UserPromptSubmit" => {
+                if let Some(id) = turn_of(p) {
+                    cut.remove(&id);
+                }
+                s.prompts.push(Prompt {
+                    prompt_id: turn_of(p),
+                    at,
+                    text: summarize(p["prompt"].as_str().unwrap_or_default()),
+                    ..Default::default()
+                })
+            }
             hook @ ("Stop" | "StopFailure") => {
                 let id = turn_of(p);
+                if hook == "StopFailure" {
+                    s.counts.api_errors += 1;
+                }
+                // A background task's turn, under the id of the one the
+                // person interrupted: that one stays over where it was cut.
+                if id.as_ref().is_some_and(|id| cut.contains(id)) {
+                    continue;
+                }
                 // A turn can stop more than once (a stop hook can make the agent
                 // continue); the latest stop is when it really ended.
                 // One taken up again keeps the end it had: a stop since ends
@@ -360,9 +376,6 @@ pub(crate) fn assemble(
                         prompt.error = text("error");
                     }
                 }
-                if hook == "StopFailure" {
-                    s.counts.api_errors += 1;
-                }
             }
             // Only importers produce this: a turn that stopped and went on
             // with no prompt (in a Cursor cloud agent, or after a background
@@ -370,6 +383,7 @@ pub(crate) fn assemble(
             "TurnResumed" => {
                 if let (Some(id), Some(at)) = (turn_of(p), at) {
                     resumes.push((id.clone(), at));
+                    cut.remove(&id);
                     resumed.insert(id);
                 }
             }
@@ -377,7 +391,8 @@ pub(crate) fn assemble(
             // which no stop says. Its outcome stays unknown; its time ends here.
             "TurnInterrupted" => {
                 if let (Some(id), Some(at)) = (turn_of(p), at) {
-                    interrupts.push((id, at));
+                    interrupts.push((id.clone(), at));
+                    cut.insert(id);
                 }
             }
             "PreToolUse" => {
@@ -404,6 +419,15 @@ pub(crate) fn assemble(
             "PostToolUseFailure" => {
                 if let Some(call) = tool_call(&mut s, &mut tool_ix, p, at) {
                     let interrupted = p["is_interrupt"].as_bool() == Some(true);
+                    // Hooks see an interruption only here: the person
+                    // stopped the turn while a tool of its own ran. Its time
+                    // ends here too (a subagent's is stopped with the call
+                    // that ran it).
+                    let own = p["agent_id"].is_null();
+                    if let Some(id) = turn_of(p).filter(|_| interrupted && own) {
+                        interrupts.extend(at.map(|at| (id.clone(), at)));
+                        cut.insert(id);
+                    }
                     call.status = if interrupted {
                         ToolStatus::Interrupted
                     } else {
@@ -1486,6 +1510,93 @@ mod tests {
         events.insert(3, event(3, "Stop", n("p1")));
         let s = from_events(&events, None, "claude-code").unwrap();
         assert_eq!(s.active_ms, 3_000);
+    }
+
+    #[test]
+    fn a_tool_call_the_person_interrupted_ends_its_turn_in_a_hook_capture() {
+        // Hooks see no interruption but the tool call's: the turn is over
+        // there, and background work a minute later is not its, whichever
+        // turn it came under, even a stop that names the interrupted one.
+        for id in [Value::Null, json!("n1"), json!("p1")] {
+            let n = json!({ "prompt_id": id });
+            let events = vec![
+                event(
+                    0,
+                    "UserPromptSubmit",
+                    json!({ "prompt_id": "p1", "prompt": "go" }),
+                ),
+                tool(1, "PreToolUse", "t1", "Bash", json!({}), json!({})),
+                tool(
+                    2,
+                    "PostToolUseFailure",
+                    "t1",
+                    "Bash",
+                    json!({}),
+                    json!({ "error": "Interrupted", "is_interrupt": true }),
+                ),
+                at(
+                    tool(0, "PreToolUse", "t2", "Bash", json!({}), n.clone()),
+                    "10:01:00",
+                ),
+                at(
+                    tool(0, "PostToolUse", "t2", "Bash", json!({}), n.clone()),
+                    "10:01:10",
+                ),
+                at(event(0, "Stop", n), "10:01:20"),
+            ];
+            let s = from_events(&events, None, "claude-code").unwrap();
+            assert_eq!(s.active_ms, 2_000, "{id}");
+            assert_eq!(s.prompts[0].outcome, None, "{id}");
+            assert_eq!(s.prompts[0].ended_at, None, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_turn_after_an_interrupted_one_stops_as_usual() {
+        let events = vec![
+            event(
+                0,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p1", "prompt": "go" }),
+            ),
+            tool(1, "PreToolUse", "t1", "Bash", json!({}), json!({})),
+            tool(
+                2,
+                "PostToolUseFailure",
+                "t1",
+                "Bash",
+                json!({}),
+                json!({ "is_interrupt": true }),
+            ),
+            event(
+                10,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p2", "prompt": "again" }),
+            ),
+            event(15, "Stop", json!({ "prompt_id": "p2" })),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.active_ms, 2_000 + 5_000);
+        assert_eq!(s.prompts[1].outcome, Some(Outcome::Completed));
+    }
+
+    #[test]
+    fn a_turn_interrupted_and_taken_up_again_stops_as_usual() {
+        let events = vec![
+            event(
+                0,
+                "UserPromptSubmit",
+                json!({ "prompt_id": "p1", "prompt": "go" }),
+            ),
+            tool(1, "PreToolUse", "t1", "Bash", json!({}), json!({})),
+            tool(2, "PostToolUse", "t1", "Bash", json!({}), json!({})),
+            event(3, "TurnInterrupted", json!({ "prompt_id": "p1" })),
+            event(30, "TurnResumed", json!({ "prompt_id": "p1" })),
+            event(40, "Stop", json!({ "prompt_id": "p1" })),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.prompts[0].outcome, Some(Outcome::Completed));
+        assert_eq!(s.active_ms, 2_000 + 10_000);
     }
 
     #[test]
