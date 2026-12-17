@@ -40,12 +40,17 @@ Before a record leaves the machine:
   is sent with none.
 - **Only the repository's files are sent.** A file outside the repository and its worktrees
   (a scratch file in `/tmp`, a plan in Claude Code's scratchpad, a note in `~/Downloads`, your
-  own `~/.claude/CLAUDE.md`) is left out of the files, the rewrite figures, the line hashes and
-  the instruction files, and the counts of files and lines are of those sent. A tool call that
-  named one is sent without its path. A path that goes above the repository on the way
-  (`src/../../secret.txt`) is outside it. A session in no repository is sent with no files,
-  tool call paths, instruction files, rewrite figures or line hashes, however its agent named
-  them (`hello.py`), and a home directory kept in git is no repository. A server stores an upload from an earlier
+  own `~/.claude/CLAUDE.md`) is left out of the files, the rewrite figures and the instruction
+  files, and the counts of files and lines are of those sent. A tool call that named one is
+  sent without its path. A path that goes above the repository on the way
+  (`src/../../secret.txt`) is outside it. The line hashes of a file under the home directory
+  are sent all the same, by its `~/…` path: it may be a worktree or a clone of the repository
+  this machine does not know (removed before a sync saw it, made before worktrees were kept,
+  or another agent's), and a server matches them to a pull request by what the path ends in.
+  Those of a path from the root of the file system, or one that goes above the home directory,
+  are not. A session in no repository is sent with no files, tool call paths, instruction
+  files, rewrite figures or line hashes, however its agent named them (`hello.py`), and a home
+  directory kept in git is no repository. A server stores an upload from an earlier
   Sessionly the same way, working directory too, but for its line hashes under the home
   directory (`~/…`): they are not shown, and are how a worktree's copy of a file is matched to
   a pull request. Those of a path from the root of the file system are not kept. What a server

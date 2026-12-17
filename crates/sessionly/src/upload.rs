@@ -64,9 +64,12 @@ pub fn relative_path(path: &str, repo_root: Option<&str>, home: Option<&str>) ->
 pub fn outside(path: &str) -> bool {
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    if drive || path.starts_with(['/', '\\', '~']) {
-        return true;
-    }
+    drive || path.starts_with(['/', '\\', '~']) || escapes(path)
+}
+
+/// Whether a relative path goes above where it starts, on the way or at
+/// its end, with `.` and `..` taken as they read.
+fn escapes(path: &str) -> bool {
     let mut depth = 0i64;
     for part in path.split(['/', '\\']) {
         match part {
@@ -192,7 +195,25 @@ impl<'a> Paths<'a> {
     /// A session in none has no file of one, however its agent named it
     /// (`hello.py`, relative to where it ran).
     pub fn keeps(&self, path: &str) -> bool {
-        (self.root.is_some() || self.mapped()) && !outside(path)
+        self.has_repository() && !outside(path)
+    }
+
+    /// Whether the lines of a file, its path as `of` has it, go with the
+    /// session's: those of the repository's files, and of one under the
+    /// home directory (`~/…`), which may be a worktree or a clone of it this
+    /// machine does not know (removed before a sync saw it, or from before
+    /// worktrees were kept) and a server matches to a pull request by what
+    /// its path ends in. Not one from the root of the file system, nor one
+    /// that goes above the home directory.
+    fn keeps_lines(&self, path: &str) -> bool {
+        match path.strip_prefix("~/") {
+            Some(rest) => self.has_repository() && !escapes(rest),
+            None => self.keeps(path),
+        }
+    }
+
+    fn has_repository(&self) -> bool {
+        self.root.is_some() || self.mapped()
     }
 
     /// The top of the kept worktree `path` is in, if it is in one.
@@ -407,15 +428,15 @@ fn rewrite_measurement(
 /// hashes, with paths as in the uploaded record: those of one model in one file together, whichever
 /// worktree they were written in: a line added in each is listed in each,
 /// as `AddedLines` says, and as the files' and the rewrite measurement's
-/// counts add up what was done in each.
+/// counts add up what was done in each. Those of a file under the home
+/// directory outside the repository go too (see `Paths::keeps_lines`).
 fn added_lines(ledger: &Ledger, session: &Session, paths: &Paths) -> Result<Vec<AddedLines>> {
     let lines = ledger
         .lines_of(&session.session_id)?
         .into_iter()
         .filter_map(|file| {
             let path = paths.of(&file.path);
-            // Only the repository's files, as the session's files are.
-            paths.keeps(&path).then_some((path, file))
+            paths.keeps_lines(&path).then_some((path, file))
         })
         .flat_map(|(path, file)| {
             file.by_model
@@ -1934,6 +1955,46 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             .unwrap()
             .lines
             .is_none());
+
+        // A clone or a worktree under the home directory this machine does
+        // not know as the repository's: its lines go, by its `~/…` path,
+        // for a server to match by what the path ends in. Not one that
+        // leaves the home directory, nor the files or the counts.
+        let home = crate::paths::home_dir().unwrap();
+        let clone = home.join("tmp/web-clean/src/a.rs");
+        let away = format!("{}/../elsewhere/a.rs", home.to_string_lossy());
+        let mut wider = session.clone();
+        let mut more = lines.to_vec();
+        for (path, hash) in [(clone.to_string_lossy().into_owned(), 6), (away, 7)] {
+            wider.files.push(FileTouched {
+                path: path.clone(),
+                writes: 1,
+                ..Default::default()
+            });
+            more.push(FileLines {
+                path,
+                by_model: vec![(None, vec![hash])],
+            });
+        }
+        ledger.upsert(&wider, &built_from, &more).unwrap();
+        let on = build(&ledger, &wider, Content::Metadata, true, true).unwrap();
+        let mut sent: Vec<_> = on
+            .lines
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.path, l.hashes.len()))
+            .collect();
+        sent.sort();
+        assert_eq!(
+            sent,
+            [
+                ("src/a.rs".to_string(), 1),
+                ("src/a.rs".to_string(), 2),
+                ("~/tmp/web-clean/src/a.rs".to_string(), 1),
+            ]
+        );
+        let files: Vec<_> = on.session.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(files, ["src/a.rs"]);
 
         // In no repository, its files named as an agent may name them
         // (relative to where it ran): none of their lines, nor a measurement.
