@@ -112,22 +112,38 @@ export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRo
   };
 }
 
+/** A usage row's figure, as SQL of the row `u`: 0 where it is not a number. */
+const figure = (name: string) => `CASE jsonb_typeof(u->'${name}') WHEN 'number' THEN (u->>'${name}')::float8 ELSE 0 END`;
+
+/** The token counts a usage row may say. */
+const TOKENS = ["input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens"];
+
 /**
  * Each model's requests with no price, in the sessions the viewer may see:
  * the usage rows of the sessions as uploaded whose price is said to be
- * missing (`estimated_cost_usd` null). A row that says nothing of a price
- * is not taken to have none.
+ * missing (`estimated_cost_usd` null), and every row of a session that
+ * priced nothing (`pricedNothing` in @sessionly/schema, as SQL), whose
+ * rows an older collector priced at nothing. A row that says nothing of a
+ * price is not taken to have none; nor is one of a session whose total the
+ * agent recorded, which covers its requests; nor one that says it used no
+ * tokens, which cost nothing.
  */
 async function unpricedModels(db: OrgDb, viewer: Principal, filters: Filters): Promise<UnpricedModel[]> {
   const { sql, params } = where(viewer, filters);
   const usage = `CASE jsonb_typeof(payload->'session'->'usage') WHEN 'array' THEN payload->'session'->'usage' ELSE '[]'::jsonb END`;
-  const requests = `CASE jsonb_typeof(u->'requests') WHEN 'number' THEN (u->>'requests')::float8 ELSE 0 END`;
+  const requests = figure("requests");
+  const saysTokens = TOKENS.map((t) => `coalesce(jsonb_typeof(u->'${t}') = 'number', false)`).join(" OR ");
+  const noTokens = `((${saysTokens}) AND ${TOKENS.map(figure).join(" + ")} = 0)`;
+  const pricedNothing = `(payload #>> '{session,cost,source}' = 'partial_estimate'
+    AND CASE WHEN jsonb_typeof(payload #> '{session,cost,total_usd}') = 'number' THEN (payload #>> '{session,cost,total_usd}')::float8 <= 0 ELSE true END
+    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${usage}) AS priced(u) WHERE ${figure("estimated_cost_usd")} > 0))`;
   const rows = await db.query<Record<string, unknown>>(
     `SELECT coalesce(nullif(u->>'model', ''), '${UNKNOWN}') AS model, sum(${requests}) AS requests,
             count(DISTINCT machine_id || '/' || source || '/' || session_id) AS sessions,
             ${seesAll(viewer) ? "count(DISTINCT owner_email)" : "NULL"} AS people, max(${ENDED_AT}) AS last_seen
      FROM sessions CROSS JOIN LATERAL jsonb_array_elements(${usage}) AS usage(u)
-     ${sql} AND u->'estimated_cost_usd' = 'null'::jsonb AND ${requests} > 0
+     ${sql} AND (u->'estimated_cost_usd' = 'null'::jsonb OR ${pricedNothing}) AND ${requests} > 0
+       AND coalesce(cost_source, '') <> 'recorded' AND NOT ${noTokens}
      GROUP BY 1`,
     params,
   );

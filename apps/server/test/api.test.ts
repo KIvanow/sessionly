@@ -1257,6 +1257,37 @@ test("a costly day is what the cost chart has spent on it, not all of a long ses
   assert.deepEqual([days.median_usd, days.threshold_usd, days.over], [40, 120, 0]);
 });
 
+test("a model with no price is one a session priced nothing on, and not one a recorded total covers or a request of no tokens", async () => {
+  const repo = { root: "~/src/unpriced", remote: "github.com/acme/unpriced", branch: "main" };
+  const at = "2026-10-20T10:00:00Z";
+  const sessions = [
+    // An older Codex collector priced each response of a model it had no price for at nothing.
+    upload("unp-legacy", {
+      repo, source: "codex", started_at: at, ended_at: at,
+      cost: { total_usd: 0, source: "partial_estimate", unpriced_requests: 0 },
+      usage: [{ model: "gpt-6.3-astra", requests: 5, input_tokens: 100, output_tokens: 10, estimated_cost_usd: 0 }],
+    }),
+    // The agent recorded what it all cost: its requests are in that total.
+    upload("unp-recorded", {
+      repo, started_at: at, ended_at: at,
+      cost: { total_usd: 4, source: "recorded", unpriced_requests: 0 },
+      usage: [{ model: "claude-fable-5-2", requests: 3, input_tokens: 10, output_tokens: 50, estimated_cost_usd: null }],
+    }),
+    // A response that used no tokens cost nothing, priced or not.
+    upload("unp-empty", {
+      repo, source: "codex", started_at: at, ended_at: at,
+      cost: { total_usd: 2, source: "estimated", unpriced_requests: 0 },
+      usage: [
+        { model: "gpt-6.4", requests: 1, input_tokens: 100, output_tokens: 10, estimated_cost_usd: 2 },
+        { model: "gpt-6.4-spark", requests: 2, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, estimated_cost_usd: null },
+      ],
+    }),
+  ];
+  for (const s of sessions) assert.equal((await put(tokens.ann, s)).status, 200);
+  const { body } = await get(tokens.admin, "/attention?repo_is=github.com/acme/unpriced");
+  assert.deepEqual(body.unpriced_models, [{ model: "gpt-6.3-astra", requests: 5, sessions: 1, people: 1, last_seen: "2026-10-20T10:00:00.000Z" }]);
+});
+
 test("a day a session names but spent nothing on is none of its days", async () => {
   const repo = { root: "~/src/zero", remote: "github.com/acme/zero", branch: "main" };
   const floor = { total_usd: 50, source: "partial_estimate", unpriced_requests: 1, by_day: [{ day: "2026-08-10", usd: 50 }, { day: "2026-08-11", usd: 0 }] };
