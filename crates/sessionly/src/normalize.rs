@@ -250,6 +250,7 @@ pub(crate) fn assemble(
     let mut work: Vec<Work> = Vec::new();
     let mut resumes: Vec<(String, DateTime<Utc>)> = Vec::new();
     let mut stops: Vec<(String, DateTime<Utc>)> = Vec::new();
+    let mut interrupts: Vec<(String, DateTime<Utc>)> = Vec::new();
     let mut resumed: HashSet<String> = HashSet::new();
 
     for record in events {
@@ -372,6 +373,13 @@ pub(crate) fn assemble(
                     resumed.insert(id);
                 }
             }
+            // Only importers produce this: the person interrupted the turn,
+            // which no stop says. Its outcome stays unknown; its time ends here.
+            "TurnInterrupted" => {
+                if let (Some(id), Some(at)) = (turn_of(p), at) {
+                    interrupts.push((id, at));
+                }
+            }
             "PreToolUse" => {
                 tool_call(&mut s, &mut tool_ix, p, at);
             }
@@ -459,7 +467,7 @@ pub(crate) fn assemble(
         return None;
     }
 
-    s.active_ms = active_ms(&s.prompts, &pieces_of(work), &resumes, &stops);
+    s.active_ms = active_ms(&s.prompts, &pieces_of(work), &resumes, &stops, &interrupts);
     for (call, changed) in &by_shell {
         let call = &mut s.tool_calls[*call];
         call.lines_added += changed.iter().map(|f| f.lines_added).sum::<u64>();
@@ -541,12 +549,14 @@ fn pieces_of(work: Vec<Work>) -> Vec<Piece> {
 /// stopped, and each time it was taken up again (`resumes`) from then to its
 /// latest stop before the next prompt or its next taking up. One that was
 /// never seen to stop (it was interrupted, or its stop named another turn)
-/// ends at the last thing done in it (see `last_work`).
+/// ends at the last thing done in it (see `last_work`), and nothing done
+/// after the person interrupted it (`interrupts`) is its.
 fn active_ms(
     prompts: &[Prompt],
     pieces: &[Piece],
     resumes: &[(String, DateTime<Utc>)],
     stops: &[(String, DateTime<Utc>)],
+    interrupts: &[(String, DateTime<Utc>)],
 ) -> i64 {
     let ids: HashSet<&str> = prompts
         .iter()
@@ -554,11 +564,18 @@ fn active_ms(
         .collect();
     let next_prompt =
         |after: DateTime<Utc>| prompts.iter().filter_map(|p| p.at).find(|at| *at > after);
-    let taken_up = |own: Option<&str>, after: DateTime<Utc>| {
-        resumes
+    let first_of = |marks: &[(String, DateTime<Utc>)], own: Option<&str>, after| {
+        marks
             .iter()
             .filter(|(id, at)| Some(id.as_str()) == own && *at > after)
             .map(|(_, at)| *at)
+            .min()
+    };
+    // The next time a turn was taken up again, or interrupted.
+    let taken_up = |own: Option<&str>, after: DateTime<Utc>| {
+        first_of(resumes, own, after)
+            .into_iter()
+            .chain(first_of(interrupts, own, after))
             .min()
     };
     let mut total = 0;
