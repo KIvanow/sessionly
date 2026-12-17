@@ -88,11 +88,11 @@ Someone signed in to more than one organisation in the same browser gets a switc
 ## Needs attention
 
 On the Overview, under the cost per day. It is of the whole period with the filters as they
-are, as the cost chart is, and of the sessions you may see: an admin's of everyone's, a
-member's of their own. When there is nothing in it, it is not shown.
+are, as the cost chart is, and of the sessions you may see: an admin's and a viewer's of
+everyone's, a member's of their own. When there is nothing in it, it is not shown.
 
 - **Models with no price:** each model with requests that have no price, with how many
-  requests, in how many sessions, of how many people (for an admin), and when it was last
+  requests, in how many sessions, of how many people (for an admin and a viewer), and when it was last
   used. Those requests are in no cost figure, so the cost shown is lower than what was spent.
   A price is added to the table in
   [`pricing.rs`](https://github.com/KIvanow/sessionly/blob/main/crates/sessionly/src/pricing.rs)
