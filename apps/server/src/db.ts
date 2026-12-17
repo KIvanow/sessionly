@@ -9,6 +9,7 @@ import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
 import { CHECKPOINT_BASIS, mergeOutcomes, storedNow } from "./sessions.ts";
+import { FROM_ROOT, GOES_UP, OUTSIDE_REPO } from "./within-repo.ts";
 
 /** Anything a statement can be sent to. */
 export interface Queryable {
@@ -1671,7 +1672,11 @@ export function readCostByDay(db: Db, atOnce = 50): Promise<{ read: number; fail
  * server's start, and every session, for as long as that takes. Each
  * session is looked at once (`paths_checked`), and written again only where
  * something is taken out: the payload, and the columns counted from what
- * was. Until then, what is read of one leaves out what this would take out.
+ * was. Those the database can tell nothing would be taken out of
+ * (`mayTakeOut`) are passed there; only the payloads of the rest are read
+ * here, one at a time, as a few large ones together would be more than a
+ * server has room for. Until then, what is read of one leaves out what this
+ * would take out.
  */
 export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: number; failed: number }> {
   return inBatches(
@@ -1679,14 +1684,28 @@ export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: numbe
     atOnce,
     { column: "paths_checked", first: [""], unread: (id) => `The files outside the repository of session ${id} could not be taken out:` },
     async (tx, free) => {
-      const rows = await tx.query<SessionKey & { payload: unknown }>(
-        `SELECT s.org_id, s.machine_id, s.source, s.session_id, s.payload FROM sessions s
-         JOIN jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
-           ON s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id
-         WHERE s.paths_checked IS NULL`,
-        [JSON.stringify(free)],
+      // Those it would take nothing out of, as the database tells without handing their payloads over:
+      // most, and an upload can be tens of megabytes. Their kept checkpoints are left of `CHECKPOINT_BASIS`.
+      const done = await tx.query<SessionKey>(
+        `UPDATE sessions s SET paths_checked = true, checkpoints = ${checkpointsOnBasis()}
+         FROM jsonb_to_recordset($1::jsonb) AS k(org_id text, machine_id text, source text, session_id text)
+         WHERE s.org_id = k.org_id AND s.machine_id = k.machine_id AND s.source = k.source AND s.session_id = k.session_id
+           AND s.paths_checked IS NULL AND NOT coalesce(${mayTakeOut("s.payload", ["$2", "$3", "$4"])}, true)
+         RETURNING s.org_id, s.machine_id, s.source, s.session_id`,
+        [JSON.stringify(free), OUTSIDE_REPO, GOES_UP, FROM_ROOT],
       );
-      for (const { payload: stored, ...key } of rows) {
+      const passed = new Set(done.map((key) => JSON.stringify([key.org_id, key.machine_id, key.source, key.session_id])));
+      // The rest, one payload at a time.
+      let read = done.length;
+      for (const key of free) {
+        if (passed.has(JSON.stringify([key.org_id, key.machine_id, key.source, key.session_id]))) continue;
+        const [row] = await tx.query<{ payload: unknown }>(
+          `SELECT payload FROM sessions WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4 AND paths_checked IS NULL`,
+          [key.org_id, key.machine_id, key.source, key.session_id],
+        );
+        if (!row) continue;
+        read += 1;
+        const stored = row.payload;
         const before = ((typeof stored === "string" ? JSON.parse(stored) : stored) ?? {}) as Upload;
         const set = keptColumns(before, storedNow(before));
         const names = Object.keys(set);
@@ -1697,9 +1716,41 @@ export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: numbe
           [key.org_id, key.machine_id, key.source, key.session_id, ...Object.values(set)],
         );
       }
-      return rows.length;
+      return read;
     },
   );
+}
+
+/**
+ * Whether `withinRepository` and `storedNow` (sessions.ts) might take
+ * anything out of the payload `p`, as SQL that reads it in the database:
+ * true for one with a path outside the repository or with a `..` in it,
+ * of a home directory kept in git, of a session in no repository that
+ * names a file, run from the root of the file system, or with a checkpoint
+ * of before `CHECKPOINT_BASIS`. False only where nothing would be. `re` are
+ * the parameters holding `OUTSIDE_REPO`, `GOES_UP` (within-repo.ts) and
+ * `FROM_ROOT`.
+ */
+function mayTakeOut(p: string, [outside, goesUp, fromRoot]: string[]): string {
+  const list = (path: string) => `(CASE WHEN jsonb_typeof(${p} #> '${path}') = 'array' THEN ${p} #> '${path}' ELSE '[]'::jsonb END)`;
+  const text = (x: string) => `(CASE WHEN jsonb_typeof(${x}) = 'string' THEN ${x} #>> '{}' END)`;
+  // A path it keeps: none that is not text, as `outsideRepo` has it.
+  const ours = (x: string) => `coalesce(${text(x)} !~ ${outside} AND ${text(x)} !~ ${goesUp}, true)`;
+  const any = (path: string, where: string) => `EXISTS (SELECT 1 FROM jsonb_array_elements(${list(path)}) AS e(x) WHERE ${where})`;
+  const cloud = `(${p} #>> '{session,runtime,kind}' = 'cloud' OR ${p} #>> '{session,machine_id}' = 'cloud')`;
+  const home = `coalesce(${p} #> '{session,repo,root}' = '"~"'::jsonb AND NOT coalesce(${cloud}, false), false)`;
+  const repository = `(coalesce(${text(`${p} #> '{session,repo,root}'`)}, '') <> '' OR coalesce(${text(`${p} #> '{session,repo,remote}'`)}, '') <> '')`;
+  return `(${home} OR NOT ${repository} AND (
+      jsonb_array_length(${list("{session,files}")}) > 0 OR jsonb_array_length(${list("{session,instruction_files}")}) > 0
+      OR jsonb_array_length(${list("{rewrite,files}")}) > 0 OR jsonb_array_length(${list("{lines}")}) > 0
+      OR ${any("{session,tool_calls}", "coalesce(x->'file_path', 'null'::jsonb) <> 'null'::jsonb")})
+    OR ${any("{session,files}", `NOT ${ours("x->'path'")}`)}
+    OR ${any("{session,tool_calls}", `NOT ${ours("x->'file_path'")}`)}
+    OR ${any("{session,instruction_files}", `NOT ${ours("x")}`)}
+    OR ${any("{rewrite,files}", `NOT ${ours("x->'path'")}`)}
+    OR ${any("{lines}", `coalesce(${text("x->'path'")} ~ ${fromRoot} OR ${text("x->'path'")} ~ ${goesUp}, false)`)}
+    OR coalesce(${text(`${p} #> '{session,cwd}'`)} ~ ${fromRoot} OR ${text(`${p} #> '{session,cwd}'`)} ~ ${goesUp}, false)
+    OR ${any("{checkpoints}", `NOT CASE WHEN jsonb_typeof(x->'basis') = 'number' THEN (x->>'basis')::numeric >= ${CHECKPOINT_BASIS} ELSE false END`)})`;
 }
 
 /**
@@ -1766,7 +1817,7 @@ function keptColumns(before: Upload, after: Upload): Record<string, unknown> {
  * some since this one last looked.
  */
 const checkpointsOnBasis = () => `(SELECT coalesce(jsonb_object_agg(k, v), '{}'::jsonb) FROM jsonb_each(checkpoints) AS kept(k, v)
-  WHERE jsonb_typeof(v->'basis') = 'number' AND (v->>'basis')::numeric >= ${CHECKPOINT_BASIS})`;
+  WHERE CASE WHEN jsonb_typeof(v->'basis') = 'number' THEN (v->>'basis')::numeric >= ${CHECKPOINT_BASIS} ELSE false END)`;
 
 // An empty MCP object marks a processed session even when starting context is unknown.
 export function readSessionContext(db: Db, atOnce = 50) {

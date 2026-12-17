@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { REWRITTEN_BELOW } from "@sessionly/schema";
 import { createApp } from "../src/app.ts";
-import { keepWithinRepository, migrationAt, openDb } from "../src/db.ts";
+import { keepWithinRepository, migrationAt, openDb, type Db, type Queryable } from "../src/db.ts";
 import { outsideRepo, withinRepository } from "../src/within-repo.ts";
-import { testDbUrl, tokenFor } from "./helpers.ts";
+import { testDb, testDbUrl, tokenFor } from "./helpers.ts";
 
 test("a path from the home directory, the root of the file system or above the repository is outside it", () => {
   for (const path of ["/tmp/attr.kggm/github.diff", "~/notes.md", "~", "C:\\Users\\ann\\a.rs", "c:/a.rs", "\\\\server\\share\\a", "..", "../client/x.ts", "..\\client\\x.ts"]) {
@@ -76,6 +76,50 @@ test("a cloud sandbox whose home directory is its checkout is a repository, and 
   }
   const person = withinRepository(at({ machine_id: "m1", runtime: null })).session!;
   assert.deepEqual([person.repo, person.files], [null, []]);
+});
+
+test("sessions stored before with nothing to take out are told so without their payloads read, and the rest one at a time", async (t) => {
+  const db = await testDb();
+  t.after(() => db.close());
+  const repo = { root: "~/src/web", remote: "github.com/acme/web", branch: "main" };
+  const rows: [string, unknown][] = [
+    ["clean", { session: { repo, cwd: "~/src/web", files: [{ path: "src/a.ts", writes: 1 }], tool_calls: [{ tool: "Edit", file_path: "src/a.ts" }, { tool: "Bash" }], instruction_files: ["CLAUDE.md"] }, lines: [{ path: "~/src/web-wt/src/a.ts", hashes: [] }] }],
+    ["nowhere", { session: { cwd: "~/Downloads", files: [] } }],
+    ["sandbox", { session: { runtime: { kind: "cloud" }, repo: { root: "~", remote: "github.com/acme/web" }, files: [{ path: "src/a.ts", writes: 1 }] } }],
+    ["on-basis", { session: { repo }, checkpoints: [{ checkpoint: "1d", added: 1, surviving: 1, basis: 2 }] }],
+    ["scratch", { session: { repo, files: [{ path: "/tmp/x.md", writes: 1 }] } }],
+    ["up", { session: { repo, files: [{ path: "src/../../x.md", writes: 1 }] } }],
+    ["home", { session: { repo: { root: "~" }, files: [] } }],
+    ["no-repo-file", { session: { files: [{ path: "hello.py", writes: 1 }] } }],
+    ["old-checkpoint", { session: { repo }, checkpoints: [{ checkpoint: "1d", added: 1, surviving: 1 }] }],
+    ["ran-in-tmp", { session: { repo, cwd: "/tmp/scratch" } }],
+  ];
+  for (const [id, payload] of rows) {
+    await db.query(
+      `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, payload)
+       VALUES ('default', 'm1', 'claude-code', $1, 'ann@example.com', 'metadata', $2::jsonb)`,
+      [id, JSON.stringify(payload)],
+    );
+  }
+  // Each payload read, as how many came at once.
+  const read: [string, number][] = [];
+  const watch = (q: Queryable): Queryable => ({
+    query: async <T,>(text: string, params?: unknown[]) => {
+      const got = await q.query<T>(text, params);
+      const first = got[0] as Record<string, unknown> | undefined;
+      if (first && "payload" in first) read.push([String((first as any).session_id ?? params?.[3]), got.length]);
+      return got;
+    },
+  });
+  const watched: Db = { ...db, query: watch(db).query, transaction: (fn, options) => db.transaction((tx) => fn(watch(tx)), options) };
+  assert.deepEqual(await keepWithinRepository(watched), { read: rows.length, failed: 0 });
+  assert.deepEqual(read, [["home", 1], ["no-repo-file", 1], ["old-checkpoint", 1], ["ran-in-tmp", 1], ["scratch", 1], ["up", 1]]);
+  const [left] = await db.query<{ n: unknown }>(`SELECT count(*) AS n FROM sessions WHERE paths_checked IS NOT TRUE`);
+  assert.equal(Number(left!.n), 0);
+  const same = await db.query<{ session_id: string; payload: unknown }>(`SELECT session_id, payload FROM sessions ORDER BY session_id`);
+  const now = Object.fromEntries(same.map((r) => [r.session_id, typeof r.payload === "string" ? JSON.parse(r.payload) : r.payload]));
+  for (const id of ["clean", "nowhere", "sandbox", "on-basis"]) assert.deepEqual(now[id], Object.fromEntries(rows)[id], id);
+  for (const id of ["scratch", "up", "home", "no-repo-file", "old-checkpoint", "ran-in-tmp"]) assert.notDeepEqual(now[id], Object.fromEntries(rows)[id], id);
 });
 
 test("a file is rewritten below the share the collector counts it so at", () => {

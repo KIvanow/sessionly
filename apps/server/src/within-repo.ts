@@ -50,9 +50,10 @@ export const outsideRepo = (path: unknown): boolean => typeof path === "string" 
  * collector sends as `~/…`. Such a path says what one of the home directory
  * does not: a scratch directory's name holds the user's and the repository's.
  */
-const FROM_ROOT = /^([/\\]|[A-Za-z]:|\.\.([/\\]|$))/;
+export const FROM_ROOT = "^([/\\\\]|[A-Za-z]:|\\.\\.([/\\\\]|$))";
+const fromRootStart = new RegExp(FROM_ROOT);
 /** That, or a path that goes above where it starts as it goes on (`~/../bob`, `/srv/web/../../x`). */
-const fromRoot = (path: unknown): boolean => typeof path === "string" && (FROM_ROOT.test(path) || lexical(path) === null);
+const fromRoot = (path: unknown): boolean => typeof path === "string" && (fromRootStart.test(path) || lexical(path) === null);
 
 /** Whether `path` is the checkout at `root`, or in it, each read as `lexical` reads it. */
 const inCheckout = (path: string, root: unknown): boolean => {
