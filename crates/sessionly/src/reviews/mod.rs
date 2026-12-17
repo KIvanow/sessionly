@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::session::{Outcome, ReviewRan, ReviewRun, ReviewVia, Session, ToolStatus};
+use crate::session::{FindingAt, Outcome, ReviewRan, ReviewRun, ReviewVia, Session, ToolStatus};
 use crate::transcript::{Facts, ReviewMode, ReviewSaid, ReviewerThread};
 
 mod findings;
@@ -53,6 +53,9 @@ pub const SAME_START_SECONDS: i64 = 5;
 /// The `target` of a run that named a pull request of another repository
 /// than the session's.
 pub const OTHER_REPOSITORY: &str = "other_repository";
+
+/// No more of a run's findings' locations than this are kept.
+pub const MOST_LOCATIONS: usize = 500;
 
 /// How long before its command a typed review's subagent may be written
 /// down as started.
@@ -377,6 +380,8 @@ pub struct Seen {
     started_by: HashMap<String, String>,
     /// `ReportFindings` calls: tool-use id → how many findings.
     findings: HashMap<String, u64>,
+    /// And where those that name a file and a line point, as written.
+    locations: HashMap<String, Vec<FindingAt>>,
     typed: Vec<Typed>,
 }
 
@@ -402,6 +407,7 @@ impl Seen {
                     Some("ReportFindings") => {
                         if let Some(list) = input["findings"].as_array() {
                             self.findings.insert(id.into(), list.len() as u64);
+                            self.locations.insert(id.into(), located(list));
                         }
                     }
                     _ => {}
@@ -509,6 +515,25 @@ impl Seen {
         });
         true
     }
+}
+
+/// Where each finding of a list points: its file and line, as the agent
+/// wrote them. One without either is left out; nothing else of it is kept.
+fn located(list: &[Value]) -> Vec<FindingAt> {
+    list.iter()
+        .filter_map(|finding| {
+            let path = finding["file"]
+                .as_str()
+                .or(finding["path"].as_str())
+                .map(str::trim)
+                .filter(|p| !p.is_empty())?;
+            let line = finding["line"].as_u64().filter(|l| *l > 0)?;
+            Some(FindingAt {
+                path: path.to_string(),
+                line,
+            })
+        })
+        .collect()
 }
 
 /// The session's review runs, in the order they started. `s` is complete:
@@ -672,6 +697,7 @@ pub fn runs(s: &Session, seen: &Seen, facts: Option<&Facts>) -> Vec<ReviewRun> {
                 .zip(review.ended_at)
                 .map(|(start, end)| (end - start).num_milliseconds().max(0) as u64),
             findings: review.findings,
+            locations: review.locations.clone(),
             ..Default::default()
         });
     }
@@ -899,6 +925,7 @@ fn measure(
     }
 
     let mut findings: Vec<Option<u64>> = vec![None; runs.len()];
+    let mut locations: Vec<Option<Vec<FindingAt>>> = vec![None; runs.len()];
     for (call, n) in &seen.findings {
         let Some(call) = calls.get(call.as_str()) else {
             continue;
@@ -913,6 +940,10 @@ fn measure(
             .or_else(|| owner(thread, call.at, false, false));
         if let Some(i) = i {
             *findings[i].get_or_insert(0) += n;
+            let at = seen.locations.get(call.tool_use_id.as_str());
+            locations[i]
+                .get_or_insert_with(Vec::new)
+                .extend(at.into_iter().flatten().cloned());
         }
     }
 
@@ -949,6 +980,16 @@ fn measure(
             if !ended {
                 run.duration_ms = None;
             }
+        }
+        // Where they point is known only of findings reported as a list.
+        if run.findings.is_none() && findings[i].is_some() {
+            run.locations = locations[i].take();
+        }
+        if let Some(list) = &mut run.locations {
+            // One for each finding, in the order they point: the same
+            // session gives the same upload.
+            list.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+            list.truncate(MOST_LOCATIONS);
         }
         // Reported as a list, or else what the last reply of the subagent
         // the review ran in says.
@@ -1335,6 +1376,53 @@ mod tests {
         );
         let found: Vec<_> = s.reviews.iter().map(|r| r.findings).collect();
         assert_eq!(found, [Some(3), Some(2), None]);
+        // a list of findings that say no file or line: where they point is none of them
+        let placed: Vec<_> = s.reviews.iter().map(|r| r.locations.clone()).collect();
+        assert_eq!(placed, [Some(vec![]), Some(vec![]), None]);
+    }
+
+    #[test]
+    fn where_reported_findings_point_is_kept_and_nothing_else_of_them() {
+        let report = |second: u32, id: &str, findings: Value| {
+            let call = json!({ "tool_use_id": id, "tool_name": "ReportFindings", "agent_id": "fork",
+                               "tool_input": { "findings": findings } });
+            vec![
+                event(second, "PreToolUse", call.clone()),
+                event(second, "PostToolUse", call),
+            ]
+        };
+        let s = session(
+            vec![
+                vec![prompt(0, "p1", "review")],
+                skill(1, "t1", "code-review", "high", Some("fork")).into(),
+                subagent(2, 9, "fork").into(),
+                report(
+                    8,
+                    "r1",
+                    json!([
+                        { "file": "src/b.rs", "line": 40, "summary": "off by one" },
+                        { "file": "src/a.rs", "line": 7, "summary": "unchecked" },
+                        // no line, or none that is one: counted, and pointing nowhere
+                        { "file": "src/c.rs", "summary": "naming" },
+                        { "file": "src/c.rs", "line": 0 },
+                        { "line": 3 }
+                    ]),
+                ),
+            ],
+            None,
+        );
+        let run = &s.reviews[0];
+        assert_eq!(run.findings, Some(5));
+        let at = |path: &str, line: u64| FindingAt {
+            path: path.into(),
+            line,
+        };
+        assert_eq!(
+            run.locations,
+            Some(vec![at("src/a.rs", 7), at("src/b.rs", 40)])
+        );
+        let json = serde_json::to_string(run).unwrap();
+        assert!(!json.contains("off by one") && !json.contains("summary"));
     }
 
     #[test]
@@ -1810,6 +1898,7 @@ mod tests {
             target: Some("uncommittedChanges".into()),
             ended_at: at(9),
             findings: Some(3),
+            locations: None,
             interrupted: false,
         };
         // Left with nothing returned, and its reviewer began as the first ended.
