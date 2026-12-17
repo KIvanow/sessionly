@@ -1218,7 +1218,11 @@ test("what needs attention: models with no price, and sessions and days far abov
     median_usd: 3.5,
     threshold_usd: 100,
     over: 1,
-    top: [{ day: "2026-10-06", cost_usd: 923, sessions: 1, estimated: true, partial: true, times_median: 263.71 }],
+    top: [{
+      day: "2026-10-06", cost_usd: 923, sessions: 1, started: 1,
+      top_session: { machine_id: "machine-1", source: "claude-code", session_id: "att-big", cost: 923 },
+      estimated: true, partial: true, times_median: 263.71,
+    }],
   });
 
   // A member sees their own: Ann does not see Bob's model, and how many people is not hers to count.
@@ -1255,6 +1259,31 @@ test("a costly day is what the cost chart has spent on it, not all of a long ses
   // Days 40 40 40 40 100 100 100: the median is 40, the threshold max(100, 120), and no day is over it.
   const { days } = (await get(tokens.admin, "/attention?repo_is=github.com/acme/spread")).body;
   assert.deepEqual([days.median_usd, days.threshold_usd, days.over], [40, 120, 0]);
+});
+
+test("a costly day says how many sessions started on it, and which session spent the most on it", async () => {
+  const repo = { root: "~/src/started", remote: "github.com/acme/started", branch: "main" };
+  const recorded = (total_usd: number, by_day?: unknown) => ({ cost: { total_usd, source: "recorded", ...(by_day ? { by_day } : {}) } });
+  const at = (day: string) => ({ started_at: `2026-07-${day}T10:00:00Z`, ended_at: `2026-07-${day}T10:00:00Z` });
+  const sessions = [
+    // Started on the 1st; most of it spent on the 2nd, which no session started on.
+    upload("st-long", { repo, started_at: "2026-07-01T22:00:00Z", ended_at: "2026-07-02T09:00:00Z", ...recorded(610, [{ day: "2026-07-01", usd: 10 }, { day: "2026-07-02", usd: 600 }]) }),
+    upload("st-mid", { repo, ...at("03"), ...recorded(300) }),
+    upload("st-small", { repo, ...at("03"), ...recorded(20) }),
+    // No cost figure, but a session started on the day all the same.
+    upload("st-nocost", { repo, ...at("03"), cost: null }),
+    upload("st-4", { repo, ...at("04"), ...recorded(5) }),
+    upload("st-5", { repo, ...at("05"), ...recorded(5) }),
+    upload("st-6", { repo, ...at("06"), ...recorded(5) }),
+  ];
+  for (const s of sessions) assert.equal((await put(tokens.ann, s)).status, 200);
+  // Days 10 600 320 5 5 5: the median is 7.5, the threshold the floor.
+  const { days } = (await get(tokens.admin, "/attention?repo_is=github.com/acme/started")).body;
+  const key = { machine_id: "machine-1", source: "claude-code" };
+  assert.deepEqual(days.top, [
+    { day: "2026-07-02", cost_usd: 600, sessions: 1, started: 0, top_session: { ...key, session_id: "st-long", cost: 600 }, estimated: false, partial: false, times_median: 80 },
+    { day: "2026-07-03", cost_usd: 320, sessions: 2, started: 3, top_session: { ...key, session_id: "st-mid", cost: 300 }, estimated: false, partial: false, times_median: 42.67 },
+  ]);
 });
 
 test("a model with no price is one a session priced nothing on, and not one a recorded total covers or a request of no tokens", async () => {

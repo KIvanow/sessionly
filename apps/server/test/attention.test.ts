@@ -111,7 +111,8 @@ test("a day is far above the usual at 3 times the median day, and at $100 at lea
       ...on("1", 40),
       ...on("2", 50, 10),
       ...on("3", 45),
-      ...on("4", 400, 404),
+      session(400, { day: "2026-11-04", session_id: "d4a" }),
+      session(404, { day: "2026-11-04", session_id: "d4b" }),
       ...on("5", 55),
       // No cost figure: not a day with a cost.
       session(null, { day: "2026-11-06" }),
@@ -122,7 +123,11 @@ test("a day is far above the usual at 3 times the median day, and at $100 at lea
   assert.equal(found.days.threshold_usd, 165);
   assert.equal(found.days.over, 1);
   assert.deepEqual(found.days.top, [
-    { day: "2026-11-04", cost_usd: 804, sessions: 2, estimated: false, partial: false, times_median: 14.62 },
+    {
+      day: "2026-11-04", cost_usd: 804, sessions: 2, started: 2,
+      top_session: { machine_id: "m", source: "claude-code", session_id: "d4b", cost: 404 },
+      estimated: false, partial: false, times_median: 14.62,
+    },
   ]);
   // The sessions of that day are each no more than eight times the median session (50).
   assert.equal(found.sessions.over, 0);
@@ -157,9 +162,23 @@ test("a day's cost is what was spent on it, as the cost chart has it: a session 
   // A day it spent on is a day of its own, and how many sessions spent on it.
   const heavy = needsAttention({
     models: [],
-    sessions: [on("1", 10), on("2", 10), on("3", 10), session(400, { day: "2026-11-04", spent: [{ day: "2026-11-04", part: 0.2 }, { day: "2026-11-05", part: 0.8 }] }), on("5", 10)],
+    sessions: [on("1", 10), on("2", 10), on("3", 10), session(400, { session_id: "big", day: "2026-11-04", spent: [{ day: "2026-11-04", part: 0.2 }, { day: "2026-11-05", part: 0.8 }] }), on("5", 10)],
   });
-  assert.deepEqual(heavy.days.top, [{ day: "2026-11-05", cost_usd: 330, sessions: 2, estimated: false, partial: false, times_median: 33 }]);
+  // Started on it: the one of $10 alone. The most spent on it: the long one's $320.
+  assert.deepEqual(heavy.days.top, [{
+    day: "2026-11-05", cost_usd: 330, sessions: 2, started: 1,
+    top_session: { machine_id: "m", source: "claude-code", session_id: "big", cost: 320 },
+    estimated: false, partial: false, times_median: 33,
+  }]);
+  // Those that started on a day with no cost figure are counted too, where they are given.
+  const counted = needsAttention({
+    models: [],
+    sessions: [on("1", 10), on("2", 10), on("3", 10), session(400, { session_id: "big", day: "2026-11-03", spent: [{ day: "2026-11-04", part: 1 }] })],
+    started: { "2026-11-01": 1, "2026-11-02": 1, "2026-11-03": 4 },
+  });
+  assert.deepEqual(counted.days.top.map((d) => [d.day, d.started]), [["2026-11-04", 0]]);
+  const busy = needsAttention({ models: [], sessions: [on("1", 1), on("2", 1), on("3", 400)], started: { "2026-11-03": 3 } });
+  assert.deepEqual(busy.days.top.map((d) => [d.day, d.sessions, d.started]), [["2026-11-03", 1, 3]]);
 });
 
 test("a day with an estimate or an unpriced request is marked so", () => {

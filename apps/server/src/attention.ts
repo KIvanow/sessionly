@@ -69,10 +69,22 @@ function outliers<T extends { cost_usd: number }>(
   };
 }
 
+/** How many of `sessions` are counted on each day. */
+function countByDay(sessions: CostRow[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const s of sessions) out[s.day] = (out[s.day] ?? 0) + 1;
+  return out;
+}
+
 // Over no median, or a median of nothing, there is no multiple to say.
 const timesOf = (cost: number, middle: number | null) => (middle !== null && middle > 0 ? hundredths(cost / middle) : 0);
 
-export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRow[] }): Attention {
+/**
+ * What needs attention in `rows`. `started` is how many sessions are
+ * counted on each day, with a cost figure or not, as choosing the day on
+ * the cost chart lists them; where it is not given, those of `sessions`.
+ */
+export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRow[]; started?: Record<string, number> }): Attention {
   // A session with no cost figure has none to compare; a cost below nothing counts as none.
   const withCost = rows.sessions.filter((s) => s.cost_usd !== null);
   const priced: CostlySession[] = withCost.map((s) => ({
@@ -89,13 +101,23 @@ export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRo
     files_changed: s.files_changed,
     times_median: 0,
   }));
+  const started = rows.started ?? countByDay(rows.sessions);
   // A day's cost is what was spent on it, as the cost chart has it, and its sessions are those that spent on it.
   const byDay = new Map<string, CostlyDay>();
   priced.forEach((s, i) => {
     for (const { day: on, part } of withCost[i]!.spent ?? [{ day: s.day, part: 1 }]) {
-      const day = byDay.get(on) ?? { day: on, cost_usd: 0, sessions: 0, estimated: false, partial: false, times_median: 0 };
-      day.cost_usd += s.cost_usd * part;
+      const spent = s.cost_usd * part;
+      const key = { machine_id: s.machine_id, source: s.source, session_id: s.session_id };
+      const day = byDay.get(on) ?? {
+        day: on, cost_usd: 0, sessions: 0, started: started[on] ?? 0, top_session: { ...key, cost: spent },
+        estimated: false, partial: false, times_median: 0,
+      };
+      day.cost_usd += spent;
       day.sessions += 1;
+      // The same spent by two: the first by their keys, whatever order they came in.
+      const top = day.top_session;
+      const before = [s.machine_id, s.source, s.session_id].join("\n") < [top.machine_id, top.source, top.session_id].join("\n");
+      if (spent > top.cost || (spent === top.cost && before)) day.top_session = { ...key, cost: spent };
       day.estimated ||= s.estimated;
       day.partial ||= s.partial;
       byDay.set(on, day);
@@ -107,6 +129,7 @@ export function needsAttention(rows: { models: UnpricedModel[]; sessions: CostRo
     days: outliers([...byDay.values()], DAY_FLOOR_USD, DAY_TIMES_MEDIAN, (d, m) => ({
       ...d,
       cost_usd: Math.round(d.cost_usd * 1e6) / 1e6,
+      top_session: { ...d.top_session, cost: Math.round(d.top_session.cost * 1e6) / 1e6 },
       times_median: timesOf(d.cost_usd, m),
     })),
   };
@@ -167,7 +190,10 @@ export async function attention(db: OrgDb, viewer: Principal, filters: Filters):
      GROUP BY org_id, machine_id, source, session_id`,
     params,
   );
+  // Every session counted on a day, as the cost chart lists them when the day is chosen: with a cost figure or not.
+  const started = await db.query<{ day: string; n: unknown }>(`SELECT ${GROUP_KEY.day} AS day, count(*) AS n FROM sessions ${sql} GROUP BY 1`, params);
   return needsAttention({
+    started: Object.fromEntries(started.map((r) => [String(r.day), Number(r.n)])),
     models: await unpricedModels(db, viewer, filters),
     sessions: sessions.map((r) => ({
       machine_id: String(r.machine_id),
