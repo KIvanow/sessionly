@@ -9,7 +9,7 @@ import type { Upload } from "@sessionly/schema";
 import { asKeptVersion } from "./kept-version.ts";
 import { SEEN_AT } from "./seen-at.ts";
 import { CHECKPOINT_BASIS, COUNTED_ON, mergeOutcomes, ofBasis, storedNow } from "./sessions.ts";
-import { FROM_ROOT, GOES_UP, OUTSIDE_REPO } from "./within-repo.ts";
+import { FILE_COUNTS, FROM_ROOT, GOES_UP, OUTSIDE_REPO, REWRITE_FIGURES } from "./within-repo.ts";
 
 /** Anything a statement can be sent to. */
 export interface Queryable {
@@ -1779,7 +1779,7 @@ export function keepWithinRepository(db: Db, atOnce = 50): Promise<{ read: numbe
  * anything out of the payload `p`, as SQL that reads it in the database:
  * true for one with a path outside the repository or with a `..` in it,
  * of a home directory kept in git, of a session in no repository that
- * names a file, run from the root of the file system, or with a checkpoint
+ * names a file or counts one, run from the root of the file system, or with a checkpoint
  * of before `CHECKPOINT_BASIS`. False only where nothing would be. `re` are
  * the parameters holding `OUTSIDE_REPO`, `GOES_UP` (within-repo.ts) and
  * `FROM_ROOT`.
@@ -1793,9 +1793,13 @@ function mayTakeOut(p: string, [outside, goesUp, fromRoot]: string[]): string {
   const cloud = `(${p} #>> '{session,runtime,kind}' = 'cloud' OR ${p} #>> '{session,machine_id}' = 'cloud')`;
   const home = `coalesce(${p} #> '{session,repo,root}' = '"~"'::jsonb AND NOT coalesce(${cloud}, false), false)`;
   const repository = `(coalesce(${text(`${p} #> '{session,repo,root}'`)}, '') <> '' OR coalesce(${text(`${p} #> '{session,repo,remote}'`)}, '') <> '')`;
+  // A figure it counts again: one that is a number other than 0.
+  const counted = (of: string, names: readonly string[]) =>
+    `(${names.map((name) => `CASE WHEN jsonb_typeof(${p} #> '{${of},${name}}') = 'number' THEN (${p} #>> '{${of},${name}}')::numeric <> 0 ELSE false END`).join(" OR ")})`;
   return `(${home} OR NOT ${repository} AND (
       jsonb_array_length(${list("{session,files}")}) > 0 OR jsonb_array_length(${list("{session,instruction_files}")}) > 0
       OR jsonb_array_length(${list("{rewrite,files}")}) > 0 OR jsonb_array_length(${list("{lines}")}) > 0
+      OR ${counted("session,counts", FILE_COUNTS)} OR ${counted("rewrite", REWRITE_FIGURES)} OR jsonb_array_length(${list("{checkpoints}")}) > 0
       OR ${any("{session,tool_calls}", "coalesce(x->'file_path', 'null'::jsonb) <> 'null'::jsonb")})
     OR ${any("{session,files}", `NOT ${ours("x->'path'")}`)}
     OR ${any("{session,tool_calls}", `NOT ${ours("x->'file_path'")}`)}

@@ -63,7 +63,8 @@ Before a record leaves the machine:
   a pull request. Those of a path from the root of the file system are not kept. A server reads
   a path that goes above the repository partway (`a/../../x`) as text, not on the disk, as
   outside it, and keeps no file, line hash or rewrite figure of a session in no repository,
-  whatever its paths. What a server
+  nor a count of files changed or lines, whatever its paths, and whether it lists its files or
+  only their counts. What a server
   stored before it did so is made the same once it has started, a few sessions at a time;
   until it has come to a session, what the dashboard shows of it leaves those files out. What
   a server from before it stores while the two run side by side is made the same within the hour.

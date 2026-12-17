@@ -67,6 +67,10 @@ const n = (value: unknown): number => (typeof value === "number" && Number.isFin
 export const inCloud = (s: { runtime?: { kind?: unknown } | null; machine_id?: unknown }): boolean =>
   s.runtime?.kind === "cloud" || s.machine_id === "cloud";
 
+/** The counts of a session made of its files, and the figures of its rewrite measurement: `withinRepository` counts them again. */
+export const FILE_COUNTS = ["files_read", "files_changed", "lines_added", "lines_removed"] as const;
+export const REWRITE_FIGURES = ["files_measured", "files_rewritten", "lines_added", "lines_surviving"] as const;
+
 /** A list an upload holds, or none: a payload an older server stored may hold anything in its place. */
 const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? value : []);
 
@@ -85,7 +89,9 @@ const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? 
  * A home directory kept in git (an older collector sent it as a repository
  * at `~`) is no repository, and its files none of one; but a cloud
  * sandbox's home directory is its checkout when the collector sends `~`, and
- * that is one. A session in no repository has no files of one. Applied to an upload
+ * that is one. A session in no repository has no files of one, nor counts,
+ * rewrite figures or checkpoints made of them, whether it lists its files
+ * or not. Applied to an upload
  * as it is stored, and to the sessions stored before (`keepWithinRepository`
  * in db.ts).
  */
@@ -104,7 +110,9 @@ export function withinRepository(upload: Upload): Upload {
 
   const files = list(s.files);
   const kept = files.filter((f) => inRepo(f?.path));
-  if (kept.length < files.length) {
+  // Of a session in no repository, what was counted of files is of none, though it lists none (an older collector's).
+  const counted = (of: unknown, names: readonly string[]) => names.some((name) => n((of as Record<string, unknown> | null | undefined)?.[name]) !== 0);
+  if (kept.length < files.length || (!repository && counted(s.counts, FILE_COUNTS))) {
     session.files = kept;
     session.counts = {
       ...s.counts,
@@ -125,7 +133,7 @@ export function withinRepository(upload: Upload): Upload {
   const rewrite = upload.rewrite;
   const measured = list(rewrite?.files);
   const left = measured.filter((f) => inRepo(f?.path));
-  if (rewrite && left.length < measured.length) {
+  if (rewrite && (left.length < measured.length || (!repository && counted(rewrite, REWRITE_FIGURES)))) {
     out.rewrite = {
       ...rewrite,
       files: left,
@@ -136,6 +144,7 @@ export function withinRepository(upload: Upload): Upload {
     };
     delete out.checkpoints;
   }
+  if (!repository && list(upload.checkpoints).length > 0) delete out.checkpoints;
   if (Array.isArray(upload.lines)) {
     const lines = repository ? upload.lines.filter((l) => !fromRoot(l?.path)) : [];
     if (lines.length < upload.lines.length) out.lines = lines;

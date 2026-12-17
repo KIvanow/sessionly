@@ -67,6 +67,53 @@ test("a session in no repository has no file of one, whatever its paths are", ()
   assert.equal(kept.session!.cwd, "~/notes");
 });
 
+test("a session in no repository counts no file and no rewrite, though it lists none, and one in a repository keeps what it said", async (t) => {
+  const measured_at = "2026-11-17T10:30:00Z";
+  const figures = {
+    session: { cwd: "~/notes", counts: { prompts: 2, files_read: 1, files_changed: 2, lines_added: 30, lines_removed: 4 } },
+    rewrite: { measured_at, files_measured: 2, files_rewritten: 1, lines_added: 30, lines_surviving: 10 },
+    checkpoints: [{ checkpoint: "1d", added: 30, surviving: 10 }],
+  };
+  for (const files of [undefined, []]) {
+    const sent = {
+      schema_version: 1,
+      session: { ...figures.session, repo: null, ...(files ? { files } : {}) },
+      rewrite: { ...figures.rewrite, ...(files ? { files } : {}) },
+      checkpoints: figures.checkpoints,
+    } as any;
+    const kept = withinRepository(sent);
+    assert.deepEqual(kept.session!.counts, { prompts: 2, files_read: 0, files_changed: 0, lines_added: 0, lines_removed: 0 }, String(files));
+    assert.deepEqual(kept.rewrite, { measured_at, files: [], files_measured: 0, files_rewritten: 0, lines_added: 0, lines_surviving: 0 }, String(files));
+    assert.equal(kept.checkpoints, undefined);
+  }
+  // An older collector's figures with no files listed, of a repository: what it said.
+  const inRepo = { schema_version: 1, session: { ...figures.session, repo: { root: "~/src/web", remote: null, branch: null } }, rewrite: figures.rewrite, checkpoints: figures.checkpoints } as any;
+  assert.deepEqual(withinRepository(inRepo), inRepo);
+
+  // Stored before: the database finds it has something to take out, and its columns are counted again.
+  const db = await testDb();
+  t.after(() => db.close());
+  await db.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, files_changed, lines_added, lines_removed,
+                           rw_files_measured, rw_files_rewritten, rw_lines_added, rw_lines_surviving, payload)
+     VALUES ('default', 'm1', 'claude-code', 'counted', 'ann@example.com', 'metadata', 2, 30, 4, 2, 1, 30, 10, $1::jsonb),
+            ('default', 'm1', 'claude-code', 'in-repo', 'ann@example.com', 'metadata', 2, 30, 4, 2, 1, 30, 10, $2::jsonb)`,
+    [JSON.stringify({ session: figures.session, rewrite: figures.rewrite }), JSON.stringify({ session: inRepo.session, rewrite: figures.rewrite })],
+  );
+  assert.deepEqual(await keepWithinRepository(db), { read: 2, failed: 0 });
+  const rows = await db.query<any>(
+    `SELECT session_id, files_changed, lines_added, lines_removed, rw_files_measured, rw_files_rewritten, rw_lines_added, rw_lines_surviving
+     FROM sessions ORDER BY session_id`,
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.session_id, ...Object.values(r).slice(1).map(Number)]),
+    [
+      ["counted", 0, 0, 0, 0, 0, 0, 0],
+      ["in-repo", 2, 30, 4, 2, 1, 30, 10],
+    ],
+  );
+});
+
 test("a cloud sandbox whose home directory is its checkout is a repository, and a person's home directory kept in git none", () => {
   const at = (more: object) =>
     ({ schema_version: 1, session: { repo: { root: "~", remote: "github.com/acme/web", branch: "work" }, files: [{ path: "src/a.ts", writes: 1 }], ...more } }) as any;
