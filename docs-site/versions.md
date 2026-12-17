@@ -58,7 +58,9 @@ How to read it:
 - **The version is the one a session started on**, and a machine is on the version of its last
   session that names one.
 - **A filter changes the answer, not only the list.** Standings are worked out from the sessions
-  the filters leave, so a shorter period can leave nothing older to be behind.
+  the filters leave. The period is the exception: which versions there are, and when each was
+  first seen, are worked out over 30 days at least, so over 7 days a version first seen two
+  weeks ago has been there to take for two weeks.
 - **A release candidate is behind its release.** A version from before a release (`-rc.1`,
   `-alpha.2`) is measured against every version after it; a release only against later
   releases. A commit or a date at the end (`2025.09.18-7ae6800`) names a build: the version is

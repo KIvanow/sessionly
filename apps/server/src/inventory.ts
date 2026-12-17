@@ -25,6 +25,8 @@ import { compareVersions, isPrerelease, parseVersion, type Parsed } from "./vers
  */
 export const GRACE_DAYS = 7;
 export const INACTIVE_DAYS = 30;
+/** The shortest time the versions there are, and when each was first seen, are told over, whatever the period asked for. */
+export const LADDER_DAYS = 30;
 export const EVENTS = { limit: 50, most: 500 };
 
 const DAY_MS = 86_400_000;
@@ -99,12 +101,19 @@ export async function inventory(
   options: { graceDays: number; inactiveDays: number; eventsLimit: number },
 ): Promise<Inventory> {
   const { sql, params } = where(viewer, filters);
-  const rows = await db.query<Record<string, unknown>>(
-    `SELECT source, owner_email, machine_id, NOT (${LOCAL}) AS cloud, agent_version AS version,
-            count(*) AS sessions, min(${SEEN}) AS first_seen, max(${SEEN}) AS last_seen, max(${ACTIVE}) AS last_active
-     FROM sessions ${sql} AND agent_version IS NOT NULL GROUP BY 1, 2, 3, 4, 5`,
-    params,
-  );
+  const seenIn = (of: { sql: string; params: unknown[] }) =>
+    db.query<Record<string, unknown>>(
+      `SELECT source, owner_email, machine_id, NOT (${LOCAL}) AS cloud, agent_version AS version,
+              count(*) AS sessions, min(${SEEN}) AS first_seen, max(${SEEN}) AS last_seen, max(${ACTIVE}) AS last_active
+       FROM sessions ${of.sql} AND agent_version IS NOT NULL GROUP BY 1, 2, 3, 4, 5`,
+      of.params,
+    );
+  const rows = await seenIn({ sql, params });
+  // The versions there are, and when each was first seen, over no shorter a time than `LADDER_DAYS` and
+  // the grace: over a week, a version first seen before it would else be first seen in it, and only just.
+  const from = Date.now() - Math.max(LADDER_DAYS, options.graceDays + 1) * DAY_MS;
+  const longer = filters.since !== undefined && Date.parse(filters.since) > from;
+  const ladderRows = longer ? await seenIn(where(viewer, { ...filters, since: new Date(from).toISOString() })) : rows;
   const [pending] = await db.query<{ n: unknown }>(
     `SELECT count(*) AS n FROM sessions ${sql} AND agent_version IS NULL`,
     params,
@@ -143,7 +152,7 @@ export async function inventory(
      ORDER BY m.owner_email, m.machine_id, m.last_seen_at DESC, t.created_at DESC`,
     [db.orgId],
   );
-  const seen: Seen[] = rows.map((row) => ({
+  const seenOf = (row: Record<string, unknown>): Seen => ({
     agent: String(row.source),
     owner_email: String(row.owner_email),
     machine_id: String(row.machine_id),
@@ -153,7 +162,8 @@ export async function inventory(
     first_seen: time(row.first_seen),
     last_seen: time(row.last_seen),
     last_active: time(row.last_active),
-  }));
+  });
+  const seen = rows.map(seenOf);
   const now = new Date();
   return {
     generated_at: now.toISOString(),
@@ -163,6 +173,7 @@ export async function inventory(
     ...inventoryOf(seen, {
       ...options,
       now,
+      ladderOf: longer ? ladderRows.map(seenOf) : seen,
       names: new Map(named.map((r) => [JSON.stringify([r.owner_email, r.machine_id]), r.name])),
       current: new Map(current.map((r) => [installKey(r.owner_email, r.machine_id, r.source, r.cloud === true), String(r.version)])),
       previous: new Map(last.map((r) => [installKey(r.owner_email, r.machine_id, r.source, false), change(r)])),
@@ -224,6 +235,8 @@ function inventoryOf(
     names: Map<string, string>;
     current: Map<string, string>;
     previous: Map<string, Change>;
+    /** What the versions there are, and when each was first seen, are told from: `seen` over a longer time, or `seen`. */
+    ladderOf: Seen[];
   },
 ): Pick<Inventory, "agents" | "machines"> {
   const read = new Map<string, Parsed | null>();
@@ -233,14 +246,18 @@ function inventoryOf(
   };
   const byAgent = new Map<string, Seen[]>();
   for (const s of seen) into(byAgent, s.agent, s);
+  const ladderByAgent = new Map<string, Seen[]>();
+  for (const s of options.ladderOf) into(ladderByAgent, s.agent, s);
 
   const ladders = new Map<string, Ladder>();
   const agents: InventoryAgent[] = [...byAgent].sort(([a], [b]) => (a < b ? -1 : 1)).map(([agent, of]) => {
     const byVersion = new Map<string, Seen[]>();
     for (const s of of) if (s.version !== "") into(byVersion, s.version, s);
+    const ladderVersions = new Map<string, Seen[]>();
+    for (const s of ladderByAgent.get(agent) ?? of) if (s.version !== "") into(ladderVersions, s.version, s);
     // Of cloud sessions too: a version a platform ran is one there is.
     const rungs: Ladder = [];
-    for (const [text, on] of byVersion) {
+    for (const [text, on] of ladderVersions) {
       const version = parsed(text);
       if (!version) continue;
       const same = rungs.find((rung) => compareVersions(rung.version, version) === 0);
