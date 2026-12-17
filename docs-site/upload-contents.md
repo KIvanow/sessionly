@@ -40,7 +40,8 @@ Before a record leaves the machine:
   (`wt`, `web`): the remote, when there is one, still names the repository. With no remote,
   the name is followed by the first six hex digits of the SHA-256 of the folder's full path
   (`wt-9d1964` for `/tmp/a/wt`), so that two checkouts of one name in two places are two
-  repositories, not one. Stopping a
+  repositories, not one. A folder named `~` (`/srv/~`) is always sent that way (`~-0e38c3`),
+  remote or not, never as `~`, which reads as the home directory. Stopping a
   repository on your machine still goes by its full path (see
   [Stopping a repository](uploading.md#stopping-a-repository)).
 - **A cloud session's are sent as they are** (`/workspace`, `/tmp/notes`, and `~/…` under the

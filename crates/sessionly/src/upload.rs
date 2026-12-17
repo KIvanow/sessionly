@@ -366,16 +366,22 @@ fn ran_in(cwd: &str, home: Option<&str>, cloud: bool) -> Option<String> {
 /// directory, and anywhere else by its folder's name (`wt`), but in the
 /// cloud. With no remote (`remote`) to name the repository, the name is
 /// followed by a short hash of where the checkout is (`wt-9d1964`): two
-/// checkouts of one name in two places are two repositories.
+/// checkouts of one name in two places are two repositories. A folder named
+/// `~`, which a server would read as a home directory kept in git, or with
+/// no name (`/`) goes by the hash however it is named.
 fn checkout_of(root: &str, remote: bool, home: Option<&str>, cloud: bool) -> String {
     use sha2::{Digest, Sha256};
     let short = relative_path(root, None, home);
     if cloud || under_home(&short) {
         return short;
     }
-    let path = root.trim_end_matches(['/', '\\']);
+    let path = match root.trim_end_matches(['/', '\\']) {
+        "" => root,
+        path => path,
+    };
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
-    if remote {
+    let nameless = name.is_empty() || name == "~";
+    if remote && !nameless {
         return name.to_string();
     }
     let hash: String = Sha256::digest(path.as_bytes())
@@ -383,7 +389,11 @@ fn checkout_of(root: &str, remote: bool, home: Option<&str>, cloud: bool) -> Str
         .take(3)
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("{name}-{hash}")
+    if name.is_empty() {
+        hash
+    } else {
+        format!("{name}-{hash}")
+    }
 }
 
 /// Whether a path as `relative_path` has it is the home directory or in it.
@@ -906,6 +916,13 @@ mod tests {
             checkout(r"D:\code\web", Some("github.com/acme/web")).root,
             "web"
         );
+        // A folder named `~` is never sent as `~`, which a server reads as a
+        // home directory kept in git; nor one with no name as none.
+        let remote = Some("github.com/acme/web");
+        assert_eq!(checkout("/srv/~", None).root, "~-0e38c3");
+        assert_eq!(checkout("/srv/~", remote).root, "~-0e38c3");
+        assert_eq!(checkout("/", None).root, "8a5eda");
+        assert_eq!(checkout("/", remote).root, "8a5eda");
         assert_eq!(checkout("/home/ann/src/web", None).root, "~/src/web");
         assert_eq!(checkout("/home/ann", None).root, "~");
         // Kept on the machine: as it was.
