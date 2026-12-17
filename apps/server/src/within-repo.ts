@@ -11,10 +11,38 @@ import { REWRITTEN_BELOW, type Upload } from "@sessionly/schema";
  */
 export const OUTSIDE_REPO = "^([/\\\\~]|[A-Za-z]:|\\.\\.([/\\\\]|$))";
 
+/**
+ * A path that has a `..` anywhere in it, as a regular expression that
+ * Postgres reads the same way: it may go above the repository partway
+ * (`a/../../x`), which no regular expression can tell from one that does
+ * not (`a/../b`). What reads stored sessions in SQL leaves both out until
+ * they are made what they would be stored as now, which tells them apart.
+ */
+export const GOES_UP = "(^|[/\\\\])\\.\\.([/\\\\]|$)";
+
 const outside = new RegExp(OUTSIDE_REPO);
 
-/** Whether a path an upload names is outside the session's repository. */
-export const outsideRepo = (path: unknown): boolean => typeof path === "string" && outside.test(path);
+/**
+ * `path` with its `.` and `..` taken out as far as they go, read as text
+ * and not on the disk, with `/` between its parts; or null where it goes
+ * above where it starts: above the repository for a relative path, above
+ * the home directory for one of `~/…`, above the root for any other.
+ */
+export function lexical(path: string): string | null {
+  const slashed = path.replace(/\\/g, "/");
+  const head = /^(\/\/|\/|[A-Za-z]:\/?|~(?:\/|$))?/.exec(slashed)![0];
+  const parts: string[] = [];
+  for (const part of slashed.slice(head.length).split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part !== "..") parts.push(part);
+    else if (parts.length === 0) return null;
+    else parts.pop();
+  }
+  return head + parts.join("/");
+}
+
+/** Whether a path an upload names is outside the session's repository: as it starts, or as it goes on. */
+export const outsideRepo = (path: unknown): boolean => typeof path === "string" && (outside.test(path) || lexical(path) === null);
 
 /**
  * A path from the root of the file system (`/tmp/…`, `C:\…`) or above the
@@ -22,14 +50,22 @@ export const outsideRepo = (path: unknown): boolean => typeof path === "string" 
  * collector sends as `~/…`. Such a path says what one of the home directory
  * does not: a scratch directory's name holds the user's and the repository's.
  */
-const FROM_ROOT = /^([/\\]|[A-Za-z]:|\.\.([/\\]|$))/;
-const fromRoot = (path: unknown): boolean => typeof path === "string" && FROM_ROOT.test(path);
+export const FROM_ROOT = "^([/\\\\]|[A-Za-z]:|\\.\\.([/\\\\]|$))";
+const fromRootStart = new RegExp(FROM_ROOT);
+/** That, or a path that goes above where it starts as it goes on (`~/../bob`, `/srv/web/../../x`). */
+const fromRoot = (path: unknown): boolean => typeof path === "string" && (fromRootStart.test(path) || lexical(path) === null);
 
-/** Whether `path` is the checkout at `root`, or in it. */
-const inCheckout = (path: string, root: unknown): boolean =>
-  typeof root === "string" && root !== "" && (path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`));
+/** Whether `path` is the checkout at `root`, or in it, each read as `lexical` reads it. */
+const inCheckout = (path: string, root: unknown): boolean => {
+  const [at, top] = [lexical(path), typeof root === "string" && root !== "" ? lexical(root) : null];
+  return at !== null && top !== null && top !== "" && (at === top || at.startsWith(top.endsWith("/") ? top : `${top}/`));
+};
 
 const n = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+
+/** Whether a session ran in the cloud: on a platform's sandbox, as its runtime or its machine says. */
+export const inCloud = (s: { runtime?: { kind?: unknown } | null; machine_id?: unknown }): boolean =>
+  s.runtime?.kind === "cloud" || s.machine_id === "cloud";
 
 /** A list an upload holds, or none: a payload an older server stored may hold anything in its place. */
 const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? value : []);
@@ -44,20 +80,27 @@ const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? 
  * out, the counts made of them are counted again from those left, as the
  * collector counts them, and the checkpoints it brings, which are of all the
  * files measured, are left out. Where it ran is kept in the repository's
- * checkout or under the home directory only, as the collector sends it.
+ * checkout or under the home directory only, as the collector sends it, or
+ * of a cloud session as it was sent.
  * A home directory kept in git (an older collector sent it as a repository
- * at `~`) is no repository, and its files none of one. Applied to an upload
+ * at `~`) is no repository, and its files none of one; but a cloud
+ * sandbox's home directory is its checkout when the collector sends `~`, and
+ * that is one. A session in no repository has no files of one. Applied to an upload
  * as it is stored, and to the sessions stored before (`keepWithinRepository`
  * in db.ts).
  */
 export function withinRepository(upload: Upload): Upload {
   const s = upload.session;
   if (!s) return upload;
-  const home = s.repo?.root === "~";
-  const inRepo = (path: unknown) => !home && !outsideRepo(path);
+  // A cloud sandbox's home directory may well be its checkout, which the collector sends as `~` too.
+  const home = s.repo?.root === "~" && !inCloud(s);
+  // A session in no repository has no file of one: a relative path is of wherever it ran (`hello.py`).
+  const repository = !home && Boolean(s.repo?.root || s.repo?.remote);
+  const inRepo = (path: unknown) => repository && !outsideRepo(path);
   const session = { ...s };
   if (home) session.repo = null;
-  if (fromRoot(s.cwd) && !inCheckout(s.cwd as string, s.repo?.root)) session.cwd = null;
+  // A cloud session's as it was sent: a sandbox holds nothing of anyone's, and a folder rule stops it by where it ran.
+  if (!inCloud(s) && fromRoot(s.cwd) && !inCheckout(s.cwd as string, s.repo?.root)) session.cwd = null;
 
   const files = list(s.files);
   const kept = files.filter((f) => inRepo(f?.path));
@@ -94,7 +137,7 @@ export function withinRepository(upload: Upload): Upload {
     delete out.checkpoints;
   }
   if (Array.isArray(upload.lines)) {
-    const lines = upload.lines.filter((l) => !fromRoot(l?.path));
+    const lines = repository ? upload.lines.filter((l) => !fromRoot(l?.path)) : [];
     if (lines.length < upload.lines.length) out.lines = lines;
   }
   return out;

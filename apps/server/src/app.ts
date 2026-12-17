@@ -375,11 +375,13 @@ export function dashboardPolicy(telemetry?: Telemetry | null): string {
  * Reading pull requests takes several statements, whose figures and
  * sessions have to be of one moment: a report stored between two of them
  * would otherwise leave lines of before beside costs of after. So does an
- * inventory, whose machines and changes are read apart, and a comparison,
- * whose groups and cohort are.
+ * inventory, whose machines and changes are read apart, a comparison,
+ * whose groups and cohort are, and a summary, whose groups, the days they
+ * were spent on (by day) and total are.
  */
 const readsAsOne = (method: string, path: string): boolean =>
-  method === "GET" && (/\/prs(?:\/[a-z]+){0,2}$/.test(path) || path === "/api/v1/inventory" || path === "/api/v1/compare");
+  method === "GET" &&
+  (/\/prs(?:\/[a-z]+){0,2}$/.test(path) || path === "/api/v1/inventory" || path === "/api/v1/compare" || path === "/api/v1/summary");
 
 /** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
 const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci|\/comment)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy|\/stale)$/ };

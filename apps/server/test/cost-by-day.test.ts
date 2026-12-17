@@ -23,7 +23,13 @@ const days = (of: Db, where = "") =>
 const ODD: [id: string, sent: unknown, kept: unknown][] = [
   ["two", [{ day: "2026-11-20", usd: 1.5 }, { day: "2026-11-21", usd: 3 }], { "2026-11-20": 1.5, "2026-11-21": 3 }],
   ["twice", [{ day: "2026-11-20", usd: 1 }, { day: "2026-11-20", usd: 0.5 }], { "2026-11-20": 1.5 }],
-  ["nothing-spent", [{ day: "2026-11-20", usd: 0 }], { "2026-11-20": 0 }],
+  // A day nothing was spent on is none of its days.
+  ["nothing-spent", [{ day: "2026-11-20", usd: 0 }], {}],
+  ["nothing-spent-on-one", [{ day: "2026-11-20", usd: 2 }, { day: "2026-11-21", usd: 0 }], { "2026-11-20": 2 }],
+  ["leap-day", [{ day: "2028-02-29", usd: 1 }], { "2028-02-29": 1 }],
+  ["no-such-day", [{ day: "2026-02-31", usd: 1 }], {}],
+  ["not-a-leap-year", [{ day: "2026-02-29", usd: 1 }], {}],
+  ["thirty-days", [{ day: "2026-11-30", usd: 1 }, { day: "2026-11-31", usd: 1 }], {}],
   ["none", [], {}],
   ["not-a-list", { "2026-11-20": 1 }, {}],
   ["no-amount", [{ day: "2026-11-20" }], {}],
@@ -56,6 +62,15 @@ test("what a session spent on each day is kept beside its payload, and nothing w
   assert.deepEqual(await readCostByDay(db, 2), { read: ODD.length + 2, failed: 0 });
   assert.deepEqual(await days(db, `WHERE machine_id = 'm1'`), kept);
   assert.deepEqual(await readCostByDay(db), { read: 0, failed: 0 });
+});
+
+test("a summary's groups, the days they were spent on and its total are read as of one moment", async () => {
+  const asked: (boolean | undefined)[] = [];
+  const watched: Db = { ...db, asOrg: (org, fn, options) => (asked.push(options?.snapshot), db.asOrg(org, fn, options)) };
+  const token = await tokenFor(db, { email: "boss@example.com", role: "admin" });
+  const response = await createApp(watched).request("/api/v1/summary?by=day", { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(asked, [true]);
 });
 
 test("sessions from before what they spent on each day was kept are of the day they started until it is read", async (t) => {

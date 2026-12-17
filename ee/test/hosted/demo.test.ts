@@ -58,6 +58,7 @@ function session(id: string, remote: string, lines: number[] = [1, 2, 3]) {
       schema_version: 1,
       source: "claude-code",
       machine_id: "m1",
+      collector_version: "0.14.0",
       session_id: id,
       content: "previews",
       title: "SECRET the title says what was asked",
@@ -68,7 +69,7 @@ function session(id: string, remote: string, lines: number[] = [1, 2, 3]) {
       cwd: "/home/ann/SECRET-client/web",
       repo: { root: "/home/ann/SECRET-client/web", remote, branch: "work" },
       models: ["claude-opus-5-5"],
-      cost: { total_usd: 6, source: "recorded" },
+      cost: { total_usd: 6, source: "recorded", by_branch: [{ branch: "SECRET-branch", usd: 6 }], by_day: [{ day: "2026-11-10", usd: 6, note: "SECRET" } as never] },
       counts: { prompts: 1, tool_calls: 2, files_changed: 2, lines_added: 3 },
       prompts: [
         { prompt_id: "p1", at: "2026-11-10T09:00:00Z", ended_at: "2026-11-10T09:30:00Z", outcome: "completed", error: "SECRET error", text: { sha256: "a".repeat(64), chars: 31, preview: "SECRET here is my token sly_abc" } },
@@ -171,7 +172,7 @@ test("a session as it is shown holds nothing that was typed or run, and nothing 
   // who, when, with what and for how much stay
   assert.deepEqual(
     [s.user, s.models, s.cost, s.repo, s.content, s.title, s.cwd],
-    [{ name: "Ann", email: "ann@example.com" }, ["claude-opus-5-5"], { total_usd: 6, source: "recorded" }, { remote: REPO, branch: null }, "metadata", null, null],
+    [{ name: "Ann", email: "ann@example.com" }, ["claude-opus-5-5"], { total_usd: 6, source: "recorded", by_day: [{ day: "2026-11-10", usd: 6 }] }, { remote: REPO, branch: null }, "metadata", null, null],
   );
   assert.deepEqual(s.prompts, [{ prompt_id: "p1", at: "2026-11-10T09:00:00Z", ended_at: "2026-11-10T09:30:00Z", outcome: "completed" }]);
   assert.deepEqual(s.tool_calls!.map((t: any) => [t.tool, t.status, t.file_path]), [["Edit", "ok", "src/a.ts"], ["Bash", "failed", null], ["Skill", "ok", null], ["Skill", "ok", null]]);
@@ -356,7 +357,16 @@ test("one repository's sessions are copied into another organisation, and copied
   const keptAt = async (token: string) => (await call(token, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.kept_7d;
   assert.deepEqual(await keptAt(demo.admin), { lines_added: 6, lines_surviving: 4, sessions_reached: 2, sessions_total: 2 });
   assert.deepEqual(await keptAt(demo.admin), await keptAt(work.admin));
-  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.checkpoints, session("s1", REPO).checkpoints);
+  // as measured by a collector from 0.14.0, which the server says it was (`basis`)
+  const onBasis = session("s1", REPO).checkpoints.map((c) => ({ ...c, basis: 2 }));
+  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.checkpoints, onBasis);
+  // uploaded again by an older collector, which brings none: those kept stay, and are copied
+  const older = session("s2", REPO, [4, 5]);
+  older.session.collector_version = "0.13.2";
+  delete (older as { checkpoints?: unknown }).checkpoints;
+  assert.equal((await put(older)).status, 200);
+  await copy();
+  assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s2")).body.upload.checkpoints, onBasis);
   assert.deepEqual((await call(demo.admin, "GET", "/sessions/m1/claude-code/s1")).body.upload.outcomes, session("s1", REPO).outcomes);
   assert.deepEqual((await call(demo.admin, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.outcomes_7d, (await call(work.admin, "GET", `/summary?by=tool&repo_is=${encodeURIComponent(REPO)}`)).body.total.outcomes_7d);
   const pull = (await call(demo.admin, "GET", `/prs/detail?repo=${REPO}&number=1`)).body;

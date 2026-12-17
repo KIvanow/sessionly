@@ -55,12 +55,18 @@ Before a record leaves the machine:
   Those of a path from the root of the file system, or one that goes above the home directory,
   are not. A session in no repository is sent with no files, tool call paths, instruction
   files, rewrite figures or line hashes, however its agent named them (`hello.py`), and a home
-  directory kept in git is no repository. A server stores an upload from an earlier
-  Sessionly the same way, working directory too, but for its line hashes under the home
+  directory kept in git is no repository (a cloud sandbox's home directory that is its
+  checkout is: it is sent as `~`). A server stores an upload from an earlier
+  Sessionly the same way, working directory too (but for a cloud session's, kept as it was
+  sent), but for its line hashes under the home
   directory (`~/…`): they are not shown, and are how a worktree's copy of a file is matched to
-  a pull request. Those of a path from the root of the file system are not kept. What a server
+  a pull request. Those of a path from the root of the file system are not kept. A server reads
+  a path that goes above the repository partway (`a/../../x`) as text, not on the disk, as
+  outside it, and keeps no file, line hash or rewrite figure of a session in no repository,
+  whatever its paths. What a server
   stored before it did so is made the same once it has started, a few sessions at a time;
-  until it has come to a session, what the dashboard shows of it leaves those files out.
+  until it has come to a session, what the dashboard shows of it leaves those files out. What
+  a server from before it stores while the two run side by side is made the same within the hour.
 - **A file in another worktree of the repository is the repository's file:** one an agent
   edited in a worktree of its own (in a scratch directory, `.claude/worktrees/<name>`,
     anywhere) is sent by its path in the repository, as a pull request names it. Which

@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { REWRITTEN_BELOW } from "@sessionly/schema";
 import { createApp } from "../src/app.ts";
-import { keepWithinRepository, migrationAt, openDb } from "../src/db.ts";
+import { keepWithinRepository, migrationAt, openDb, type Db, type Queryable } from "../src/db.ts";
 import { outsideRepo, withinRepository } from "../src/within-repo.ts";
-import { testDbUrl, tokenFor } from "./helpers.ts";
+import { testDb, testDbUrl, tokenFor } from "./helpers.ts";
 
 test("a path from the home directory, the root of the file system or above the repository is outside it", () => {
   for (const path of ["/tmp/attr.kggm/github.diff", "~/notes.md", "~", "C:\\Users\\ann\\a.rs", "c:/a.rs", "\\\\server\\share\\a", "..", "../client/x.ts", "..\\client\\x.ts"]) {
@@ -18,6 +18,126 @@ test("a path from the home directory, the root of the file system or above the r
   for (const path of ["src/a.rs", ".", "CLAUDE.md", ".claude/worktrees/x/a.rs", "a~b", "..rc", "...", "a/../b.rs", null, undefined, 4]) {
     assert.equal(outsideRepo(path), false, String(path));
   }
+});
+
+test("a path that goes above the repository partway is outside it, read without the disk", () => {
+  for (const path of ["a/../../secret.txt", "./../x", "src/./../../x", "a\\..\\..\\x", "a/b/../../../x", "./..", "a/../.."]) {
+    assert.equal(outsideRepo(path), true, path);
+  }
+  for (const path of ["a/../b.rs", "./src/a.rs", "a/b/../../c.rs", "a/..", "./."]) {
+    assert.equal(outsideRepo(path), false, path);
+  }
+  const ran = (cwd: string, root: string | null) =>
+    withinRepository({ schema_version: 1, session: { cwd, repo: root === null ? null : { root, remote: null, branch: null } } } as any).session!.cwd;
+  assert.equal(ran("/srv/web/../private", "/srv/web"), null);
+  assert.equal(ran("/srv/web/./../web-old", "/srv/web"), null);
+  assert.equal(ran("/srv/web/a/../b", "/srv/web"), "/srv/web/a/../b");
+  assert.equal(ran("~/..", null), null);
+  assert.equal(ran("~/../bob/web", "~/src/web"), null);
+  assert.equal(ran("~/src/../notes", null), "~/src/../notes");
+  const lines = (...paths: string[]) => paths.map((path) => ({ path, model: null, hashes: ["0102030405060708"] }));
+  const sent = { schema_version: 1, session: { repo: { root: "~/src/web", remote: null, branch: null } }, lines: lines("src/a.ts", "src/../../x.ts", "~/src/web-wt/../../../etc/a.ts") } as any;
+  assert.deepEqual(withinRepository(sent).lines, lines("src/a.ts"));
+});
+
+test("a session in no repository has no file of one, whatever its paths are", () => {
+  const sent = {
+    schema_version: 1,
+    session: {
+      repo: null,
+      cwd: "~/notes",
+      counts: { files_read: 1, files_changed: 1, lines_added: 3, lines_removed: 0 },
+      files: [{ path: "hello.py", reads: 1, writes: 1, lines_added: 3 }],
+      tool_calls: [{ tool_use_id: "t1", tool: "Write", file_path: "hello.py" }],
+      instruction_files: ["AGENTS.md"],
+    },
+    rewrite: { files_measured: 1, files_rewritten: 0, lines_added: 3, lines_surviving: 3, files: [{ path: "hello.py", lines_added: 3, lines_surviving: 3, exists: true }] },
+    checkpoints: [{ checkpoint: "1d", added: 3, surviving: 3 }],
+    lines: [{ path: "hello.py", model: null, hashes: ["0102030405060708"] }],
+  } as any;
+  const kept = withinRepository(sent);
+  assert.deepEqual(kept.session!.files, []);
+  assert.deepEqual(kept.session!.counts, { files_read: 0, files_changed: 0, lines_added: 0, lines_removed: 0 });
+  assert.deepEqual(kept.session!.tool_calls, [{ tool_use_id: "t1", tool: "Write", file_path: null }]);
+  assert.deepEqual(kept.session!.instruction_files, []);
+  assert.deepEqual([kept.rewrite!.files, kept.rewrite!.files_measured, kept.rewrite!.lines_added], [[], 0, 0]);
+  assert.equal(kept.checkpoints, undefined);
+  assert.deepEqual(kept.lines, []);
+  // Where it ran keeps its own rule.
+  assert.equal(kept.session!.cwd, "~/notes");
+});
+
+test("a cloud sandbox whose home directory is its checkout is a repository, and a person's home directory kept in git none", () => {
+  const at = (more: object) =>
+    ({ schema_version: 1, session: { repo: { root: "~", remote: "github.com/acme/web", branch: "work" }, files: [{ path: "src/a.ts", writes: 1 }], ...more } }) as any;
+  for (const cloud of [{ runtime: { kind: "cloud", id: "cse_1" } }, { machine_id: "cloud" }]) {
+    const kept = withinRepository(at(cloud)).session!;
+    assert.deepEqual([kept.repo?.root, kept.files!.map((f) => f.path)], ["~", ["src/a.ts"]], JSON.stringify(cloud));
+  }
+  const person = withinRepository(at({ machine_id: "m1", runtime: null })).session!;
+  assert.deepEqual([person.repo, person.files], [null, []]);
+});
+
+test("sessions stored before with nothing to take out are told so without their payloads read, and the rest one at a time", async (t) => {
+  const db = await testDb();
+  t.after(() => db.close());
+  const repo = { root: "~/src/web", remote: "github.com/acme/web", branch: "main" };
+  const rows: [string, unknown][] = [
+    ["clean", { session: { repo, cwd: "~/src/web", files: [{ path: "src/a.ts", writes: 1 }], tool_calls: [{ tool: "Edit", file_path: "src/a.ts" }, { tool: "Bash" }], instruction_files: ["CLAUDE.md"] }, lines: [{ path: "~/src/web-wt/src/a.ts", hashes: [] }] }],
+    ["nowhere", { session: { cwd: "~/Downloads", files: [] } }],
+    ["sandbox", { session: { runtime: { kind: "cloud" }, repo: { root: "~", remote: "github.com/acme/web" }, files: [{ path: "src/a.ts", writes: 1 }] } }],
+    ["on-basis", { session: { repo }, checkpoints: [{ checkpoint: "1d", added: 1, surviving: 1, basis: 2 }] }],
+    ["scratch", { session: { repo, files: [{ path: "/tmp/x.md", writes: 1 }] } }],
+    ["up", { session: { repo, files: [{ path: "src/../../x.md", writes: 1 }] } }],
+    ["home", { session: { repo: { root: "~" }, files: [] } }],
+    ["no-repo-file", { session: { files: [{ path: "hello.py", writes: 1 }] } }],
+    ["old-checkpoint", { session: { repo }, checkpoints: [{ checkpoint: "1d", added: 1, surviving: 1 }] }],
+    ["ran-in-tmp", { session: { repo, cwd: "/tmp/scratch" } }],
+  ];
+  for (const [id, payload] of rows) {
+    await db.query(
+      `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, payload)
+       VALUES ('default', 'm1', 'claude-code', $1, 'ann@example.com', 'metadata', $2::jsonb)`,
+      [id, JSON.stringify(payload)],
+    );
+  }
+  // Each payload read, as how many came at once.
+  const read: [string, number][] = [];
+  const watch = (q: Queryable): Queryable => ({
+    query: async <T,>(text: string, params?: unknown[]) => {
+      const got = await q.query<T>(text, params);
+      const first = got[0] as Record<string, unknown> | undefined;
+      if (first && "payload" in first) read.push([String((first as any).session_id ?? params?.[3]), got.length]);
+      return got;
+    },
+  });
+  const watched: Db = { ...db, query: watch(db).query, transaction: (fn, options) => db.transaction((tx) => fn(watch(tx)), options) };
+  assert.deepEqual(await keepWithinRepository(watched), { read: rows.length, failed: 0 });
+  assert.deepEqual(read, [["home", 1], ["no-repo-file", 1], ["old-checkpoint", 1], ["ran-in-tmp", 1], ["scratch", 1], ["up", 1]]);
+  const [left] = await db.query<{ n: unknown }>(`SELECT count(*) AS n FROM sessions WHERE paths_checked IS NOT TRUE`);
+  assert.equal(Number(left!.n), 0);
+  const same = await db.query<{ session_id: string; payload: unknown }>(`SELECT session_id, payload FROM sessions ORDER BY session_id`);
+  const now = Object.fromEntries(same.map((r) => [r.session_id, typeof r.payload === "string" ? JSON.parse(r.payload) : r.payload]));
+  for (const id of ["clean", "nowhere", "sandbox", "on-basis"]) assert.deepEqual(now[id], Object.fromEntries(rows)[id], id);
+  for (const id of ["scratch", "up", "home", "no-repo-file", "old-checkpoint", "ran-in-tmp"]) assert.notDeepEqual(now[id], Object.fromEntries(rows)[id], id);
+});
+
+test("where a cloud session ran is kept as it was sent, and a checkout outside the home directory named by its folder is a repository", () => {
+  const ran = (session: object) => withinRepository({ schema_version: 1, session } as any).session!;
+  // A sandbox holds nothing of anyone's, and a folder rule stops a session by where it ran.
+  for (const cloud of [{ runtime: { kind: "cloud" } }, { machine_id: "cloud" }]) {
+    assert.equal(ran({ ...cloud, cwd: "/tmp/notes", repo: null }).cwd, "/tmp/notes", JSON.stringify(cloud));
+    assert.equal(ran({ ...cloud, cwd: "/workspace/../srv", repo: { root: "/workspace", remote: null } }).cwd, "/workspace/../srv");
+  }
+  assert.equal(ran({ machine_id: "m1", cwd: "/tmp/notes", repo: null }).cwd, null);
+  // A collector from 0.14.0 sends a checkout outside the home directory by its folder's last name, and no cwd.
+  const named = {
+    machine_id: "m1", cwd: null, repo: { root: "wt", remote: "github.com/acme/web", branch: "main" },
+    counts: { files_changed: 1 }, files: [{ path: "src/a.ts", writes: 1 }], tool_calls: [{ tool: "Edit", file_path: "src/a.ts" }],
+  };
+  assert.deepEqual(ran(named), named);
+  const alone = { ...named, repo: { root: "web", remote: null, branch: null } };
+  assert.deepEqual(ran(alone), alone);
 });
 
 test("a file is rewritten below the share the collector counts it so at", () => {
@@ -75,6 +195,7 @@ test("sessions stored before are made what they would be stored as now, after th
         { path: "src/a.ts", reads: 1, writes: 1, lines_added: 10, lines_removed: 2 },
         { path: "/tmp/attr.kggm/github.diff", writes: 1, lines_added: 2844, created: true },
         { path: scratch, reads: 1, writes: 1, lines_added: 40 },
+        { path: "src/../../secret.txt", writes: 1 },
       ],
       tool_calls: [
         { tool_use_id: "t1", tool: "Edit", file_path: "src/a.ts" },
@@ -113,7 +234,8 @@ test("sessions stored before are made what they would be stored as now, after th
     rewrite: { files_measured: 1, files_rewritten: 0, lines_added: 5, lines_surviving: 5, files: [{ path: "src/b.ts", lines_added: 5, lines_surviving: 5, exists: true }] },
     checkpoints: [{ checkpoint: "7d", ...checkpoint, added: 5, surviving: 5 }],
   };
-  const loose = { session: { cwd: "~/Downloads/x", counts: { files_changed: 1, lines_added: 3 }, files: [{ path: "~/Downloads/x/a.txt", writes: 1, lines_added: 3 }] } };
+  // A relative path of a session in no repository is of wherever it ran.
+  const loose = { session: { cwd: "~/Downloads/x", counts: { files_changed: 2, lines_added: 4 }, files: [{ path: "~/Downloads/x/a.txt", writes: 1, lines_added: 3 }, { path: "hello.py", writes: 1, lines_added: 1 }] } };
   const home = { session: { repo: { root: "~", remote: null, branch: null }, cwd: "~/projects", counts: { files_changed: 1, lines_added: 4 }, files: [{ path: "projects/a.md", writes: 1, lines_added: 4 }] } };
   await old.query(
     `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, repo, repo_root, cwd,
@@ -136,6 +258,15 @@ test("sessions stored before are made what they would be stored as now, after th
       JSON.stringify(home),
     ],
   );
+  // A cloud sandbox whose home directory is the checkout: the collector sends its root as `~`, and it is a repository.
+  const sandbox = {
+    session: { runtime: { kind: "cloud" }, repo: { root: "~", remote: "github.com/acme/web", branch: "work" }, cwd: "~", counts: { files_changed: 1, lines_added: 1 }, files: [{ path: "src/c.ts", writes: 1, lines_added: 1 }] },
+  };
+  await old.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, runtime, repo, repo_root, cwd, files_changed, lines_added, payload)
+     VALUES ('default', 'cloud', 'claude-code', 'sandbox', 'ann@example.com', 'metadata', 'cloud', 'github.com/acme/web', '~', '~', 1, 1, $1::jsonb)`,
+    [JSON.stringify(sandbox)],
+  );
   await old.close();
   const now = await openDb(url);
   t.after(() => now.close());
@@ -148,8 +279,9 @@ test("sessions stored before are made what they would be stored as now, after th
     [
       ["clean", "github.com/acme/web", "~/src/web", 1, null, 1],
       ["home", null, null, 1, null, 1],
-      ["loose", null, null, 1, null, 1],
-      ["outside", "github.com/acme/web", "~/src/web", 3, null, 3],
+      ["loose", null, null, 1, null, 2],
+      ["outside", "github.com/acme/web", "~/src/web", 3, null, 4],
+      ["sandbox", "github.com/acme/web", "~", 1, null, 1],
     ],
   );
   // Until it is made so, what is read of one leaves out what will be taken out.
@@ -161,10 +293,10 @@ test("sessions stored before are made what they would be stored as now, after th
   assert.deepEqual(shown.session.tool_calls.map((c: any) => c.file_path ?? null), ["src/a.ts", null, null]);
   assert.deepEqual(shown.rewrite.files.map((f: any) => f.path), ["src/a.ts"]);
   assert.deepEqual((await read("/sessions/m1/claude-code/home")).upload.session.files, []);
-  assert.deepEqual((await read("/files")).files.map((f: any) => f.path), ["src/a.ts", "src/b.ts"]);
+  assert.deepEqual((await read("/files")).files.map((f: any) => f.path), ["src/a.ts", "src/b.ts", "src/c.ts"]);
 
   // Some at a time; then none is left, and none is looked at again.
-  assert.deepEqual(await keepWithinRepository(now, 1), { read: 4, failed: 0 });
+  assert.deepEqual(await keepWithinRepository(now, 1), { read: 5, failed: 0 });
   assert.deepEqual(await keepWithinRepository(now), { read: 0, failed: 0 });
   const rows = await now.query<any>(
     `SELECT session_id, repo, repo_root, cwd, files_changed, lines_added, lines_removed, rw_files_measured, rw_files_rewritten,
@@ -195,16 +327,20 @@ test("sessions stored before are made what they would be stored as now, after th
   assert.deepEqual([o.payload.lines, o.hashed_lines], [outside.lines.slice(0, 2), 3]);
   assert.deepEqual([o.cwd, o.payload.session.cwd], [null, null]);
 
-  // Nothing outside: as it was.
+  // Nothing outside: as it was, but for its checkpoint, measured as a collector before 0.14 did, on every file.
   const c = by.clean;
-  assert.deepEqual(c.payload, clean);
-  assert.deepEqual([c.files_changed, c.rw_files_measured, Object.keys(c.checkpoints), c.cwd], [1, 1, ["7d"], "~/src/web"]);
+  const { checkpoints: _, ...cleanNow } = clean;
+  assert.deepEqual(c.payload, cleanNow);
+  assert.deepEqual([c.files_changed, c.rw_files_measured, Object.keys(c.checkpoints), c.cwd], [1, 1, [], "~/src/web"]);
 
   // In no repository: filed under none, with no file of one.
   const l = by.loose;
   assert.deepEqual([l.repo, l.repo_root, l.files_changed, Number(l.lines_added)], [null, null, 0, 0]);
   assert.deepEqual(l.payload.session.files, []);
   // A home directory kept in git is none either.
+  // A cloud sandbox's is its checkout: as it was.
+  const sb = by.sandbox;
+  assert.deepEqual([sb.repo, sb.repo_root, sb.files_changed, sb.payload], ["github.com/acme/web", "~", 1, sandbox]);
   const h = by.home;
   assert.deepEqual([h.repo, h.repo_root, h.files_changed, Number(h.lines_added)], [null, null, 0, 0]);
   assert.equal(h.payload.session.repo, null);
@@ -218,9 +354,31 @@ test("sessions stored before are made what they would be stored as now, after th
      VALUES ('default', 'm1', 'claude-code', 'later', 'ann@example.com', 'metadata', 1, $1::jsonb)`,
     [JSON.stringify({ session: { counts: { files_changed: 1 }, files: [{ path: "../client/a.ts", writes: 1 }] } })],
   );
-  assert.deepEqual(await keepWithinRepository(now), { read: 1, failed: 0 });
+  // And what it keeps of a checkpoint as a collector before 0.14 measured it, beside one this server kept.
+  const onBasis = { added: 5, surviving: 5, measured_at: "2026-11-11T10:30:00Z", age_seconds: 86_400, ended_at: checkpoint.ended_at, basis: 2 };
+  const repo = { root: "~/src/web", remote: "github.com/acme/web", branch: "main" };
+  await now.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, checkpoints, payload) VALUES
+       ('default', 'm1', 'claude-code', 'both', 'ann@example.com', 'metadata', $1::jsonb, $2::jsonb),
+       ('default', 'm1', 'claude-code', 'beside', 'ann@example.com', 'metadata', $1::jsonb, $3::jsonb)`,
+    [
+      JSON.stringify({ "1d": onBasis, "7d": checkpoint }),
+      JSON.stringify({ session: { repo }, checkpoints: [{ checkpoint: "1d", ...onBasis }, { checkpoint: "7d", ...checkpoint }] }),
+      // the payload as this server left it, and the old checkpoint beside it alone
+      JSON.stringify({ session: { repo }, checkpoints: [{ checkpoint: "1d", ...onBasis }] }),
+    ],
+  );
+  assert.deepEqual(await keepWithinRepository(now), { read: 3, failed: 0 });
   const [later] = await now.query<any>(`SELECT files_changed, payload FROM sessions WHERE session_id = 'later'`);
   assert.deepEqual([later.files_changed, json(later.payload).session.files], [0, []]);
+  const kept = await now.query<any>(`SELECT session_id, checkpoints, payload FROM sessions WHERE session_id IN ('both', 'beside') ORDER BY session_id`);
+  assert.deepEqual(
+    kept.map((r) => [r.session_id, json(r.checkpoints), json(r.payload).checkpoints]),
+    [
+      ["beside", { "1d": onBasis }, [{ checkpoint: "1d", ...onBasis }]],
+      ["both", { "1d": onBasis }, [{ checkpoint: "1d", ...onBasis }]],
+    ],
+  );
   const sent = {
     schema_version: 1,
     session: {
@@ -238,4 +396,57 @@ test("sessions stored before are made what they would be stored as now, after th
   const [uploaded] = await now.query<any>(`SELECT files_changed, paths_checked FROM sessions WHERE session_id = 'uploaded'`);
   assert.deepEqual([uploaded.files_changed, uploaded.paths_checked], [1, true]);
   assert.deepEqual(await keepWithinRepository(now), { read: 0, failed: 0 });
+});
+
+test("what a server from before this writes beside it is looked at again, and filed as this one files it", async (t) => {
+  const db = await testDb();
+  t.after(() => db.close());
+  const app = createApp(db);
+  const token = await tokenFor(db, { email: "ann@example.com", role: "member" });
+  const upload = (id: string, more: object = {}) => ({
+    schema_version: 1,
+    session: {
+      schema_version: 1, source: "claude-code", machine_id: "m1", session_id: id, content: "metadata", collector_version: "0.14.0",
+      started_at: "2026-11-10T10:00:00Z", repo: { root: "~/src/web", remote: "github.com/acme/web", branch: "main" },
+      counts: { files_changed: 1 }, files: [{ path: "src/a.ts", writes: 1 }], ...more,
+    },
+  });
+  const put = async (body: object) => {
+    const s = (body as any).session;
+    const response = await app.request(`/api/v1/sessions/${s.machine_id}/${s.source}/${s.session_id}`, {
+      method: "PUT", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200);
+  };
+  const row = async (id: string) =>
+    (await db.query<any>(`SELECT repo, cwd, cost_usd, paths_checked FROM sessions WHERE session_id = $1`, [id]))[0];
+
+  // Stored by this server, first and again: so already.
+  await put(upload("s1"));
+  assert.equal((await row("s1")).paths_checked, true);
+  await put(upload("s1", { files: [{ path: "src/b.ts", writes: 1 }, { path: "/tmp/x.md", writes: 1 }] }));
+  assert.equal((await row("s1")).paths_checked, true);
+  // An older server stores it again, as it was sent: to be looked at again.
+  await db.query(`UPDATE sessions SET payload = $1::jsonb WHERE session_id = 's1'`, [JSON.stringify(upload("s1", { files: [{ path: "/tmp/x.md", writes: 1 }] }))]);
+  assert.equal((await row("s1")).paths_checked, null);
+  assert.deepEqual(await keepWithinRepository(db), { read: 1, failed: 0 });
+  assert.equal((await row("s1")).paths_checked, true);
+  // What else changes of the row leaves it as it was.
+  await db.query(`UPDATE sessions SET title = 'later' WHERE session_id = 's1'`);
+  assert.equal((await row("s1")).paths_checked, true);
+
+  // An older server filed a session in no repository under where it ran, and a partial estimate that priced nothing as $0.00.
+  await db.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, repo, repo_root, cwd, cost_usd, cost_source, payload)
+     VALUES ('default', 'm1', 'claude-code', 'old', 'ann@example.com', 'metadata', '~/Downloads', NULL, '~/Downloads', 0, 'partial_estimate', $1::jsonb)`,
+    [JSON.stringify({ session: { cwd: "~/Downloads", cost: { total_usd: 0, source: "partial_estimate" }, usage: [{ model: "x", requests: 2, estimated_cost_usd: 0 }] } })],
+  );
+  assert.deepEqual(await row("old"), { repo: null, cwd: "~/Downloads", cost_usd: null, paths_checked: null });
+  // A partial estimate that priced something is what it was.
+  await db.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, repo, cwd, cost_usd, cost_source, payload)
+     VALUES ('default', 'm1', 'claude-code', 'priced', 'ann@example.com', 'metadata', 'github.com/acme/web', '~/src/web', 0, 'partial_estimate', $1::jsonb)`,
+    [JSON.stringify({ session: { cost: { total_usd: 0, source: "partial_estimate" }, usage: [{ model: "y", requests: 1, estimated_cost_usd: 0.5 }] } })],
+  );
+  assert.deepEqual(await row("priced"), { repo: "github.com/acme/web", cwd: "~/src/web", cost_usd: 0, paths_checked: null });
 });

@@ -322,6 +322,29 @@ test("an export reads the next page only after its line was asked for", async ()
   assert.equal(calls, 1);
 });
 
+test("a session stored before only its repository's files were is exported as it would be stored now", async () => {
+  await newOrg(db, "org-unchecked", "Unchecked");
+  const payload = {
+    session: {
+      repo: { root: "~/src/web", remote: "github.com/acme/web", branch: "main" },
+      cwd: "/tmp/scratch-ann-web",
+      counts: { files_changed: 2, lines_added: 12 },
+      files: [{ path: "src/a.ts", writes: 1, lines_added: 2 }, { path: "/tmp/attr/github.diff", writes: 1, lines_added: 10 }],
+    },
+  };
+  await db.query(
+    `INSERT INTO sessions (org_id, machine_id, source, session_id, owner_email, content, repo, repo_root, cwd, files_changed, lines_added, payload)
+     VALUES ('org-unchecked', 'm1', 'claude-code', 's1', 'ann@example.com', 'metadata', 'github.com/acme/web', '~/src/web', '/tmp/scratch-ann-web', 2, 12, $1::jsonb)`,
+    [JSON.stringify(payload)],
+  );
+  const lines = [];
+  for await (const l of exportLines((fn) => db.asOrg("org-unchecked", fn), "2026-11-18T00:00:00.000Z")) lines.push(l);
+  const s = lines.find((l) => l.type === "session") as any;
+  const exported = typeof s.payload === "string" ? JSON.parse(s.payload) : s.payload;
+  assert.deepEqual(exported.session.files.map((f: any) => f.path), ["src/a.ts"]);
+  assert.deepEqual([exported.session.cwd, s.cwd, s.files_changed, Number(s.lines_added)], [null, null, 1, 2]);
+  assert.doesNotMatch(JSON.stringify(s), /\/tmp/);
+});
 
 test("removing a person can delete their sessions and nobody else's", async () => {
   await newOrg(db, "org-people", "People");

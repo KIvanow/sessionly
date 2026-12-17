@@ -24,7 +24,8 @@ import type { OrgDb } from "./db.ts";
 import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
 import { SEEN_AT } from "./seen-at.ts";
-import { OUTSIDE_REPO, withinRepository } from "./within-repo.ts";
+import { compareVersions, parseVersion } from "./versions.ts";
+import { GOES_UP, OUTSIDE_REPO, withinRepository } from "./within-repo.ts";
 
 export const UNKNOWN = "(unknown)";
 
@@ -78,8 +79,51 @@ export function ownerOf(upload: Upload, uploader: Principal): string {
 export const CHECKPOINTS = ["1d", "7d", "30d"] as const;
 const AGE_SECONDS: Record<string, number> = { "1d": 86_400, "7d": 7 * 86_400, "30d": 30 * 86_400 };
 
-/** A checkpoint as it is kept: counts and times, and nothing else an upload may carry with one. */
-type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">>;
+/**
+ * A checkpoint as it is kept: counts and times, and nothing else an upload
+ * may carry with one; and `basis`, what it was measured on, which the
+ * server writes (`CHECKPOINT_BASIS`).
+ */
+type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">> & { basis: number };
+
+/**
+ * What a rewrite checkpoint is measured on now: the repository's files
+ * alone, in the checkout of a worktree that is gone, as Sessionly 0.14.0
+ * (`COUNTED_ON`) and after measures it. One measured before, on every file
+ * a session touched (a scratch file in `/tmp` too), is not kept: an age
+ * that is past is not measured again, so it is simply gone. A kept one
+ * without it is of before.
+ */
+export const CHECKPOINT_BASIS = 2;
+
+/** The first collector whose checkpoints are of `CHECKPOINT_BASIS`. */
+export const COUNTED_ON = "0.14.0";
+
+/** Whether a checkpoint, kept or in a payload, is of `CHECKPOINT_BASIS`. */
+export const ofBasis = (c: unknown): boolean =>
+  typeof c === "object" && c !== null && typeof (c as { basis?: unknown }).basis === "number" && (c as { basis: number }).basis >= CHECKPOINT_BASIS;
+
+/** Whether a collector of this version measures checkpoints on `CHECKPOINT_BASIS`. */
+export function measuresOnBasis(collectorVersion: unknown): boolean {
+  const version = typeof collectorVersion === "string" ? parseVersion(collectorVersion) : null;
+  return version !== null && compareVersions(version, parseVersion(COUNTED_ON)!) >= 0;
+}
+
+/**
+ * A payload as it is kept now: of its repository's files alone
+ * (`withinRepository`), and with only the checkpoints of
+ * `CHECKPOINT_BASIS`. What is read of a session stored before, until it is
+ * made so after the server has started (`keepWithinRepository` in db.ts).
+ */
+export function storedNow(payload: Upload): Upload {
+  const out = { ...withinRepository(payload) };
+  if (Array.isArray(out.checkpoints)) {
+    const kept = out.checkpoints.filter(ofBasis);
+    if (kept.length) out.checkpoints = kept;
+    else delete out.checkpoints;
+  }
+  return out;
+}
 
 /**
  * The checkpoints a session has once an upload is stored, by age. The rule
@@ -91,12 +135,16 @@ type Checkpoint = Required<Omit<RewriteCheckpoint, "checkpoint">>;
  * now, kept or brought, is of a session that went on since, and is none; so
  * a session with no end has none. Of what an upload brings, a measurement
  * taken before the session was as old as the age it is for is not taken.
+ * Nor is any of before `CHECKPOINT_BASIS`: one kept without it, or one an
+ * upload of a collector before `COUNTED_ON` brings, but for one a copy
+ * (`copied`) brings that says it is of it.
  */
-export function mergeCheckpoints(kept: unknown, upload: Upload): Record<string, Checkpoint> {
+export function mergeCheckpoints(kept: unknown, upload: Upload, { copied = false }: { copied?: boolean } = {}): Record<string, Checkpoint> {
   const ended = Date.parse(upload.session?.ended_at ?? "");
   const out: Record<string, Checkpoint> = {};
   const take = (name: unknown, c: Partial<Checkpoint> | null | undefined) => {
     if (!CHECKPOINTS.includes(name as never) || !c || out[name as string]) return;
+    if (!ofBasis(c)) return;
     if (timeOf(c.ended_at) !== ended) return;
     const at = timeOf(c.measured_at);
     if (Number.isNaN(at) || at - ended < AGE_SECONDS[name as string]! * 1000) return;
@@ -106,11 +154,18 @@ export function mergeCheckpoints(kept: unknown, upload: Upload): Record<string, 
       measured_at: new Date(at).toISOString(),
       age_seconds: count(c.age_seconds),
       ended_at: new Date(ended).toISOString(),
+      basis: CHECKPOINT_BASIS,
     };
   };
   const before = typeof kept === "string" ? JSON.parse(kept) : kept;
   for (const [name, c] of Object.entries((before ?? {}) as Record<string, Checkpoint>)) take(name, c);
-  for (const c of upload.checkpoints ?? []) take(c.checkpoint, c);
+  // What the collector says of what it measured on is its version: one from before measured on every file.
+  // A copy this server made (`importDemo`) brings what it kept, which says what it was measured on.
+  const onBasis = measuresOnBasis(upload.session?.collector_version);
+  for (const c of Array.isArray(upload.checkpoints) ? upload.checkpoints : []) {
+    if (onBasis) take(c?.checkpoint, { ...c, basis: CHECKPOINT_BASIS });
+    else if (copied) take(c?.checkpoint, c as Partial<Checkpoint>);
+  }
   return out;
 }
 
@@ -306,7 +361,7 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const usage = s.usage ?? [];
   const rewrite = upload.rewrite ?? null;
   // Kept in the payload too, which is what the session's page reads and what a copy is made from (demo.ts).
-  const checkpoints = mergeCheckpoints(existing?.checkpoints, upload);
+  const checkpoints = mergeCheckpoints(existing?.checkpoints, upload, { copied: copy });
   // Those a server from before outcomes kept are in the payload alone until
   // `keepOutcomesFromPayloads` gets to the row, beside those kept here before
   // when it ran beside this one or was gone back to: kept already, by the
@@ -384,7 +439,9 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     // A copy made by `importDemo` (demo.ts). Any other upload of the session makes it its uploader's.
     copied: copy,
     // Of its repository's files only, as made so above: `keepWithinRepository` (db.ts) passes it over.
-    paths_checked: true,
+    // Said as false, which the database keeps as true (`sessions_kept_as_now` in db.ts): a payload
+    // written without it, by a server from before this, is looked at again.
+    paths_checked: false,
   };
   const names = Object.keys(columns);
   const casts: Record<string, string> = {
@@ -398,7 +455,8 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const placeholders = names.map((name, i) => `$${i + 1}${casts[name] ?? ""}`);
   const updates = names
     .filter((name) => !["org_id", "machine_id", "source", "session_id"].includes(name))
-    .map((name) => `${name} = EXCLUDED.${name}`);
+    // As said here, not as the row to insert was kept: that is true already.
+    .map((name) => (name === "paths_checked" ? `${name} = false` : `${name} = EXCLUDED.${name}`));
   // The check above read the row a moment ago. If someone else stored this
   // very session in between, it is theirs: the update is skipped, not won by
   // whoever came last. A copy replaces only a copy.
@@ -788,20 +846,21 @@ const TOTAL_COLUMNS = `
  * `sessions`: the share of its cost of each day it names (`cost_by_day`).
  * Its days are taken only where they can be right: from the day it is seen
  * on (`SEEN_AT`) to the day it was last stored, as a machine's clock that
- * lost its time or is ahead would else put them years away. Else, as for a
- * session that names none or spent nothing it names, all of it is of the
- * day it is seen on.
+ * lost its time or is ahead would else put them years away. A day it
+ * spent nothing on is none of its days, as one a server from before that
+ * kept may name. Else, as for a session that names none or spent nothing
+ * it names, all of it is of the day it is seen on.
  */
 export const SPENT_ON = `CROSS JOIN LATERAL (
     SELECT coalesce(sum((v #>> '{}')::double precision) > 0
                     AND min(k) >= ${GROUP_KEY.day}
                     AND max(k) <= to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), false) AS named,
            sum((v #>> '{}')::double precision) AS usd
-    FROM jsonb_each(coalesce(cost_by_day, '{}'::jsonb)) AS named_days(k, v)
+    FROM jsonb_each(coalesce(cost_by_day, '{}'::jsonb)) AS named_days(k, v) WHERE (v #>> '{}')::double precision > 0
   ) spent_days
   CROSS JOIN LATERAL (
     SELECT k AS day, (v #>> '{}')::double precision / spent_days.usd AS part
-    FROM jsonb_each(cost_by_day) AS named_days(k, v) WHERE spent_days.named
+    FROM jsonb_each(cost_by_day) AS named_days(k, v) WHERE spent_days.named AND (v #>> '{}')::double precision > 0
     UNION ALL
     SELECT ${GROUP_KEY.day}, 1 WHERE NOT spent_days.named
   ) spent_on`;
@@ -1054,7 +1113,7 @@ export async function getSession(
   if (!row || (!seesAll(viewer) && row.owner_email !== viewer.email)) return null;
   const payload = (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as Upload;
   // One stored before, not yet made what it would be stored as now (`keepWithinRepository` in db.ts), is shown as that.
-  const upload = row.paths_checked ? payload : withinRepository(payload);
+  const upload = row.paths_checked ? payload : storedNow(payload);
   return { owner_email: row.owner_email, updated_at: iso(row.updated_at) ?? "", upload };
 }
 
@@ -1069,15 +1128,18 @@ export async function listFiles(
   limit: number,
 ): Promise<{ files: FileRow[]; total: number }> {
   const { sql, params: asked } = where(viewer, filters);
-  // A file outside the repository is none of its files, nor is any of a home directory kept in git. An
-  // upload is stored without them, and those stored before are made so after the server has started
-  // (`keepWithinRepository` in db.ts): until that has come to a session, they are left out here.
-  const params = [...asked, OUTSIDE_REPO];
-  const outside = `$${params.length}`;
-  const and = `${sql} AND coalesce(payload #>> '{session,repo,root}', '') <> '~' AND`;
+  // A file outside the repository is none of its files, nor is any of a home directory kept in git, nor of
+  // a session in no repository. An upload is stored without them, and those stored before are made so
+  // after the server has started (`keepWithinRepository` in db.ts): until that has come to a session,
+  // they are left out here, with any that has a `..` in it, which may go above the repository.
+  const params = [...asked, OUTSIDE_REPO, GOES_UP];
+  const [outside, goesUp] = [`$${params.length - 1}`, `$${params.length}`];
+  const and = `${sql} AND (paths_checked OR ((coalesce(payload #>> '{session,repo,root}', '') <> '~' OR runtime = 'cloud' OR machine_id = 'cloud')
+    AND (coalesce(payload #>> '{session,repo,root}', '') <> '' OR coalesce(payload #>> '{session,repo,remote}', '') <> ''))) AND`;
+  const ours = (path: string) => `(paths_checked OR (${path} !~ ${outside} AND ${path} !~ ${goesUp}))`;
   const changed = `sessions CROSS JOIN LATERAL
     jsonb_array_elements(coalesce(payload->'session'->'files', '[]'::jsonb)) AS f
-    ${and} coalesce((f->>'writes')::double precision, 0) > 0 AND f->>'path' !~ ${outside}`;
+    ${and} coalesce((f->>'writes')::double precision, 0) > 0 AND ${ours("f->>'path'")}`;
   const rows = await db.query(
     `SELECT f->>'path' AS path,
             count(DISTINCT machine_id || '/' || source || '/' || session_id) AS sessions,
@@ -1101,7 +1163,7 @@ export async function listFiles(
             bool_and(coalesce((r->>'exists')::boolean, true)) AS exists_now
      FROM sessions CROSS JOIN LATERAL
        jsonb_array_elements(coalesce(payload->'rewrite'->'files', '[]'::jsonb)) AS r
-     ${and} r->>'path' !~ ${outside} GROUP BY 1`,
+     ${and} ${ours("r->>'path'")} GROUP BY 1`,
     params,
   );
   const rewrite = new Map(measured.map((r) => [String(r.path), r]));

@@ -205,6 +205,23 @@ test("nobody is behind a version that has only just been seen, nor on a machine 
   }
 });
 
+test("over a period of 7 days, a version seen before it has been there to take since it was first seen", async () => {
+  const t = await team("inv-week");
+  await put(t.bob, upload("claude-code", "first", "2.1.302", { days: 20, machine: "m2" }));
+  await put(t.bob, upload("claude-code", "again", "2.1.302", { days: 1, machine: "m2" }));
+  await put(t.ann, upload("claude-code", "older", "2.1.298", { days: 2 }));
+  // Behind whatever the period: 2.1.302 was first seen 20 days ago.
+  for (const period of ["", `?since=${ago(7)}`]) {
+    const of = await inventory(t.admin, period);
+    assert.deepEqual(standings(of), { "ann/m1 claude-code": ["2.1.298", "behind", 1], "bob/m2 claude-code": ["2.1.302", "current", 0] }, period);
+    const agent = of.agents.find((a) => a.agent === "claude-code")!;
+    assert.deepEqual([agent.newest, agent.newest_first_seen], ["2.1.302", ago(20)], period);
+  }
+  // The period still says which sessions are listed.
+  const week = await inventory(t.admin, `?since=${ago(7)}`);
+  assert.deepEqual(install(week, "bob/m2", "claude-code").sessions, 1);
+});
+
 test("a machine is behind once any newer version has been there to take, and in use while a session of it goes on", async () => {
   const t = await team("inv-often");
   // a release every few days: the newest is always new
@@ -669,4 +686,9 @@ test("a session that says no start is seen as it came", async () => {
   await put(t.ann, upload("cursor", "n0", "3.27.22", { days: 3 }));
   const listed = (await call(t.admin, "GET", "/sessions")).body as { sessions: { session_id: string }[] };
   assert.deepEqual(listed.sessions.map((s) => s.session_id), ["n1", "n0"]);
+});
+
+test("the machines a token named are found by the token, as deleting the token looks for them", async () => {
+  const rows = await db.query<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes WHERE tablename = 'machine_tokens'`);
+  assert.ok(rows.some((r) => /\(token_id\)$/.test(r.indexdef)), JSON.stringify(rows));
 });

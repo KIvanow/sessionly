@@ -300,6 +300,19 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   keepingOutcomes();
   setInterval(keepingOutcomes, 60 * 60_000).unref();
 
+  // Sessions a server from before this stored again while it ran beside this one (a rolling upgrade, or
+  // one gone back to): looked at again every hour (`sessions_kept_as_now` in db.ts marks them). One at a time.
+  let checking = false;
+  setInterval(() => {
+    if (checking) return;
+    checking = true;
+    void keepWithinRepository(db)
+      .catch((err) => console.error("taking out files outside sessions' repositories failed:", err))
+      .finally(() => {
+        checking = false;
+      });
+  }, 60 * 60_000).unref();
+
   // Pull requests' sessions kept before what their opening lines still there
   // count as was, or before what each contributed and is charged was, or
   // charged another way than now: weighed and charged now, beside the

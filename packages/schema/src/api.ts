@@ -2023,6 +2023,14 @@ export interface CostlyDay {
   cost_usd: number;
   /** The sessions with a cost figure that spent on it. */
   sessions: number;
+  /**
+   * The sessions counted on it, as choosing it on the cost chart lists them:
+   * those that started on it, with a cost figure or not. 0 for a day spent on
+   * only by sessions that started before it.
+   */
+  started: number;
+  /** Of the sessions that spent on it, the one that spent the most on it, and what it spent on it. */
+  top_session: { machine_id: string; source: string; session_id: string; cost: number };
   /** Some of the day's cost is an estimate. */
   estimated: boolean;
   /** Some of the day's sessions have requests with no price. */
