@@ -175,6 +175,10 @@ const costOf = (c: Cost | null | undefined): Cost | null =>
         unpriced_requests: c.unpriced_requests,
         untracked_usd: c.untracked_usd,
         prompts_covered: c.prompts_covered,
+        // What it spent on each day, which the cost per day shows; not by branch, as no branch is shown.
+        ...(Array.isArray(c.by_day)
+          ? { by_day: c.by_day.filter((d) => d && typeof d === "object").map((d) => ({ day: d.day, usd: d.usd })) }
+          : {}),
       }
     : null;
 
