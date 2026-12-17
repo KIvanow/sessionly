@@ -42,8 +42,10 @@ Before a record leaves the machine:
   (a scratch file in `/tmp`, a plan in Claude Code's scratchpad, a note in `~/Downloads`, your
   own `~/.claude/CLAUDE.md`) is left out of the files, the rewrite figures, the line hashes and
   the instruction files, and the counts of files and lines are of those sent. A tool call that
-  named one is sent without its path. A session in no repository is sent with no files, and a
-  home directory kept in git is no repository. A server stores an upload from an earlier
+  named one is sent without its path. A path that goes above the repository on the way
+  (`src/../../secret.txt`) is outside it. A session in no repository is sent with no files,
+  tool call paths, instruction files, rewrite figures or line hashes, however its agent named
+  them (`hello.py`), and a home directory kept in git is no repository. A server stores an upload from an earlier
   Sessionly the same way, working directory too, but for its line hashes under the home
   directory (`~/…`): they are not shown, and are how a worktree's copy of a file is matched to
   a pull request. Those of a path from the root of the file system are not kept. What a server

@@ -56,14 +56,31 @@ pub fn relative_path(path: &str, repo_root: Option<&str>, home: Option<&str>) ->
 /// Whether a path as `Paths::of` has it is outside the session's repository
 /// and its worktrees: left from the home directory (`~/…`) or from the root
 /// of the file system (`/tmp/…`, `C:\…`), or relative but above the
-/// repository (`../client/x.rs`, `..`), as an agent may name a file. Only a
-/// path relative to the repository and inside it is a file of it. The server
-/// tells them apart the same way (`OUTSIDE_REPO` in apps/server/src/within-repo.ts).
+/// repository (`../client/x.rs`, `..`), as an agent may name a file, or on
+/// the way (`a/../../secret`, `./../x`: `.` and `..` are taken as they read,
+/// with nothing on the disk looked at). Only a path relative to the
+/// repository and inside it is a file of it. The server tells them apart
+/// the same way (`OUTSIDE_REPO` in apps/server/src/within-repo.ts).
 pub fn outside(path: &str) -> bool {
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    let above = path == ".." || path.starts_with("../") || path.starts_with("..\\");
-    drive || above || path.starts_with(['/', '\\', '~'])
+    if drive || path.starts_with(['/', '\\', '~']) {
+        return true;
+    }
+    let mut depth = 0i64;
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => depth += 1,
+        }
+    }
+    false
 }
 
 /// A session's paths as uploaded: as `relative_path` has them, but a file in
@@ -168,7 +185,14 @@ impl<'a> Paths<'a> {
     /// Whether `path` is a file of the session's repository: in its checkout
     /// or in a worktree of it kept for the session.
     pub fn inside(&self, path: &str) -> bool {
-        !outside(&self.of(path))
+        self.keeps(&self.of(path))
+    }
+
+    /// Whether a path as `of` has it is a file of the session's repository.
+    /// A session in none has no file of one, however its agent named it
+    /// (`hello.py`, relative to where it ran).
+    pub fn keeps(&self, path: &str) -> bool {
+        (self.root.is_some() || self.mapped()) && !outside(path)
     }
 
     /// The top of the kept worktree `path` is in, if it is in one.
@@ -242,7 +266,7 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
             file.path = paths.of(&file.path);
             file
         })
-        .filter(|file| !outside(&file.path));
+        .filter(|file| paths.keeps(&file.path));
     // A file edited in two worktrees is one file of the repository.
     s.files = paths.merged(
         files,
@@ -267,13 +291,13 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
             .file_path
             .as_deref()
             .map(|p| paths.of(p))
-            .filter(|p| !outside(p));
+            .filter(|p| paths.keeps(p));
     }
     let mut seen = HashSet::new();
     s.instruction_files = std::mem::take(&mut s.instruction_files)
         .into_iter()
         .map(|path| paths.of(&path))
-        .filter(|path| !outside(path))
+        .filter(|path| paths.keeps(path))
         .filter(|path| !paths.mapped() || seen.insert(path.clone()))
         .collect();
     let home = paths.home;
@@ -341,7 +365,7 @@ fn rewrite_measurement(
             lines_surviving: r.surviving,
             exists: r.file_exists,
         })
-        .filter(|f| content == Content::Local || !outside(&f.path))
+        .filter(|f| content == Content::Local || paths.keeps(&f.path))
         .collect();
     let there: HashSet<String> = files
         .iter()
@@ -391,7 +415,7 @@ fn added_lines(ledger: &Ledger, session: &Session, paths: &Paths) -> Result<Vec<
         .filter_map(|file| {
             let path = paths.of(&file.path);
             // Only the repository's files, as the session's files are.
-            (!outside(&path)).then_some((path, file))
+            paths.keeps(&path).then_some((path, file))
         })
         .flat_map(|(path, file)| {
             file.by_model
@@ -502,6 +526,11 @@ mod tests {
             "..",
             "../client/x.rs",
             r"..\client\x.rs",
+            // above it on the way, however it begins
+            "a/../../secret.txt",
+            "./../secret",
+            r"a\..\..\secret",
+            "a/./b/../../../x",
         ] {
             assert!(outside(path), "{path}");
         }
@@ -512,6 +541,8 @@ mod tests {
             "..rc",
             "...",
             "a/../b.rs",
+            "./src/a.rs",
+            "a/b/../../c",
             "a~b",
         ] {
             assert!(!outside(path), "{path}");
@@ -714,17 +745,30 @@ mod tests {
             assert_eq!(record.tool_calls[1].file_path, None);
             assert_eq!(record.instruction_files, ["CLAUDE.md"]);
         }
-        // A session in no repository has no file of one.
-        let loose = Session {
+        // A file named into the repository and out of it again.
+        let mut escaping = s.clone();
+        escaping.files[0].path = "/home/ann/src/web/a/../../secret.txt".into();
+        escaping.tool_calls[1].file_path = Some("./../secret.txt".into());
+        let record = redact_at_home(&escaping, Content::Metadata);
+        assert!(record.files.is_empty());
+        assert_eq!(record.tool_calls[1].file_path, None);
+        // A session in no repository has no file of one, as an agent names
+        // it too (relative to where it ran).
+        let mut loose = Session {
             repo: None,
             ..s.clone()
         };
+        loose.files.push(touched("hello.py", 0, 1, 3, 0));
+        loose.tool_calls[1].file_path = Some("hello.py".into());
+        loose.instruction_files.push("CLAUDE.md".into());
         let record = redact_at_home(&loose, Content::Metadata);
         assert!(record.files.is_empty());
         assert_eq!(
             (record.counts.files_changed, record.counts.lines_added),
             (0, 0)
         );
+        assert_eq!(record.tool_calls[1].file_path, None);
+        assert!(record.instruction_files.is_empty());
         // Kept on the machine: every file, as it was.
         assert_eq!(redact_at_home(&s, Content::Local).files.len(), 4);
     }
@@ -1890,6 +1934,39 @@ JTGUMfPdGlEUsqI/6GEgOApBFCDeE5Y=\n\
             .unwrap()
             .lines
             .is_none());
+
+        // In no repository, its files named as an agent may name them
+        // (relative to where it ran): none of their lines, nor a measurement.
+        let loose = Session {
+            session_id: "loose".into(),
+            repo: None,
+            cwd: Some("/w/notes".into()),
+            files: vec![FileTouched {
+                path: "hello.py".into(),
+                writes: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let named = [FileLines {
+            path: "hello.py".into(),
+            by_model: vec![(None, vec![5])],
+        }];
+        ledger.upsert(&loose, &built_from, &named).unwrap();
+        let measured = crate::ledger::RewriteRow {
+            session_id: "loose".into(),
+            path: "hello.py".into(),
+            added: 1,
+            surviving: 1,
+            file_exists: true,
+            branch: None,
+            head: None,
+        };
+        ledger.store_rewrite(&[measured], Utc::now()).unwrap();
+        let sent = build(&ledger, &loose, Content::Metadata, true, true).unwrap();
+        assert_eq!(sent.lines, Some(vec![]));
+        assert_eq!(sent.rewrite.map(|r| r.files.len()), Some(0));
+        assert!(sent.session.files.is_empty());
     }
 
     #[test]
