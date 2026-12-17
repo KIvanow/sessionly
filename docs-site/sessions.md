@@ -26,7 +26,12 @@ not past a pause of more than 30 minutes between the end of one thing done and t
 the next (a tool call that runs longer is one thing done). Work a background task set going
 counts with such a turn only when it follows within 5 minutes; a turn the person interrupted is
 over where it was interrupted, and what a background task does after it is not counted with
-it, however soon it follows. Work that goes on after a
+it, however soon it follows, nor does a stop the background task's turn ends with make it
+completed. Claude Code's hooks show an interruption only when it stops a tool call: in a
+session captured by them, a turn interrupted while the agent was writing, with no tool running,
+counts as a turn with no stop, background work within 5 minutes included. A Claude Code session
+read from its transcript (by `sessionly import`, when no capture saw it start) shows every
+interruption. Work that goes on after a
 turn ended, with no prompt (a background task that finished, or a cloud agent's follow-up whose
 prompt was not captured), counts from its start to its own latest stop, or to the last thing
 done in it when it has none; the wait before it does not.
