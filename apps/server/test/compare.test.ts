@@ -44,7 +44,7 @@ function upload(m: Made): Upload {
     session: {
       schema_version: 1,
       source: m.tool ?? "claude-code",
-      collector_version: "0.11.0",
+      collector_version: "0.14.0",
       starting_context: m.input == null ? undefined : { input_tokens: m.input, cache_read_tokens: 0, basis: "first_request" },
       tool_calls: m.calls,
       machine_id: "m1",
