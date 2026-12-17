@@ -36,8 +36,12 @@ Before a record leaves the machine:
 - **The working directory and the repository's folder are sent only under the home
   directory.** Anywhere else (a scratch directory in `/tmp`, whose name can hold your user
   name and the repository's folder, or a checkout or worktree in one, or `/srv/web`) the
-  working directory is not sent, and the repository's folder is sent by its last name only
-  (`wt`, `web`): the remote, when there is one, still names the repository. Stopping a
+  working directory is not sent, and the repository's folder is sent by its last name
+  (`wt`, `web`): the remote, when there is one, still names the repository. With no remote,
+  the name is followed by the first six hex digits of the SHA-256 of the folder's full path
+  (`wt-9d1964` for `/tmp/a/wt`), so that two checkouts of one name in two places are two
+  repositories, not one. A folder named `~` (`/srv/~`) is always sent that way (`~-0e38c3`),
+  remote or not, never as `~`, which reads as the home directory. Stopping a
   repository on your machine still goes by its full path (see
   [Stopping a repository](uploading.md#stopping-a-repository)).
 - **A cloud session's are sent as they are** (`/workspace`, `/tmp/notes`, and `~/…` under the
@@ -74,7 +78,11 @@ Before a record leaves the machine:
   captured, while the worktree surely exists, for the files the tool writes and those a
   shell command changed, and kept in `worktrees/` beside the capture (see
   [Files](files.md)). A session is then sent the same once its worktrees are removed, and
-  after the ledger is rebuilt. Each time a sync builds a session it looks too: for what
+  after the ledger is rebuilt. A session that ran in a worktree removed since has, once the
+  ledger is rebuilt, no repository of its own on your machine (or only a folder kept in git
+  around where the worktree was): it is sent under the repository kept for it, as its
+  checkout, with the remote that checkout has if it is still there, and the branch only if
+  one was recorded for it. Each time a sync builds a session it looks too: for what
   read-only tools were given, for sessions captured before this, and for OpenCode, whose
   capture names no files, so that an OpenCode session's worktrees are known only if a sync
   builds it while they exist. A worktree removed before then is not known, and its files,
@@ -90,7 +98,7 @@ Before a record leaves the machine:
 
 | Level | What is sent |
 |---|---|
-| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (under the home directory only, as `~/…`) and repository folder (as `~/…` under the home directory, by its last name elsewhere; both as they are for a cloud session), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
+| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (under the home directory only, as `~/…`) and repository folder (as `~/…` under the home directory, by its last name elsewhere, with a short hash of its path when it has no remote; both as they are for a cloud session), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
 | `previews` | The above, plus the 200-character previews and the hashes. A preview can contain anything you typed or ran, including secrets. |
 
 **Line hashes are a separate switch, off by default.** `sessionly settings --line-hashes on`

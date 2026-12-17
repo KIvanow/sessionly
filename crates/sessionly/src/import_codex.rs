@@ -1494,16 +1494,19 @@ struct Spent {
 }
 
 impl Spent {
-    /// A response that used no tokens prices nothing, so it is not counted.
+    /// A response that used no tokens cost nothing on a model with a price
+    /// (`cost` is `Some(0.0)`), and is counted as priced, on no day. On one
+    /// with none (`cost` is `None`) it prices nothing, and is not counted.
     fn add(&mut self, tokens: &Tokens, cost: Option<f64>, day: Option<NaiveDate>) {
-        if *tokens == Tokens::default() {
+        let unused = *tokens == Tokens::default();
+        if unused && cost.is_none() {
             return;
         }
         self.counted += 1;
         match cost {
             Some(usd) => {
                 self.usd += usd;
-                if let Some(day) = day {
+                if let Some(day) = day.filter(|_| !unused) {
                     *self.by_day.entry(day).or_default() += usd;
                 }
             }
@@ -1530,12 +1533,11 @@ fn add_usage(
     spent: &mut Spent,
     day: Option<NaiveDate>,
 ) -> Option<f64> {
-    let cost = priced(model, tokens);
-    spent.add(tokens, cost, day);
     // A response that used no tokens is priced only on a model with a price.
     let unused = *tokens == Tokens::default();
     let has_price = || model.is_some_and(|m| crate::pricing::price_for(m, 0).is_some());
-    let own_cost = cost.filter(|_| !unused || has_price());
+    let own_cost = priced(model, tokens).filter(|_| !unused || has_price());
+    spent.add(tokens, own_cost, day);
     let model = model.unwrap_or("unknown");
     let i = usage
         .iter()
@@ -1557,7 +1559,7 @@ fn add_usage(
     if let Some(cost) = own_cost {
         entry.estimated_cost_usd = Some(entry.estimated_cost_usd.unwrap_or(0.0) + cost);
     }
-    cost
+    own_cost
 }
 
 /// The names threads were given, from the list Codex keeps beside its
@@ -2459,6 +2461,13 @@ pub(crate) mod tests {
         let s = crate::normalize::from_events(&events, facts.as_ref(), CODEX).unwrap();
         assert_eq!(s.usage[0].requests, 1);
         assert_eq!(s.usage[0].estimated_cost_usd, Some(0.0));
+        // and so did the session: priced, at nothing, leaving nothing out
+        let cost = s.cost.unwrap();
+        assert_eq!(
+            (cost.total_usd, cost.source, cost.unpriced_requests),
+            (0.0, CostSource::Estimated, 0)
+        );
+        assert!(cost.by_day.is_empty());
     }
 
     #[test]
