@@ -2028,4 +2028,8 @@ export interface CostlyDay {
   /** Some of the day's sessions have requests with no price. */
   partial: boolean;
   times_median: number;
+  /** How many of its sessions started on it. None: all it was spent by started before. */
+  started: number;
+  /** The session that spent the most on it. Null where none did. */
+  top_session: { machine_id: string; source: string; session_id: string; cost_usd: number } | null;
 }
