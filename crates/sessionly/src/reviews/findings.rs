@@ -78,14 +78,23 @@ pub fn findings_in(reply: &str) -> Option<u64> {
         "twenty",
     ];
     let head: String = reply.chars().take(FINDINGS_WITHIN).collect();
-    let raw: Vec<&str> = head.split_whitespace().collect();
+    // Each word, and whether it opens its line.
+    let (mut raw, mut opens_line): (Vec<&str>, Vec<bool>) = (Vec::new(), Vec::new());
+    for line in head.lines() {
+        for (k, word) in line.split_whitespace().enumerate() {
+            raw.push(word);
+            opens_line.push(k == 0);
+        }
+    }
     let clean = |word: &str| {
         word.trim_matches(|c: char| !c.is_alphanumeric())
             .to_ascii_lowercase()
     };
-    let number = |word: &str| -> Option<u64> {
-        // A pull request's number, or an item's (`1.`, `**2)`).
-        if word.starts_with('#') || word.trim_end_matches(['*', '_']).ends_with(['.', ')']) {
+    let number = |at: usize| -> Option<u64> {
+        let word = raw[at];
+        // A pull request's number, or an item's (`1.`, `**2)` opening a
+        // line); "(1)" is a number.
+        if word.starts_with('#') || (opens_line[at] && marks_an_item(word)) {
             return None;
         }
         let word = clean(word);
@@ -100,12 +109,12 @@ pub fn findings_in(reply: &str) -> Option<u64> {
             continue;
         }
         // "4 issues", or with what kind between: "4 blocking issues".
-        let at = match number(raw[i - 1]) {
+        let at = match number(i - 1) {
             Some(_) => i - 1,
             None if i >= 2 && !NOT_A_KIND.contains(&clean(raw[i - 1]).as_str()) => i - 2,
             None => continue,
         };
-        let Some(count) = number(raw[at]) else {
+        let Some(count) = number(at) else {
             continue;
         };
         // None of a kind says nothing of the other kinds, and nor does
@@ -125,6 +134,16 @@ pub fn findings_in(reply: &str) -> Option<u64> {
     }
     let one = |of: &[u64]| of.first().copied().filter(|n| of.iter().all(|m| m == n));
     one(&kept).or_else(|| one(&counts).filter(|_| kept.is_empty()))
+}
+
+/// True for a word that is the number of an item of a list: `1.`, `2)`,
+/// `**3.`.
+fn marks_an_item(word: &str) -> bool {
+    let word = word
+        .trim_start_matches(['*', '_'])
+        .trim_end_matches(['*', '_']);
+    let after_number = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    after_number.len() < word.len() && matches!(after_number, "." | ")")
 }
 
 /// True where the none said of the noun at `i` ("no bugs") is then narrowed:
@@ -231,7 +250,8 @@ fn of_a_path(c: char) -> bool {
 /// are kept, the first, so a place after them (one checked and found fine)
 /// is none even where one of them names no place.
 ///
-/// None where the reply names no place.
+/// None where the reply names no place, and where it is not clear which
+/// places are its findings' (see `named_in`).
 pub fn locations_in(reply: &str) -> Option<Vec<FindingAt>> {
     let found: Vec<FindingAt> = match listed_in(reply) {
         // A list's file is the repository's, as `ReportFindings`'s is: one
@@ -247,7 +267,7 @@ pub fn locations_in(reply: &str) -> Option<Vec<FindingAt>> {
             })
             .collect(),
         None => {
-            let mut found = named_in(reply);
+            let mut found = named_in(reply)?;
             if let Some(n) = findings_in(reply) {
                 found.truncate(usize::try_from(n).unwrap_or(usize::MAX));
             }
@@ -345,27 +365,36 @@ const FINDING_TITLES: &[&str] = &[
 const OTHER_TITLES: &[&str] = &[
     "summary",
     "overview",
+    "overall",
+    "overall assessment",
     "strength",
     "strengths",
     "positive",
     "positives",
+    "positive observations",
+    "positive aspects",
+    "observations",
     "what's good",
     "looks good",
     "verified",
+    "verified fixes",
+    "verified correct",
     "checked",
     "fine",
-    "no issues",
-    "no findings",
-    "no bugs",
-    "no problems",
     "tests",
+    "tests added",
     "test plan",
     "testing",
+    "testing performed",
     "files reviewed",
     "reviewed",
     "scope",
     "recommendation",
     "recommendations",
+    "suggested fix",
+    "suggested fixes",
+    "suggestion",
+    "suggestions",
     "next steps",
     "notes",
     "context",
@@ -393,8 +422,8 @@ const ONE_FINDING: &[&str] = &[
     "concern",
 ];
 
-/// How deep a title that is a line of its own ("Verified:") is: under any
-/// heading.
+/// How deep a title that is a line of its own ("Verified:") is, and a
+/// finding that opens with a bold title: under any heading.
 const LEAD_DEPTH: usize = 7;
 
 /// What a section of a reply holds, as its title says.
@@ -402,7 +431,7 @@ const LEAD_DEPTH: usize = 7;
 enum Holds {
     /// Findings: "Issues", "Must fix".
     Findings,
-    /// No findings: "Summary", "Verified", "Tests".
+    /// No findings: "Summary", "Verified", "Tests", "No issues found".
     Other,
     /// Not said ("Code review", "Details"): what the section it is in holds.
     Unsaid,
@@ -411,33 +440,36 @@ enum Holds {
 /// The places the reply's text names, one for each finding: of each, the
 /// place it names first, or none where it names none. What a finding says
 /// after that (another file that calls the same code, a failure scenario on
-/// a line of its own) is no finding.
+/// a line of its own) is no finding. None where it is not clear where the
+/// findings are: a wrong place is worse than none.
 ///
-/// Only some of the reply is read. A heading that is not one finding's own
-/// and names no place, and a short line of its own that ends in a `:` or is
-/// bold all through ("Verified:", "**Strengths**"), is the title of a
-/// section. Where a title says its section is findings (`FINDING_TITLES`),
-/// only such sections are read. Otherwise every section is read but those
-/// whose title says they are not (`OTHER_TITLES`): a summary, what was
-/// checked and found fine, the tests, the files reviewed. A section with
-/// neither in its title is the one it is in, and what comes before any
-/// title is none of them.
+/// Only some of the reply is read. A heading that is not one finding's own,
+/// and a short line of its own that ends in a `:` or is bold all through
+/// ("Verified:", "**Strengths**"), is the title of a section. Where a title
+/// says its section is findings (`FINDING_TITLES`), only such sections are
+/// read. Otherwise every section is read but those whose title says they
+/// are not (`OTHER_TITLES`, or findings that are none: "No issues found",
+/// "Bugs: none"). A section with neither in its title is the one it is in,
+/// and what comes before any title is none of them. Nothing in a fenced
+/// block of code is read.
 ///
-/// Where each finding starts is read from how the rest is laid out. A
-/// heading that is one finding's own (`### 1.`, `## Issue 2:`, or one that
-/// names a place), or else a line that opens with a bold one (`**1.`,
-/// `**Finding A:`), is where one starts wherever such a start gives a place,
-/// even one: a list under it is what it says. Where none does, a finding
-/// starts at a heading whose title says nothing of what is under it ("###
-/// SQL injection", not "### High"), at an item of the list (the least
-/// indented: what is under one is its own), or at a row of a table, the
-/// first of these that gives more than one place, or else the first that
-/// gives one: one such heading over a list is a section of it. A finding is
-/// the line it starts at and the lines under it, up to the next start or a
-/// section not read. What comes before the first is none, and nor is what
-/// is in a fenced block of code. Where none gives a place, every place the
-/// sections read name, each as a finding of its own.
-fn named_in(reply: &str) -> Vec<Option<FindingAt>> {
+/// A finding starts where the reply lays one out, in one of these ways: a
+/// heading or a line that opens with a bold title that is one finding's own
+/// (`### 1.`, `## Issue 2:`, `**1.`, `**Finding A:`, or a heading that names
+/// a place), an item of a numbered list, an item of a list of bullets, or a
+/// row of a table (of a list, the least indented items not in a finding
+/// already: what is under one is its own). A finding is the line it starts
+/// at and the lines under it, up to the next start, a heading as high, or a
+/// section not read. A section's title is never a finding's start.
+///
+/// Where one of these ways gives places, it is what the findings are. Where
+/// more than one does and they differ, or a section whose title says
+/// nothing ("### SQL injection") names a place outside the findings (so it
+/// may be one), it is not clear, and so none. Where findings are laid out but
+/// none names a place, none either. Only a reply with no heading, list or
+/// table at all has every place the sections read name, each as a finding of
+/// its own.
+fn named_in(reply: &str) -> Option<Vec<Option<FindingAt>>> {
     let mut fenced = false;
     let lines: Vec<(&str, bool)> = reply
         .lines()
@@ -447,16 +479,21 @@ fn named_in(reply: &str) -> Vec<Option<FindingAt>> {
             (line, fenced || fence)
         })
         .collect();
+    let n = lines.len();
     // What the section each line is in holds: the titles over it, as deep
-    // as each is.
+    // as each is. And the titles that say nothing of what is under them.
     let mut over: Vec<(usize, Holds)> = Vec::new();
-    let mut holds = Vec::with_capacity(lines.len());
-    for (line, code) in &lines {
+    let mut holds = Vec::with_capacity(n);
+    let mut unsaid = vec![false; n];
+    for (i, (line, code)) in lines.iter().enumerate() {
         if !code {
             if let Some((depth, title)) = title_of(line) {
                 over.retain(|(d, _)| *d < depth);
                 let own = match holds_of(title) {
-                    Holds::Unsaid => over.last().map_or(Holds::Unsaid, |(_, h)| *h),
+                    Holds::Unsaid => {
+                        unsaid[i] = true;
+                        over.last().map_or(Holds::Unsaid, |(_, h)| *h)
+                    }
                     own => own,
                 };
                 over.push((depth, own));
@@ -477,78 +514,153 @@ fn named_in(reply: &str) -> Vec<Option<FindingAt>> {
             Holds::Unsaid => !any,
         })
         .collect();
-    let indent = |line: &str| line.len() - line.trim_start().len();
-    let least = lines
-        .iter()
-        .zip(&read)
-        .filter(|((line, code), read)| **read && !code && is_an_item(line))
-        .map(|((line, _), _)| indent(line))
-        .min();
+    // A line read that is no code, as `is` says.
+    let text = |i: usize, is: &dyn Fn(&str) -> bool| read[i] && !lines[i].1 && is(lines[i].0);
+    let indent = |i: usize| lines[i].0.len() - lines[i].0.trim_start().len();
+    let blank = |i: usize| lines[i].0.trim().is_empty();
     let is_rule = |i: usize| lines.get(i).is_some_and(|(line, _)| is_a_rule(line));
-    let starts: [&dyn Fn(usize) -> bool; 5] = [
-        &|i| is_a_heading(lines[i].0) && one_finding_at(lines[i].0).is_some(),
-        &|i| opens_bold(lines[i].0),
-        // A heading whose title says nothing ("### SQL injection"), but one
-        // that only says how severe what is under it is ("### High").
-        &|i| {
-            is_a_heading(lines[i].0)
-                && title_of(lines[i].0)
-                    .is_some_and(|(_, title)| holds_of(title) == Holds::Unsaid && !rates(title))
-        },
-        &|i| is_an_item(lines[i].0) && Some(indent(lines[i].0)) == least,
-        // A row of a table, not its header or the rule under that.
-        &|i| lines[i].0.trim_start().starts_with('|') && !is_rule(i) && !is_rule(i + 1),
-    ];
-    let mut first = None;
-    for (pass, starts) in starts.into_iter().enumerate() {
-        // A finding's own title is one wherever there is one: a list under
-        // it is what it says (callers, other files it affects).
-        if pass == 2 && first.is_some() {
-            break;
+    // Where each way's findings are, in turn: a line in one already is no
+    // start of a later way's.
+    let mut taken = vec![false; n];
+    let mut ways: Vec<Vec<std::ops::Range<usize>>> = Vec::new();
+    // A finding's own title: up to the next, a heading as high, or a
+    // section not read.
+    let titled: Vec<_> = (0..n)
+        .filter_map(|i| {
+            let depth = text(i, &|line| one_finding_at(line).is_some())
+                .then(|| one_finding_at(lines[i].0))??;
+            let end = (i + 1..n)
+                .find(|&j| {
+                    !read[j]
+                        || (!lines[j].1
+                            && (one_finding_at(lines[j].0).is_some()
+                                || heading_of(lines[j].0).is_some_and(|(d, _)| d <= depth)))
+                })
+                .unwrap_or(n);
+            Some(i..end)
+        })
+        .collect();
+    ways.push(titled);
+    // An item of a list: up to the next as little indented, a title, or a
+    // paragraph as little indented after an empty line.
+    for numbered in [true, false] {
+        for found in ways.last().into_iter().flatten() {
+            taken[found.clone()].fill(true);
         }
-        let (mut found, mut open): (Vec<Option<FindingAt>>, bool) = (Vec::new(), false);
-        for (i, (line, code)) in lines.iter().enumerate() {
-            if !read[i] {
-                open = false;
-                continue;
-            }
-            if !code && starts(i) {
-                found.push(None);
-                open = true;
-            }
-            if let (true, Some(at @ None)) = (open, found.last_mut()) {
-                *at = places_in(line).into_iter().next();
-            }
+        let at: Vec<usize> = (0..n)
+            .filter(|&i| !taken[i] && text(i, &|line| item_of(line) == Some(numbered)))
+            .collect();
+        let least = at.iter().map(|&i| indent(i)).min();
+        let items = at
+            .into_iter()
+            .filter(|&i| Some(indent(i)) == least)
+            .map(|i| {
+                let end = (i + 1..n)
+                    .find(|&j| {
+                        let (line, code) = lines[j];
+                        !read[j]
+                            || (!code
+                                && !blank(j)
+                                && (is_a_heading(line)
+                                    || title_of(line).is_some()
+                                    || one_finding_at(line).is_some()
+                                    || (indent(j) <= indent(i)
+                                        && (item_of(line).is_some() || blank(j - 1)))))
+                    })
+                    .unwrap_or(n);
+                i..end
+            })
+            .collect();
+        ways.push(items);
+    }
+    for found in ways.last().into_iter().flatten() {
+        taken[found.clone()].fill(true);
+    }
+    // A row of a table, not its header or the rule under that.
+    let rows = (0..n)
+        .filter(|&i| {
+            !taken[i]
+                && text(i, &|line| line.trim_start().starts_with('|'))
+                && !is_rule(i)
+                && !is_rule(i + 1)
+        })
+        .map(|i| i..i + 1)
+        .collect();
+    ways.push(rows);
+    let placed = |found: &[std::ops::Range<usize>]| -> Vec<Option<FindingAt>> {
+        found
+            .iter()
+            .map(|lines_of| {
+                lines_of
+                    .clone()
+                    .filter(|&i| text(i, &|_| true))
+                    .find_map(|i| places_in(lines[i].0).into_iter().next())
+            })
+            .collect()
+    };
+    let flat = |found: &[Option<FindingAt>]| found.iter().flatten().cloned().collect::<Vec<_>>();
+    let mut given = ways
+        .iter()
+        .map(|found| (found, placed(found)))
+        .filter(|(_, at)| at.iter().any(Option::is_some));
+    let Some((chosen, found)) = given.next() else {
+        let laid_out = ways.iter().any(|found| !found.is_empty())
+            || lines.iter().any(|(line, code)| {
+                !code
+                    && (is_a_heading(line)
+                        || item_of(line).is_some()
+                        || line.trim_start().starts_with('|'))
+            });
+        if laid_out {
+            return None;
         }
-        let placed = found.iter().flatten().count();
-        if placed > 1 {
-            return found;
-        }
-        if first.is_none() && placed > 0 {
-            first = Some(found);
+        let places = (0..n)
+            .filter(|&i| text(i, &|_| true))
+            .flat_map(|i| places_in(lines[i].0))
+            .map(Some)
+            .collect();
+        return Some(places);
+    };
+    if given.any(|(_, other)| flat(&other) != flat(&found)) {
+        return None;
+    }
+    // A title that says nothing of what is under it may be a finding's: so
+    // it is where a place under it is in no finding, nor in the line that
+    // leads into a list of them ("Most of src/a.rs:10 is fine, but:").
+    let in_one = |i: usize| chosen.iter().any(|found| found.contains(&i));
+    let leads_in = |i: usize| {
+        lines[i]
+            .0
+            .trim()
+            .trim_end_matches(['*', '_'])
+            .ends_with(':')
+            && (i + 1..n)
+                .find(|&j| !blank(j))
+                .is_some_and(|j| chosen.iter().any(|found| found.start == j))
+    };
+    let ends_a_title = |j: usize| {
+        let line = lines[j].0;
+        !lines[j].1
+            && (is_a_heading(line) || title_of(line).is_some() || one_finding_at(line).is_some())
+    };
+    for title in (0..n).filter(|&i| unsaid[i] && read[i]) {
+        let end = (title + 1..n).find(|&j| ends_a_title(j)).unwrap_or(n);
+        if (title + 1..end)
+            .any(|i| text(i, &|line| !places_in(line).is_empty()) && !in_one(i) && !leads_in(i))
+        {
+            return None;
         }
     }
-    first.unwrap_or_else(|| {
-        let text: Vec<&str> = lines
-            .iter()
-            .zip(&read)
-            .filter(|(_, read)| **read)
-            .map(|((line, _), _)| *line)
-            .collect();
-        places_in(&text.join("\n")).into_iter().map(Some).collect()
-    })
+    Some(found)
 }
 
 /// The title of a section the line is, and how deep: a heading that is not
-/// one finding's own and names no place, as deep as its `#`s, or a short
-/// line of its own, not indented, that ends in a `:` or is bold all through
-/// ("Verified:", "**Strengths**"), under any heading.
+/// one finding's own, as deep as its `#`s, or a short line of its own, not
+/// indented, that ends in a `:` or is bold all through ("Verified:",
+/// "**Strengths**"), under any heading.
 fn title_of(line: &str) -> Option<(usize, &str)> {
-    if is_a_heading(line) {
-        let text = line.trim_start();
-        let hashes = text.len() - text.trim_start_matches('#').len();
-        return (one_finding_at(line).is_none() && places_in(text).is_empty())
-            .then(|| (hashes, text[hashes..].trim()));
+    if let Some(heading) = heading_of(line) {
+        return one_finding_at(line).is_none().then_some(heading);
     }
     let text = line.trim_end();
     let bare = text.trim_matches(['*', '_']).trim();
@@ -557,46 +669,65 @@ fn title_of(line: &str) -> Option<(usize, &str)> {
     let lead = line == line.trim_start()
         && short
         && (bold || bare.ends_with(':'))
-        && !is_an_item(line)
+        && item_of(line).is_none()
         && !line.starts_with('|')
         && !opens_bold(line)
         && places_in(line).is_empty();
     lead.then_some((LEAD_DEPTH, bare))
 }
 
-/// What a section's title says it holds. It says findings where it has one
-/// of `FINDING_TITLES` anywhere, and none of `NONE_TITLES`. It says other
-/// things only where one of `OTHER_TITLES` is what it is about: all of it
-/// ("Tests"), its last words where it is short ("Executive summary"), or its
-/// first before a `:`, a dash, a bracket, "and" or "of" ("Summary of
-/// changes"). "Tests miss the retry path" and "Context leak" are findings'.
-fn holds_of(title: &str) -> Holds {
+/// A title in lower case, its words, and what it is with no markup, number
+/// or `:` around it.
+fn words_of(title: &str) -> (Vec<String>, String) {
     let title = title.to_lowercase().replace('’', "'");
-    let words: Vec<&str> = title
+    let words = title
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|word| !word.is_empty())
+        .map(str::to_string)
         .collect();
-    let said = format!(" {} ", words.join(" "));
-    let has = |of: &[&str]| of.iter().any(|w| said.contains(&format!(" {w} ")));
-    // The title with no markup, number or `:` around it.
     let bare = title
         .trim_matches(|c: char| matches!(c, '*' | '_' | '`' | ':') || c.is_whitespace())
         .trim_start_matches(|c: char| c.is_ascii_digit())
         .trim_start_matches(['.', ')'])
-        .trim();
-    let about = |w: &&str| {
-        bare == *w
-            || (words.len() <= 3 && said.ends_with(&format!(" {w} ")))
-            || bare.strip_prefix(w).is_some_and(|rest| {
-                [
-                    ":", " -", " —", " –", " (", ",", " /", " &", " and ", " of ",
-                ]
-                .iter()
-                .any(|then| rest.starts_with(then))
-            })
-    };
-    if has(FINDING_TITLES) && !has(NONE_TITLES) {
-        Holds::Findings
+        .trim_matches(|c: char| matches!(c, '*' | '_' | '`') || c.is_whitespace())
+        .to_string();
+    (words, bare)
+}
+
+/// True where the bare title is `word` or opens with it and then a `:`, a
+/// dash, a bracket, "and", "of", "for" or "to" ("Summary of changes",
+/// "Notes for the author").
+fn opens_with(bare: &str, word: &str) -> bool {
+    bare == word
+        || bare.strip_prefix(word).is_some_and(|rest| {
+            [
+                ":", " -", " —", " –", " (", ",", " /", " &", " and ", " of ", " for ", " to ",
+            ]
+            .iter()
+            .any(|then| rest.starts_with(then))
+        })
+}
+
+/// What a section's title says it holds. It says findings where it has one
+/// of `FINDING_TITLES` anywhere, and none of `NONE_TITLES`; with one of
+/// those too, it says there are none ("No issues found", "Bugs: none"),
+/// which is other things. It says other things where one of `OTHER_TITLES`
+/// is what it is about: all of it ("Tests"), its last words where it is
+/// short ("Executive summary"), or its first before a `:`, a dash, a
+/// bracket, "and", "of", "for" or "to" ("Summary of changes"). "Tests miss
+/// the retry path" and "Context leak" are findings'.
+fn holds_of(title: &str) -> Holds {
+    let (words, bare) = words_of(title);
+    let said = format!(" {} ", words.join(" "));
+    let has = |of: &[&str]| of.iter().any(|w| said.contains(&format!(" {w} ")));
+    let about =
+        |w: &&str| opens_with(&bare, w) || (words.len() <= 3 && said.ends_with(&format!(" {w} ")));
+    if has(FINDING_TITLES) {
+        if has(NONE_TITLES) {
+            Holds::Other
+        } else {
+            Holds::Findings
+        }
     } else if OTHER_TITLES.iter().any(about) {
         Holds::Other
     } else {
@@ -604,59 +735,47 @@ fn holds_of(title: &str) -> Holds {
     }
 }
 
-/// Words of a title that only says how severe what is under it is ("High",
-/// "🔴 Critical", "Low priority").
-const SEVERITIES: &[&str] = &[
-    "critical",
-    "high",
-    "medium",
-    "low",
-    "major",
-    "minor",
-    "moderate",
-    "severe",
-    "severity",
-    "priority",
-    "important",
-    "trivial",
-    "optional",
-    "info",
-    "p0",
-    "p1",
-    "p2",
-    "p3",
-];
-
-/// True for a title that only says how severe what is under it is, and
-/// perhaps how many: "High", "🔴 Critical (2)", "Low priority".
-fn rates(title: &str) -> bool {
-    let title = title.to_lowercase();
-    let words: Vec<&str> = title
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty() && !word.bytes().all(|b| b.is_ascii_digit()))
-        .collect();
-    !words.is_empty() && words.iter().all(|word| SEVERITIES.contains(word))
+/// True for a title numbered as a finding is that is a section's: after its
+/// number, one of `FINDING_TITLES` or `OTHER_TITLES` is all of it or what it
+/// opens with ("2. Findings", "1. Overview", "3. Recommendations"), or it
+/// says the findings are none. "1. Missing tests" is a finding's.
+fn names_a_section(title: &str) -> bool {
+    let (_, bare) = words_of(title);
+    FINDING_TITLES
+        .iter()
+        .chain(OTHER_TITLES)
+        .any(|w| opens_with(&bare, w))
+        || (holds_of(title) == Holds::Other
+            && FINDING_TITLES
+                .iter()
+                .any(|w| format!(" {bare} ").contains(&format!(" {w} "))))
 }
 
 /// How deep the line is where it is the title of one finding: a heading, as
-/// deep as its `#`s, that is one (see `titles_one`) or names a place; or a
-/// line that opens with a bold one, under any heading.
+/// deep as its `#`s, that is one (see `titles_one`) or names a place and
+/// says nothing of what is under it; or a line that opens with a bold one,
+/// under any heading.
 fn one_finding_at(line: &str) -> Option<usize> {
-    if is_a_heading(line) {
-        let text = line.trim_start();
-        let hashes = text.len() - text.trim_start_matches('#').len();
-        let title = text[hashes..].trim_start();
-        let title = title.strip_prefix("**").unwrap_or(title);
-        return (titles_one(title) || !places_in(text).is_empty()).then_some(hashes);
+    if let Some((depth, title)) = heading_of(line) {
+        let own = title.strip_prefix("**").unwrap_or(title);
+        let placed = !places_in(title).is_empty() && holds_of(title) == Holds::Unsaid;
+        return (titles_one(own) || placed).then_some(depth);
     }
     opens_bold(line).then_some(LEAD_DEPTH)
 }
 
-/// True for a Markdown heading: one to six `#` and a space, after any indent.
-fn is_a_heading(line: &str) -> bool {
+/// A Markdown heading's depth (its `#`s) and title: one to six `#` and a
+/// space, after any indent.
+fn heading_of(line: &str) -> Option<(usize, &str)> {
     let line = line.trim_start();
     let hashes = line.len() - line.trim_start_matches('#').len();
-    (1..=6).contains(&hashes) && line[hashes..].starts_with(' ')
+    ((1..=6).contains(&hashes) && line[hashes..].starts_with(' '))
+        .then(|| (hashes, line[hashes..].trim()))
+}
+
+/// True for a Markdown heading.
+fn is_a_heading(line: &str) -> bool {
+    heading_of(line).is_some()
 }
 
 /// True for a line that opens with the bold title of one finding: `**1.`,
@@ -666,12 +785,13 @@ fn opens_bold(line: &str) -> bool {
 }
 
 /// True for text that opens as the title of one finding does: a number and
-/// a `.` or `)` ("1. Title"), or one of `ONE_FINDING` and then its number
-/// or letter ("Issue 2", "Finding #3", "Bug A") or a `:` ("Bug:").
+/// a `.` or `)` ("1. Title", not "2. Findings", see `names_a_section`), or
+/// one of `ONE_FINDING` and then its number or letter ("Issue 2", "Finding
+/// #3", "Bug A") or a `:` ("Bug:").
 fn titles_one(text: &str) -> bool {
     let after_number = text.trim_start_matches(|c: char| c.is_ascii_digit());
     if after_number.len() < text.len() {
-        return after_number.starts_with(['.', ')']);
+        return after_number.starts_with(['.', ')']) && !names_a_section(text);
     }
     let text = text.to_ascii_lowercase();
     ONE_FINDING.iter().any(|word| {
@@ -700,17 +820,20 @@ fn is_a_rule(line: &str) -> bool {
         && line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
 }
 
-/// True for a line that is an item of a list: `1.`, `1)`, `-`, `*` or `+`
-/// and a space, after any indent.
-fn is_an_item(line: &str) -> bool {
+/// Where the line is an item of a list, whether it is numbered: `1.` or
+/// `1)` (true), or `-`, `*` or `+` (false), and a space, after any indent.
+fn item_of(line: &str) -> Option<bool> {
     let line = line.trim_start();
     let after_number = line.trim_start_matches(|c: char| c.is_ascii_digit());
-    let marker = if after_number.len() < line.len() {
+    let numbered = after_number.len() < line.len();
+    let marker = if numbered {
         after_number.strip_prefix(['.', ')'])
     } else {
         line.strip_prefix(['-', '*', '+'])
     };
-    marker.is_some_and(|rest| rest.starts_with(' '))
+    marker
+        .is_some_and(|rest| rest.starts_with(' '))
+        .then_some(numbered)
 }
 
 /// Each `path:line` in `reply`, in order.
@@ -989,47 +1112,51 @@ mod tests {
     }
 
     #[test]
-    fn findings_under_headings_that_only_name_them_are_theirs() {
-        // What a list or a table after each says is no finding.
-        for (reply, want) in [
-            (
-                "### SQL injection\n**File:** src/db.ts:42\n### Missing await\n\
-                 **File:** src/api.ts:10\n- Also affects src/api.ts:30",
-                vec![at("src/db.ts", 42), at("src/api.ts", 10)],
-            ),
-            (
-                "I found 2 issues.\n### SQL injection\n**File:** src/db.ts:42\n\
-                 - Reached from src/routes.ts:7\n### Missing await\n**File:** src/api.ts:10\n\
-                 - And from src/cli.ts:9",
-                vec![at("src/db.ts", 42), at("src/api.ts", 10)],
-            ),
-            (
-                "### 🔴 Critical: SQL injection\nsrc/db.ts:42 builds the query from input.\n\
-                 - caller src/x.ts:1\n### 🟡 Minor: Missing await\nsrc/api.ts:10 drops it.\n\
-                 - caller src/y.ts:2",
-                vec![at("src/db.ts", 42), at("src/api.ts", 10)],
-            ),
-            (
-                "### Off by one\nThe loop in src/a.ts:3 stops early.\n### Leak\n\
-                 The handle in src/b.ts:9 stays open.\n\n| File | Result |\n|---|---|\n\
-                 | src/x.ts:1 | checked |",
-                vec![at("src/a.ts", 3), at("src/b.ts", 9)],
-            ),
-            (
-                "I found 2 issues.\n### Context not cancelled\nThe worker in a.go:10 leaks.\n\
-                 ### Missing nil check\nb.go:20 panics on an empty body.\n### Looked at\n\
-                 - c.go:5 fine",
-                vec![at("a.go", 10), at("b.go", 20)],
-            ),
+    fn findings_under_headings_that_only_name_them_are_not_clear() {
+        // A heading that says nothing of what is under it ("### SQL
+        // injection") is no finding's start: under such headings, a list or a
+        // table that gives other places than theirs is not clear, so none.
+        for reply in [
+            "### SQL injection\n**File:** src/db.ts:42\n### Missing await\n\
+             **File:** src/api.ts:10\n- Also affects src/api.ts:30",
+            "I found 2 issues.\n### SQL injection\n**File:** src/db.ts:42\n\
+             - Reached from src/routes.ts:7\n### Missing await\n**File:** src/api.ts:10\n\
+             - And from src/cli.ts:9",
+            "### 🔴 Critical: SQL injection\nsrc/db.ts:42 builds the query from input.\n\
+             - caller src/x.ts:1\n### 🟡 Minor: Missing await\nsrc/api.ts:10 drops it.\n\
+             - caller src/y.ts:2",
+            "### Off by one\nThe loop in src/a.ts:3 stops early.\n### Leak\n\
+             The handle in src/b.ts:9 stays open.\n\n| File | Result |\n|---|---|\n\
+             | src/x.ts:1 | checked |",
+            "I found 2 issues.\n### Context not cancelled\nThe worker in a.go:10 leaks.\n\
+             ### Missing nil check\nb.go:20 panics on an empty body.\n### Looked at\n\
+             - c.go:5 fine",
+            // With no list at all, never one of the two.
+            "I found 2 issues.\n# Code Review\n### Race in scheduler\nsrc/sched.go:120 locks twice.\n\
+             ### Leaky goroutine\nsrc/worker.go:45 never returns.",
         ] {
-            assert_eq!(locations_in(reply), Some(want), "{reply}");
+            assert_eq!(locations_in(reply), None, "{reply}");
         }
-        // One such heading over a list is a section of it.
+        // Numbered, each is a finding's own, and a list under it is its.
+        for reply in [
+            "### 1. SQL injection\n**File:** src/db.ts:42\n### 2. Missing await\n\
+             **File:** src/api.ts:10\n- Also affects src/api.ts:30",
+            "I found 2 issues.\n### 1. SQL injection\n**File:** src/db.ts:42\n\
+             - Reached from src/routes.ts:7\n### 2. Missing await\n**File:** src/api.ts:10\n\
+             - And from src/cli.ts:9",
+        ] {
+            assert_eq!(
+                locations_in(reply),
+                Some(vec![at("src/db.ts", 42), at("src/api.ts", 10)]),
+                "{reply}"
+            );
+        }
+        // Such headings over a list, each of whose places is in it, are
+        // sections of it.
         assert_eq!(
             locations_in("## Code Review\n1. `src/a.ts:1` x\n2. `src/b.ts:2` y"),
             Some(vec![at("src/a.ts", 1), at("src/b.ts", 2)])
         );
-        // So is one that only says how severe what is under it is.
         let graded = "### High\n1. `src/a.ts:1` x\n2. `src/b.ts:2` y\n### Low\n3. `src/c.ts:3` z";
         assert_eq!(
             locations_in(graded),
@@ -1039,6 +1166,126 @@ mod tests {
                 at("src/c.ts", 3)
             ])
         );
+        let kinds = "### Correctness\n1. src/a.rs:1 x\n2. src/b.rs:2 y\n### Performance\n\
+            1. src/c.rs:3 z\n2. src/d.rs:4 w";
+        assert_eq!(
+            locations_in(kinds),
+            Some(vec![
+                at("src/a.rs", 1),
+                at("src/b.rs", 2),
+                at("src/c.rs", 3),
+                at("src/d.rs", 4)
+            ])
+        );
+        // The line that leads into the list is no finding.
+        let led = "I found 3 issues.\n### Error handling\nMost of src/http.ts:10 is fine, but:\n\
+            - src/http.ts:44 drops the error\n- src/http.ts:60 retries forever\n### Security\n\
+            - src/auth.ts:12 logs the token";
+        assert_eq!(
+            locations_in(led),
+            Some(vec![
+                at("src/http.ts", 44),
+                at("src/http.ts", 60),
+                at("src/auth.ts", 12)
+            ])
+        );
+        let by_file =
+            "### src/auth.ts\n- src/auth.ts:12 logs the token\n- src/auth.ts:30 no expiry\n\
+            ### `src/db.ts`\n- src/db.ts:5 builds SQL from input";
+        assert_eq!(
+            locations_in(by_file),
+            Some(vec![
+                at("src/auth.ts", 12),
+                at("src/auth.ts", 30),
+                at("src/db.ts", 5)
+            ])
+        );
+    }
+
+    #[test]
+    fn sections_that_say_there_are_none_are_not_read() {
+        for reply in [
+            "## Review of PR #12\n### No issues found\nI traced the retry through src/http.ts:44 \
+             and src/queue.ts:9 and both hold.\n### Verdict\nApprove.",
+            "## Bugs: none\nThe guard in src/a.rs:5 works.",
+            "## Issues: none found\nThe guard in src/a.rs:5 works.",
+            "### ✅ No issues found\nsrc/a.rs:5 is fine.",
+            "## No problems detected\nsrc/a.rs:5 is fine.",
+            "**No bugs found**\nsrc/a.rs:5 is fine.",
+        ] {
+            assert_eq!(locations_in(reply), None, "{reply}");
+        }
+        for after in [
+            "## Positive observations",
+            "## Positive aspects",
+            "### Verified fixes",
+            "### Verified correct",
+            "### Looks good to me",
+            "### Tests added",
+            "### Testing performed",
+            "### Notes for the author",
+            "### Recommendations for follow-up",
+            "## Overview",
+            "## Overall assessment",
+        ] {
+            let reply = format!(
+                "1. src/a.rs:1 leaks\n2. src/b.rs:2 races\n{after}\n- src/c.rs:3 handles the retry"
+            );
+            assert_eq!(
+                locations_in(&reply),
+                Some(vec![at("src/a.rs", 1), at("src/b.rs", 2)]),
+                "{after}"
+            );
+        }
+        // A heading numbered as a finding is that only says what the section is.
+        let numbered = "I found 2 issues.\n## 1. Overview\nThe change in src/config.ts:5 moves \
+            the defaults.\n## 2. Findings\n- src/a.ts:1 x\n- src/b.ts:2 y\n\
+            ## 3. Recommendations\nSplit src/c.ts:3.";
+        assert_eq!(
+            locations_in(numbered),
+            Some(vec![at("src/a.ts", 1), at("src/b.ts", 2)])
+        );
+        // A finding's own suggested fix is no finding, and nor is what the
+        // assessment after the findings names.
+        let fixed = "### 1. Password compared in plain (src/login.py:14)\nIt uses `==`.\n\
+            #### Suggested fix (api/users.py:20)\nHash it as api/users.py:20 does.\n\
+            ### Overall assessment\nThe rest, as src/app.py:3, is fine.";
+        assert_eq!(locations_in(fixed), Some(vec![at("src/login.py", 14)]));
+    }
+
+    #[test]
+    fn findings_laid_out_two_ways_that_differ_have_no_places() {
+        // A numbered list and a list of bullets after it.
+        assert_eq!(
+            locations_in("1. src/a.rs:1 leaks\n2. src/b.rs:2 races\n\nAlso:\n- src/c.rs:3 nit"),
+            None
+        );
+        // A table and a list.
+        assert_eq!(
+            locations_in(
+                "| # | Where |\n|---|---|\n| 1 | src/a.rs:1 |\n\n1. src/b.rs:2 x\n2. src/c.rs:3 y"
+            ),
+            None
+        );
+        // Headings and bold titles that are findings' own are one way.
+        assert_eq!(
+            locations_in("### 1. Leak (src/a.rs:1)\n**2. Race (src/b.rs:2)**"),
+            Some(vec![at("src/a.rs", 1), at("src/b.rs", 2)])
+        );
+        // Findings laid out that name no place: the words around them say
+        // none either.
+        assert_eq!(
+            locations_in("I found 1 issue. For context, see src/x.rs:9.\n1. Missing tests"),
+            None
+        );
+        // Nor does code: no start, no place.
+        assert_eq!(
+            locations_in(
+                "1. src/a.rs:1 leaks\n```md\n2. src/x.rs:9 quoted\n- src/y.rs:3\n```\n2. src/b.rs:2 races"
+            ),
+            Some(vec![at("src/a.rs", 1), at("src/b.rs", 2)])
+        );
+        assert_eq!(locations_in("```\nsrc/a.rs:1\n```"), None);
     }
 
     #[test]
@@ -1072,8 +1319,25 @@ mod tests {
             ("Background job retries forever", Holds::Unsaid),
             ("Notes field is dropped", Holds::Unsaid),
             ("Also looked at", Holds::Unsaid),
+            ("No issues found", Holds::Other),
+            ("Bugs: none", Holds::Other),
+            ("Positive observations", Holds::Other),
+            ("Notes for the author", Holds::Other),
+            ("Suggested fix", Holds::Other),
+            ("Race in scheduler", Holds::Unsaid),
         ] {
             assert!(holds_of(title) == holds, "{title}");
+        }
+        for (title, section) in [
+            ("2. Findings", true),
+            ("1. Overview", true),
+            ("3. Recommendations", true),
+            ("1. No issues found", true),
+            ("1. Missing tests", false),
+            ("2. Tests miss the retry path", false),
+            ("1. Context leak", false),
+        ] {
+            assert_eq!(names_a_section(title), section, "{title}");
         }
         let reply =
             "I found 2 issues.\n\n**Tests miss the retry path**\nsrc/a.rs:1 retries once.\n\n\
@@ -1100,7 +1364,7 @@ mod tests {
             ])
         );
         let bullets = "Findings, most severe first:\n\n\
-            1. **`src/run.ts:42`** — the lock is never released.\n\
+            - **`src/run.ts:42`** — the lock is never released.\n\
             - src/lib/a.rs:7:15: an unwrap on user input\n\
             - In `./scripts/build.sh:3`, and again at src/run.ts:50.\n\
             - (Cargo.toml:12) is off.\n\
@@ -1126,7 +1390,7 @@ mod tests {
             Failure scenario: it calls mcp.ts:227 again.\n\n\
             2. `apps/api/common.ts:174`: Runs twice, as in `apps/api/budget.ts:73`.\n\
             3. Off by one: `src/c.rs:9`, like src/d.rs:4\n\
-            - **src/e.rs:1-3** and src/f.rs:8\n";
+            4. **src/e.rs:1-3** and src/f.rs:8\n";
         assert_eq!(
             locations_in(printed),
             Some(vec![
@@ -1217,6 +1481,7 @@ mod tests {
         assert_eq!(findings_in("```json\n[]\n```"), Some(0));
         assert_eq!(findings_in("```json\n{\"ok\":true}\n```"), None);
         assert_eq!(findings_in("I found 3 issues in PR #50."), Some(3));
+        assert_eq!(findings_in("I found (1) issue."), Some(1));
         assert_eq!(findings_in("I found no problems in the diff."), Some(0));
         assert_eq!(
             findings_in("15 findings, most severe first:\n\n1. ..."),

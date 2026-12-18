@@ -134,14 +134,19 @@ Each run has:
   `path:line` its text names (`src/a.ts:12`, in backticks or not, in a table or a list). An
   empty JSON list in the text is none (a finding may quote one). Sections whose title (a
   heading, or a short line of its own such as `Verified:`) says they are not findings (a
-  summary, strengths, what was verified or checked and found fine, tests, files reviewed,
-  scope, recommendations, notes) are not read; where a title says findings (findings, issues,
-  bugs, must fix, …), only those sections are. Where the reply sets out its findings (each
-  under a heading of its own such as `### 1.` or `## Issue 2:`, on lines that open with a bold
-  one such as `**1.` or `**Finding A:`, as the items of a list, or as the rows of a table),
-  only the first place of each counts: what one goes on to name (a caller, a failure
-  scenario, the items of a list under it) is no finding; a reply with no such layout has
-  every place it names. Where the reply says how many findings it has, only that many
+  summary, no issues found, strengths, what was verified or checked and found fine, tests,
+  files reviewed, scope, recommendations, a suggested fix, notes) are not read; where a title
+  says findings (findings, issues, bugs, must fix, …), only those sections are. Where the
+  reply sets out its findings (each under a heading or on a bold line of its own such as
+  `### 1.`, `## Issue 2:`, `**1.` or `**Finding A:`, as the items of a list, or as the rows of
+  a table), only the first place of each counts: what one goes on to name (a caller, a
+  failure scenario, the items of a list under it) is no finding. A heading that only names a
+  section ("### SQL injection", "### High") is never a finding's start. Where the layout is not
+  clear, no places are kept: where two layouts name different places (a numbered list and a
+  list of bullets after it), where a section under such a heading names a place that is in no
+  finding, or where findings are set out and none names a place. Only a reply with no
+  heading, list or table at all has every place it names. Nothing in a code block is read.
+  Where the reply says how many findings it has, only that many
   findings are kept, the first, a finding that names no place counting as one, and none
   where it says none. Of a range (`a.ts:12-30`) the
   first line is kept, and of `a.ts:12:5` line 12. A path has a `/` in it or ends in a known
