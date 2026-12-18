@@ -128,38 +128,18 @@ Each run has:
 - `locations`: where its findings point, as a `{path, line}` for each one with a file and a
   line, in the order they point. Never what a finding says. They come from the list the
   findings were reported as, when there was one that says so (`ReportFindings` calls that went
-  through, or Codex's own), which always wins. Otherwise they are read on your machine from the
-  same reply the number of findings is read from (above): a JSON list of findings in it with
-  a `file` (or `path`) and a `line`, as `/code-review` ends its reply with, or else each
-  `path:line` its text names (`src/a.ts:12`, in backticks or not, in a table or a list). An
-  empty JSON list in the text is none (a finding may quote one). Sections whose title (a
-  heading, or a short line of its own such as `Verified:`) says they are not findings (a
-  summary, no issues found, strengths, what was verified or checked and found fine, tests,
-  files reviewed, scope, recommendations, a suggested fix, notes) are not read; where a title
-  says findings (findings, issues, bugs, must fix, …), only those sections are. Where the
-  reply sets out its findings (each under a heading or on a bold line of its own such as
-  `### 1.`, `## Issue 2:`, `**1.` or `**Finding A:`, as the items of a list, or as the rows of
-  a table), only the first place of each counts: what one goes on to name (a caller, a
-  failure scenario, the items of a list under it) is no finding. A heading that only names a
-  section ("### SQL injection", "### High") is never a finding's start. Where the layout is not
-  clear, no places are kept: where two layouts name different places (a numbered list and a
-  list of bullets after it), where a section under such a heading names a place that is in no
-  finding, or where findings are set out and none names a place. Only a reply with no
-  heading, list or table at all has every place it names. Nothing in a code block is read.
-  Where the reply says how many findings it has, only that many
-  findings are kept, the first, a finding that names no place counting as one, and none
-  where it says none. Of a range (`a.ts:12-30`) the
-  first line is kept, and of `a.ts:12:5` line 12. A path has a `/` in it or ends in a known
-  kind of file (`.ts`, `.rs`, `.py`, `Cargo.toml`, `Dockerfile`, …): a URL, a time (`10:30`),
-  a version or address (`1.2.3:4`), a host and port (`db.example.com:5432`) and line 0 are not
-  places. A list's `file` is the repository's, as a reported list's is. In words, a file's
-  name alone (`runner.ts:93`) is the one file of that name the session read or changed (of
-  several, the one at the top of the repository), and left out otherwise; a relative path is
-  taken as the repository's. A place a reply names twice in one spelling is kept once. In
-  Cursor, the `` ```start:end:path `` citations its replies use are not read yet. At
-  most 500 a run. Uploaded, the path is relative
-  to the repository, and a finding in a file outside it is left out. Not there when neither
-  says: where they point is then not known.
+  through, or Codex's own), which always wins. Where a review did not report such a list, they
+  are read on your machine from the JSON list of findings its reply ends with, as Claude Code's
+  `/code-review` does: the same reply the number of findings is read from (above), and in it
+  the last fenced `json` block whose entries each have a `file` (or `path`) and a `line`. An
+  empty list is none (a finding may quote one). A list's `file` is the repository's, as a
+  reported list's is, and a place it has twice is kept once. A reply without such a list keeps
+  no places, whatever its words name (`src/a.ts:12` may be a finding, a caller of one, or what
+  was checked and found fine, and a wrong place is worse than none), so its findings show a
+  dash for **followed by a change**. Cursor's and Grok's replies have places only where they
+  have such a list. At most 500 a run. Uploaded, the path is relative to the repository, and a
+  finding in a file outside it is left out. Not there when neither says: where they point is
+  then not known.
 
 Nothing else of the arguments is kept: no free text, no path. A run is the same record in
 every content mode.

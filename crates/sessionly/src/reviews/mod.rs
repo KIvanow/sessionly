@@ -990,13 +990,12 @@ fn measure(
             .map(|facts| said_of(run, s, facts, forks, prompts, &members[i]))
             .unwrap_or_default();
         // Where they point: as the list they were reported in says, or else
-        // as that reply names them, a place once.
+        // as the list of findings in that reply does, a place once.
         if run.findings.is_none() && findings[i].is_some() {
             run.locations = locations[i].take();
         }
         if run.locations.is_none() {
-            run.locations = said_at.map(|list| {
-                let mut list = placed(list, s);
+            run.locations = said_at.map(|mut list| {
                 list.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
                 list.dedup();
                 list
@@ -1026,9 +1025,9 @@ fn said_of(
 ) -> (Option<u64>, Option<Vec<FindingAt>>) {
     let sub = |agent: &str| facts.subagents.iter().find(|sub| sub.agent_id == agent);
     match forks.get(run.id.as_str()) {
-        Some(fork) => sub(fork).map_or((None, None), |said| {
-            as_many(said.findings, said.locations.as_ref())
-        }),
+        Some(fork) => {
+            sub(fork).map_or((None, None), |said| (said.findings, said.locations.clone()))
+        }
         // Grok's `/review` runs in reviewers started from the session's own
         // thread: what they say they found, where each says.
         None if s.source == crate::paths::GROK && !members.is_empty() => {
@@ -1038,75 +1037,23 @@ fn said_of(
                 .map(|said| said.and_then(|sub| sub.findings))
                 .sum::<Option<u64>>();
             let mut locations: Option<Vec<FindingAt>> = None;
-            for list in said.iter().filter_map(|said| {
-                said.and_then(|sub| as_many(sub.findings, sub.locations.as_ref()).1)
-            }) {
-                locations.get_or_insert_with(Vec::new).extend(list);
+            for list in said
+                .iter()
+                .flatten()
+                .filter_map(|sub| sub.locations.as_ref())
+            {
+                locations
+                    .get_or_insert_with(Vec::new)
+                    .extend_from_slice(list);
             }
             (findings, locations)
         }
         None => {
             let prompt = prompts.get(run.id.as_str()).copied().unwrap_or(&run.id);
             let said = facts.review_replies.iter().find(|r| r.prompt_id == prompt);
-            said.map_or((None, None), |said| {
-                as_many(said.findings, said.locations.as_ref())
-            })
+            said.map_or((None, None), |said| (said.findings, said.locations.clone()))
         }
     }
-}
-
-/// What one reply says it found, and where: of the places it names, as many
-/// as it says it found, the first in its order. A place it names after
-/// those (one it checked and found fine, a test that covers one) is none of
-/// theirs, and a reply that says it found none points nowhere. A reply's
-/// places come already cut to as many findings (`locations_in`, where a
-/// finding with no place still counts as one): this cuts nothing more off
-/// them, and keeps a reply that found none from pointing anywhere.
-fn as_many(
-    findings: Option<u64>,
-    locations: Option<&Vec<FindingAt>>,
-) -> (Option<u64>, Option<Vec<FindingAt>>) {
-    let mut list = locations.cloned();
-    if let (Some(n), Some(list)) = (findings, &mut list) {
-        list.truncate(usize::try_from(n).unwrap_or(usize::MAX));
-    }
-    (findings, list.filter(|list| !list.is_empty()))
-}
-
-/// The places a reply names, with a file's name alone (`runner.ts:93`) as
-/// the session has the file: the one file of that name it read or changed,
-/// or where it has more than one, the one at the top of its repository. A
-/// name with no such file is no place: which file it is is not known. A path
-/// (`src/a.ts`, `/work/repo/src/a.ts`) is taken as it is: a relative one as
-/// the repository's, as a pull request names its files. A review often
-/// reads them elsewhere (a worktree of its own), which says nothing of
-/// where they are in the repository.
-fn placed(list: Vec<FindingAt>, s: &Session) -> Vec<FindingAt> {
-    let root = s.repo.as_ref().map(|r| r.root.trim_end_matches('/'));
-    list.into_iter()
-        .filter_map(|mut at| {
-            if at.path.contains('/') || at.path.starts_with('~') {
-                return Some(at);
-            }
-            let tail = format!("/{}", at.path);
-            let mut files = s
-                .files
-                .iter()
-                .map(|f| f.path.as_str())
-                .filter(|f| *f == at.path || f.ends_with(&tail));
-            let first = files.next();
-            let one = match (first, files.next()) {
-                (Some(only), None) => Some(only),
-                // The repository's own first.
-                (Some(_), Some(_)) => root
-                    .map(|root| format!("{root}{tail}"))
-                    .and_then(|own| s.files.iter().map(|f| f.path.as_str()).find(|f| *f == own)),
-                _ => None,
-            };
-            at.path = one?.to_string();
-            Some(at)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -2341,32 +2288,17 @@ mod tests {
             path: path.into(),
             line,
         };
-        let read = |second: u32, id: &str, path: &str| {
-            let call = json!({ "tool_use_id": id, "tool_name": "Read", "agent_id": "f1",
-                               "tool_input": { "file_path": path } });
-            let mut done = call.clone();
-            done["tool_response"] = json!({});
-            vec![
-                event(second, "PreToolUse", call),
-                event(second, "PostToolUse", done),
-            ]
-        };
         let report = json!({ "tool_use_id": "r9", "tool_name": "ReportFindings", "agent_id": "f2",
                              "tool_input": { "findings": [{ "file": "src/y.ts", "line": 4 }] } });
         let mut facts = costs(&[("f1", 1.0), ("f2", 1.0)]);
-        facts.subagents[0].findings = Some(7);
+        facts.subagents[0].findings = Some(4);
         facts.subagents[0].locations = Some(vec![
             at("src/b.ts", 9),
             at("src/a.ts", 3),
-            // named twice in the reply: one place
+            // in the list twice: one place
             at("src/b.ts", 9),
-            // a file's name alone, where the review read one file of that name
-            at("runner.ts", 93),
-            // and one it read two of, or none: which is not known
-            at("index.ts", 1),
-            at("gone.ts", 2),
-            // a path is the repository's as it is, wherever the review read it
-            at("lib/util.rs", 5),
+            // a file at the top of the repository
+            at("./README.md", 4),
         ]);
         // The second reported its findings as a list: the list wins.
         facts.subagents[1].locations = Some(vec![at("src/z.ts", 1)]);
@@ -2375,10 +2307,6 @@ mod tests {
                 vec![prompt(0, "p1", "review")],
                 skill(1, "t1", "code-review", "high", Some("f1")).into(),
                 subagent(2, 9, "f1").into(),
-                read(3, "x1", "/work/repo/apps/x/runner.ts"),
-                read(3, "x2", "/work/repo/a/index.ts"),
-                read(3, "x3", "/work/repo/b/index.ts"),
-                read(4, "x4", "/work/repo/.claude/worktrees/w1/lib/util.rs"),
                 vec![prompt(20, "p2", "again")],
                 skill(21, "t2", "code-review", "high", Some("f2")).into(),
                 subagent(22, 29, "f2").into(),
@@ -2394,19 +2322,18 @@ mod tests {
             placed,
             [
                 Some(vec![
-                    at("/work/repo/apps/x/runner.ts", 93),
-                    at("lib/util.rs", 5),
+                    at("./README.md", 4),
                     at("src/a.ts", 3),
                     at("src/b.ts", 9),
                 ]),
                 Some(vec![at("src/y.ts", 4)]),
             ]
         );
-        assert_eq!(s.reviews[0].findings, Some(7));
+        assert_eq!(s.reviews[0].findings, Some(4));
     }
 
     #[test]
-    fn a_reply_that_says_how_many_it_found_points_at_as_many() {
+    fn a_typed_reviews_reply_says_where_only_in_its_list_of_findings() {
         let at = |path: &str, line: u64| FindingAt {
             path: path.into(),
             line,
@@ -2422,73 +2349,17 @@ mod tests {
             );
             (s.reviews[0].findings, s.reviews[0].locations.clone())
         };
-        // What it checked and found fine is no finding.
         assert_eq!(
             reviewed(
-                "I found 1 issue.\n\n1. `src/a.ts:12` bug\n\nChecked and fine:\n\
-                 - `src/b.ts:30` ok\n- `src/c.ts:5` ok"
+                "I found 2 issues, the worst in `src/c.rs:1`.\n```json\n\
+                 [{\"file\":\"src/b.rs\",\"line\":3},{\"file\":\"src/a.rs\",\"line\":12}]\n```"
             ),
-            (Some(1), Some(vec![at("src/a.ts", 12)]))
+            (Some(2), Some(vec![at("src/a.rs", 12), at("src/b.rs", 3)]))
         );
-        // None found: the places it names are none.
+        // What its words name is no place.
         assert_eq!(
-            reviewed("I found no issues. I checked `src/b.ts:30` and `src/c.ts:5`."),
-            (Some(0), None)
-        );
-        // Not said how many: each it lists, but under a title that says
-        // they are not findings.
-        assert_eq!(
-            reviewed("1. `src/a.ts:12` is off\n\nChecked and fine:\n- `src/b.ts:30` ok"),
-            (None, Some(vec![at("src/a.ts", 12)]))
-        );
-        assert_eq!(
-            reviewed("1. `src/a.ts:12` is off\n2. `src/b.ts:30` leaks"),
-            (None, Some(vec![at("src/a.ts", 12), at("src/b.ts", 30)]))
-        );
-        // A finding with no place is still one of as many as it says.
-        assert_eq!(
-            reviewed(
-                "I found 2 issues.\n1. Missing tests (no line)\n2. src/b.ts:2\n\n\
-                 Verified:\n- src/c.ts:3 handles null"
-            ),
-            (Some(2), Some(vec![at("src/b.ts", 2)]))
-        );
-        assert_eq!(
-            reviewed("I found 2 issues.\n1. Missing tests\n2. `src/b.ts:2` x\n3. `src/c.ts:3` y"),
-            (Some(2), Some(vec![at("src/b.ts", 2)]))
-        );
-    }
-
-    #[test]
-    fn a_typed_reviews_reply_says_where_even_when_not_how_many() {
-        let at = |path: &str, line: u64| FindingAt {
-            path: path.into(),
-            line,
-        };
-        let said = review_said(
-            "p1",
-            "| # | Where |\n|---|---|\n| 1 | `src/a.rs:12-20` |\n| 2 | src/b.rs:3 |",
-        );
-        assert_eq!(
-            said,
-            Some(ReviewSaid {
-                prompt_id: "p1".into(),
-                findings: None,
-                locations: Some(vec![at("src/a.rs", 12), at("src/b.rs", 3)]),
-            })
-        );
-        let facts = Facts {
-            review_replies: said.into_iter().collect(),
-            ..Default::default()
-        };
-        let s = session(
-            vec![vec![prompt(0, "p1", "/security-review")]],
-            Some(&facts),
-        );
-        assert_eq!(s.reviews[0].findings, None);
-        assert_eq!(
-            s.reviews[0].locations,
-            Some(vec![at("src/a.rs", 12), at("src/b.rs", 3)])
+            reviewed("I found 1 issue.\n\n1. `src/a.ts:12` bug\n\nChecked:\n- `src/b.ts:30` ok"),
+            (Some(1), None)
         );
     }
 
