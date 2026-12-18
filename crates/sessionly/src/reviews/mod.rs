@@ -1058,7 +1058,10 @@ fn said_of(
 /// What one reply says it found, and where: of the places it names, as many
 /// as it says it found, the first in its order. A place it names after
 /// those (one it checked and found fine, a test that covers one) is none of
-/// theirs, and a reply that says it found none points nowhere.
+/// theirs, and a reply that says it found none points nowhere. A reply's
+/// places come already cut to as many findings (`locations_in`, where a
+/// finding with no place still counts as one): this cuts nothing more off
+/// them, and keeps a reply that found none from pointing anywhere.
 fn as_many(
     findings: Option<u64>,
     locations: Option<&Vec<FindingAt>>,
@@ -2432,10 +2435,27 @@ mod tests {
             reviewed("I found no issues. I checked `src/b.ts:30` and `src/c.ts:5`."),
             (Some(0), None)
         );
-        // Not said how many: each it lists.
+        // Not said how many: each it lists, but under a title that says
+        // they are not findings.
         assert_eq!(
             reviewed("1. `src/a.ts:12` is off\n\nChecked and fine:\n- `src/b.ts:30` ok"),
+            (None, Some(vec![at("src/a.ts", 12)]))
+        );
+        assert_eq!(
+            reviewed("1. `src/a.ts:12` is off\n2. `src/b.ts:30` leaks"),
             (None, Some(vec![at("src/a.ts", 12), at("src/b.ts", 30)]))
+        );
+        // A finding with no place is still one of as many as it says.
+        assert_eq!(
+            reviewed(
+                "I found 2 issues.\n1. Missing tests (no line)\n2. src/b.ts:2\n\n\
+                 Verified:\n- src/c.ts:3 handles null"
+            ),
+            (Some(2), Some(vec![at("src/b.ts", 2)]))
+        );
+        assert_eq!(
+            reviewed("I found 2 issues.\n1. Missing tests\n2. `src/b.ts:2` x\n3. `src/c.ts:3` y"),
+            (Some(2), Some(vec![at("src/b.ts", 2)]))
         );
     }
 

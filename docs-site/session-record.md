@@ -131,12 +131,18 @@ Each run has:
   through, or Codex's own), which always wins. Otherwise they are read on your machine from the
   same reply the number of findings is read from (above): a JSON list of findings in it with
   a `file` (or `path`) and a `line`, as `/code-review` ends its reply with, or else each
-  `path:line` its text names (`src/a.ts:12`, in backticks or not, in a table or a list). Where
-  the reply sets out its findings (under headings, on lines that open with a bold number, as
-  the items of a list, or as the rows of a table), only the first place of each counts: what
-  one goes on to name (a caller, a failure scenario, the items of a list under it) is no
-  finding; a reply with no such layout has every place it names. Where the reply says how
-  many findings it has, only that many of its places are kept, the first it names, and none
+  `path:line` its text names (`src/a.ts:12`, in backticks or not, in a table or a list). An
+  empty JSON list in the text is none (a finding may quote one). Sections whose title (a
+  heading, or a short line of its own such as `Verified:`) says they are not findings (a
+  summary, strengths, what was verified or checked and found fine, tests, files reviewed,
+  scope, recommendations, notes) are not read; where a title says findings (findings, issues,
+  bugs, must fix, …), only those sections are. Where the reply sets out its findings (each
+  under a heading of its own such as `### 1.` or `## Issue 2:`, on lines that open with a bold
+  one such as `**1.` or `**Finding A:`, as the items of a list, or as the rows of a table),
+  only the first place of each counts: what one goes on to name (a caller, a failure
+  scenario, the items of a list under it) is no finding; a reply with no such layout has
+  every place it names. Where the reply says how many findings it has, only that many
+  findings are kept, the first, a finding that names no place counting as one, and none
   where it says none. Of a range (`a.ts:12-30`) the
   first line is kept, and of `a.ts:12:5` line 12. A path has a `/` in it or ends in a known
   kind of file (`.ts`, `.rs`, `.py`, `Cargo.toml`, `Dockerfile`, …): a URL, a time (`10:30`),
@@ -144,7 +150,8 @@ Each run has:
   places. A list's `file` is the repository's, as a reported list's is. In words, a file's
   name alone (`runner.ts:93`) is the one file of that name the session read or changed (of
   several, the one at the top of the repository), and left out otherwise; a relative path is
-  taken as the repository's. A place a reply names twice is kept once. At
+  taken as the repository's. A place a reply names twice in one spelling is kept once. In
+  Cursor, the `` ```start:end:path `` citations its replies use are not read yet. At
   most 500 a run. Uploaded, the path is relative
   to the repository, and a finding in a file outside it is left out. Not there when neither
   says: where they point is then not known.
