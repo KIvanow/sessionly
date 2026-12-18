@@ -1,15 +1,20 @@
-//! How many findings a review's reply says it has: read on the machine, and
-//! only the number kept. A guess at a few known wordings, where not knowing
-//! is the safe side: a reply worded another way has no count.
+//! How many findings a review's reply says it has, and where: read on the
+//! machine, and only the number and each place's file and line kept. A guess
+//! at a few known wordings, where not knowing is the safe side: a reply
+//! worded another way has no count.
 
 use serde_json::Value;
+
+use crate::session::FindingAt;
 
 /// How far into a reply its number of findings is looked for: its first lines.
 const FINDINGS_WITHIN: usize = 400;
 
-/// How many findings a review's reply says it has, where its first lines say
-/// so in a way that can be relied on: a JSON list of them, or a number of
-/// findings, issues, problems or bugs that the reply opens a sentence with or
+/// How many findings a review's reply says it has, where it says so in a way
+/// that can be relied on: a JSON list of them (the whole reply, or a fenced
+/// `json` block in it of objects with a `file` or `path`, as `/code-review`
+/// ends with, whatever the words before it say), or in its first lines a
+/// number of findings, issues, problems or bugs that the reply opens a sentence with or
 /// says it found, kept or has ("15 findings, most severe first", "I reviewed
 /// PR #50 and found 4 issues", "there are no findings"). Read here on the
 /// machine; only the number is kept.
@@ -27,6 +32,9 @@ pub fn findings_in(reply: &str) -> Option<u64> {
             Value::Array(found) => Some(found.len() as u64),
             _ => None,
         };
+    }
+    if let Some(list) = listed_in(reply) {
+        return Some(list.len() as u64);
     }
     const THINGS: &[&str] = &[
         "finding", "findings", "issue", "issues", "problem", "problems", "bug", "bugs",
@@ -174,9 +182,337 @@ fn narrowed(raw: &[&str], i: usize) -> bool {
         || is(LATER, raw.get(last + 1).and_then(first))
 }
 
+/// Kinds of file a name with no `/` in it is taken to be by how it ends
+/// (`Cargo.toml:12`): anything else with no `/` is too like a host
+/// (`example.com:443`) to be one. A path with a `/` ends in any kind.
+const KINDS: &[&str] = &[
+    "astro", "bash", "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "cts", "dart", "ex",
+    "exs", "fish", "go", "gradle", "graphql", "h", "hcl", "hpp", "html", "ini", "java", "js",
+    "json", "jsonc", "jsx", "kt", "kts", "less", "lock", "lua", "md", "mdx", "mjs", "mts", "php",
+    "pl", "plist", "proto", "ps1", "py", "rb", "rs", "sass", "scala", "scss", "sh", "sql",
+    "svelte", "swift", "tf", "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml", "zig", "zsh",
+];
+
+/// Files known by a name with no kind (`Dockerfile:4`).
+const NAMES: &[&str] = &[
+    "Dockerfile",
+    "Makefile",
+    "Justfile",
+    "Rakefile",
+    "Gemfile",
+    "Procfile",
+    "Containerfile",
+];
+
+/// Characters of a path as a reply writes one. No `:` (a URL's scheme, a
+/// drive) and no `\` (Windows).
+fn of_a_path(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '@' | '+' | '~')
+}
+
+/// Where a review's reply says its findings are, file and line only: read
+/// here on the machine, and nothing else of the reply is kept.
+///
+/// A list of findings as JSON in the reply (a fenced `json` block of
+/// objects with a `file` or `path` and a `line`, as `/code-review` ends
+/// with) is what it says. Without one, each `path:line` the text names:
+/// `src/a.ts:12`, in backticks or not, in a table or a list; of a range
+/// (`a.ts:12-30`) its first line, as a finding reported as a list has one
+/// line; `a.ts:12:5` is line 12. A path has a `/` in it, or ends in a known
+/// kind of file (`KINDS`, `NAMES`). Not one: a URL (`https://host:443/…`, or
+/// a file at the end of one), a time (`10:30`), a version or an address
+/// (`1.2.3:4`, `127.0.0.1:8080`), a host and port (`db.example.com:5432`),
+/// line 0, a path stuck to more text (`a.rs:12abc`), and Windows paths. A
+/// place named twice is here twice (see `reviews::measure`).
+///
+/// None where the reply names no place.
+pub fn locations_in(reply: &str) -> Option<Vec<FindingAt>> {
+    let found = match listed_in(reply) {
+        // A list's file is the repository's, as `ReportFindings`'s is: one
+        // at its top is said to be there (`./README.md`), where a name alone
+        // in words is only a name (see `reviews::placed`).
+        Some(list) => super::located(&list)
+            .into_iter()
+            .map(|mut at| {
+                if !at.path.contains(['/', '\\']) {
+                    at.path = format!("./{}", at.path);
+                }
+                at
+            })
+            .collect(),
+        None => named_in(reply),
+    };
+    (!found.is_empty()).then_some(found)
+}
+
+/// A JSON list of findings in the reply, if it has one: a fenced `json`
+/// block of objects, one at least with a `file` or a `path`.
+fn listed_in(reply: &str) -> Option<Vec<Value>> {
+    let mut rest = reply;
+    while let Some(start) = rest.find("```json") {
+        let block = &rest[start + "```json".len()..];
+        // It ends at a fence that closes a list: a finding may quote one.
+        let mut ends = block.match_indices("```").map(|(end, _)| end);
+        let parsed = ends.find_map(|end| match serde_json::from_str(block[..end].trim()) {
+            Ok(Value::Array(list)) => Some((list, end)),
+            _ => None,
+        });
+        let Some((list, end)) = parsed else {
+            rest = block;
+            continue;
+        };
+        rest = &block[end..];
+        let of_findings = list.iter().any(|f| {
+            f.get("file")
+                .or(f.get("path"))
+                .is_some_and(Value::is_string)
+        });
+        if of_findings {
+            return Some(list);
+        }
+    }
+    None
+}
+
+/// The places the reply's text names, in order. Where it lists its findings
+/// (a numbered or bulleted list, or a table, with a place in an item), the
+/// place each item names first: what an item says after it (another file
+/// that calls the same code, a failure scenario on a line of its own) is no
+/// finding. Where it lists none, every place it names.
+fn named_in(reply: &str) -> Vec<FindingAt> {
+    let items: Vec<FindingAt> = reply
+        .lines()
+        .filter(|line| is_an_item(line))
+        .filter_map(|line| places_in(line).into_iter().next())
+        .collect();
+    if !items.is_empty() {
+        return items;
+    }
+    places_in(reply)
+}
+
+/// True for a line that is an item of a list or a row of a table: `1.`,
+/// `1)`, `-`, `*` or `+` and a space, or `|`, after any indent.
+fn is_an_item(line: &str) -> bool {
+    let line = line.trim_start();
+    if line.starts_with('|') {
+        return true;
+    }
+    let after_number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marker = if after_number.len() < line.len() {
+        after_number.strip_prefix(['.', ')'])
+    } else {
+        line.strip_prefix(['-', '*', '+'])
+    };
+    marker.is_some_and(|rest| rest.starts_with(' '))
+}
+
+/// Each `path:line` in `reply`, in order.
+fn places_in(reply: &str) -> Vec<FindingAt> {
+    let bytes = reply.as_bytes();
+    let mut found = Vec::new();
+    for (colon, _) in reply.match_indices(':') {
+        if !bytes.get(colon + 1).is_some_and(u8::is_ascii_digit) {
+            continue;
+        }
+        // The path: back from the colon, as far as it goes.
+        let start = reply[..colon]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| of_a_path(*c))
+            .last()
+            .map_or(colon, |(i, _)| i);
+        let path = &reply[start..colon];
+        // Part of a URL (`https://`, `host:3000/a.ts:12`) or of more than a
+        // path (`a:b.rs:3`).
+        // A Windows path (`C:\work\a.rs:12`) is none either.
+        if reply[..start].ends_with([':', '\\']) || path.starts_with("//") {
+            continue;
+        }
+        // The line: digits, then nothing that makes it more than one.
+        let digits = reply[colon + 1..]
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(reply.len() - colon - 1);
+        let after = reply[colon + 1 + digits..].chars().next();
+        if after.is_some_and(|c| c.is_alphanumeric() || c == '_') || digits > 7 {
+            continue;
+        }
+        let Some(line) = reply[colon + 1..colon + 1 + digits]
+            .parse::<u64>()
+            .ok()
+            .filter(|l| *l > 0)
+        else {
+            continue;
+        };
+        let path = path.trim_start_matches("./");
+        if is_a_file(path) {
+            found.push(FindingAt {
+                path: path.to_string(),
+                line,
+            });
+        }
+    }
+    found
+}
+
+/// True for what reads as a file's path: a name that ends in a kind (one of
+/// `KINDS` where the path has no `/`), or one of `NAMES`.
+fn is_a_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    if NAMES.contains(&name) {
+        return true;
+    }
+    let Some((stem, kind)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let kind_ok = !kind.is_empty()
+        && kind.chars().all(|c| c.is_ascii_alphanumeric())
+        && kind.starts_with(|c: char| c.is_ascii_alphabetic());
+    let stem_ok = stem.chars().any(|c| c.is_ascii_alphanumeric());
+    kind_ok
+        && stem_ok
+        && (path.contains('/') || KINDS.contains(&kind.to_ascii_lowercase().as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(path: &str, line: u64) -> FindingAt {
+        FindingAt {
+            path: path.into(),
+            line,
+        }
+    }
+
+    #[test]
+    fn a_replys_list_of_findings_says_where_they_are() {
+        // As `/code-review` ends: what it found, then the list as JSON.
+        let reply = "I reviewed PR #768 and found 2 issues. The worst is in `src/b.ts:90`.\n\n\
+            ```json\n[\n  {\n    \"file\": \"src/a.ts\",\n    \"line\": 2552,\n    \
+            \"summary\": \"Calls `x()` (see src/c.ts:4)\",\n    \"failure_scenario\": \"...\"\n  },\n  \
+            {\n    \"file\": \"src/b.ts\",\n    \"line\": 90,\n    \"summary\": \"y\"\n  },\n  \
+            {\n    \"file\": \"src/b.ts\",\n    \"summary\": \"no line\"\n  }\n]\n```\n";
+        // The list wins over what the text names, and nothing of it is kept but these.
+        assert_eq!(
+            locations_in(reply),
+            Some(vec![at("src/a.ts", 2552), at("src/b.ts", 90)])
+        );
+        // As the whole reply. A list's file is the repository's, at its top
+        // when it has no `/`: said so, as a name alone in words is not.
+        assert_eq!(
+            locations_in(
+                "```json\n[{\"path\":\"a/b.rs\",\"line\":3},{\"file\":\"README.md\",\"line\":4}]\n```"
+            ),
+            Some(vec![at("a/b.rs", 3), at("./README.md", 4)])
+        );
+        // A finding may quote a fence: the list ends at the one that closes it.
+        assert_eq!(
+            locations_in(
+                "Two.\n```json\n[{\"file\":\"a/b.rs\",\"line\":3,\"summary\":\"```rs x``` c/d.rs:9\"},\
+                 {\"file\":\"a/c.rs\",\"line\":4}]\n```\nDone, see e/f.rs:1."
+            ),
+            Some(vec![at("a/b.rs", 3), at("a/c.rs", 4)])
+        );
+        // A list that is not of findings is no list of them: the text is read.
+        assert_eq!(
+            locations_in("See `src/a.rs:5`.\n```json\n{\"ok\": true}\n```\n```json\n[1, 2]\n```"),
+            Some(vec![at("src/a.rs", 5)])
+        );
+    }
+
+    #[test]
+    fn a_reply_in_words_says_where_by_file_and_line() {
+        let table = "I found 3 issues in PR #41.\n\n\
+            | # | Where | Finding | Severity |\n|---|---|---|---|\n\
+            | 1 | `apps/server/src/pulls.ts:120` | The count is off | High |\n\
+            | 2 | apps/web/src/Review.tsx:88-104 | Stale state | Medium |\n\
+            | 3 | `crates/sessionly/src/upload.rs:353–360` | Paths kept | Low |\n";
+        assert_eq!(
+            locations_in(table),
+            Some(vec![
+                at("apps/server/src/pulls.ts", 120),
+                at("apps/web/src/Review.tsx", 88),
+                at("crates/sessionly/src/upload.rs", 353),
+            ])
+        );
+        let bullets = "Findings, most severe first:\n\n\
+            1. **`src/run.ts:42`** — the lock is never released.\n\
+            - src/lib/a.rs:7:15: an unwrap on user input\n\
+            - In `./scripts/build.sh:3`, and again at src/run.ts:50.\n\
+            - (Cargo.toml:12) is off.\n\
+            - The README.md:9 example is wrong.\n\
+            * `/home/ann/repo/src/x.py:31`\n\
+            - Dockerfile:4 pins no version.\n";
+        assert_eq!(
+            locations_in(bullets),
+            Some(vec![
+                at("src/run.ts", 42),
+                at("src/lib/a.rs", 7),
+                at("scripts/build.sh", 3),
+                at("Cargo.toml", 12),
+                at("README.md", 9),
+                at("/home/ann/repo/src/x.py", 31),
+                at("Dockerfile", 4),
+            ])
+        );
+        // As Claude Code prints `/code-review`'s findings: each opens with its
+        // place, and what it says after may name others, which are not findings.
+        let printed = "12 findings, most severe first:\n\n\
+            1. `apps/cli/doctor.ts:206`: The check passes (see budget.ts:73).\n\n   \
+            Failure scenario: it calls mcp.ts:227 again.\n\n\
+            2. `apps/api/common.ts:174`: Runs twice, as in `apps/api/budget.ts:73`.\n\
+            | 3 | `src/c.rs:9` | like src/d.rs:4 |\n\
+            - **src/e.rs:1-3** and src/f.rs:8\n";
+        assert_eq!(
+            locations_in(printed),
+            Some(vec![
+                at("apps/cli/doctor.ts", 206),
+                at("apps/api/common.ts", 174),
+                at("src/c.rs", 9),
+                at("src/e.rs", 1),
+            ])
+        );
+        // In words alone, with no list: every place it names.
+        assert_eq!(
+            locations_in("The bug is in src/a.rs:3, called from src/b.rs:9.\nAlso lib/c.py:2."),
+            Some(vec![
+                at("src/a.rs", 3),
+                at("src/b.rs", 9),
+                at("lib/c.py", 2)
+            ])
+        );
+        // The same place named twice is there twice: one run keeps it once.
+        assert_eq!(
+            locations_in("`a/b.go:3` and again a/b.go:3"),
+            Some(vec![at("a/b.go", 3), at("a/b.go", 3)])
+        );
+    }
+
+    #[test]
+    fn what_only_looks_like_a_file_and_line_is_not_one() {
+        for none in [
+            // URLs, with a port or a path that ends like a file
+            "See https://example.com:443/docs and http://localhost:3000/src/a.ts:12.",
+            "Fetched //cdn.example.com:8080/x.js:5 here",
+            // times, versions, hosts and ports
+            "Ran at 10:30 and 12:00:00; node 18.3:4 is fine.",
+            "Connects to db.example.com:5432 and redis:6379, also 127.0.0.1:8080.",
+            "Upgrade to v1.2.3:4 later.",
+            // no line, or line 0, or a number that is no line
+            "In src/a.ts:0 and src/a.ts: nothing; src/a.ts:12345678901.",
+            // a path with no slash and no known kind of file
+            "In foo.bar:12 and notes:3.",
+            // stuck to more text
+            "Read a.rs:12abc and x_a.rs:3_4",
+            // Windows
+            "C:\\work\\a.rs:12",
+            "I found no issues.",
+            "",
+        ] {
+            assert_eq!(locations_in(none), None, "{none}");
+        }
+    }
 
     #[test]
     fn a_reply_says_how_many_findings_in_a_few_known_ways() {
@@ -193,6 +529,16 @@ mod tests {
             Some(15)
         );
         assert_eq!(findings_in("No findings."), Some(0));
+        // A list of findings after the words: the list is what was found,
+        // whatever the words say.
+        let listed = "I found no bugs in the fixes. What is left is below.\n\n```json\n\
+            [{\"file\": \"src/a.c\", \"line\": 3, \"summary\": \"x\"}, {\"file\": \"src/b.c\"}]\n```";
+        assert_eq!(findings_in(listed), Some(2));
+        // A list of something else says nothing.
+        assert_eq!(
+            findings_in("I found 3 issues.\n```json\n[{\"n\": 1}]\n```"),
+            Some(3)
+        );
         // further into the first lines, said as found, kept or had
         for (reply, n) in [
             ("I reviewed PR #50 at high effort and found 4 issues.", 4),

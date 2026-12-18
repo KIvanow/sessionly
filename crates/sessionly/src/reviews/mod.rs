@@ -36,7 +36,7 @@ use crate::session::{FindingAt, Outcome, ReviewRan, ReviewRun, ReviewVia, Sessio
 use crate::transcript::{Facts, ReviewMode, ReviewSaid, ReviewerThread};
 
 mod findings;
-pub use findings::findings_in;
+pub use findings::{findings_in, locations_in};
 
 /// The commands that are reviews. A plugin's skill matches on its last part
 /// (`anything:code-review`). A team's own review skill under another name is
@@ -246,11 +246,13 @@ pub fn is_typed_review(prompt: &str) -> bool {
 
 /// What the reply that ends a typed review's turn says it found, for the
 /// prompt the command was. Every agent's reply is read here, and only the
-/// number is kept.
+/// number and where the findings are (file and line) are kept.
 pub fn review_said(prompt_id: &str, reply: &str) -> Option<ReviewSaid> {
-    Some(ReviewSaid {
+    let (findings, locations) = (findings_in(reply), locations_in(reply));
+    (findings.is_some() || locations.is_some()).then(|| ReviewSaid {
         prompt_id: prompt_id.to_string(),
-        findings: findings_in(reply)?,
+        findings,
+        locations,
     })
 }
 
@@ -981,9 +983,24 @@ fn measure(
                 run.duration_ms = None;
             }
         }
-        // Where they point is known only of findings reported as a list.
+        // What the reply that ended the review says: the last reply of the
+        // subagent it ran in, or where it forked none, the main thread's
+        // reply to it.
+        let (said_findings, said_at) = facts
+            .map(|facts| said_of(run, s, facts, forks, prompts, &members[i]))
+            .unwrap_or_default();
+        // Where they point: as the list they were reported in says, or else
+        // as that reply names them, a place once.
         if run.findings.is_none() && findings[i].is_some() {
             run.locations = locations[i].take();
+        }
+        if run.locations.is_none() {
+            run.locations = said_at.map(|list| {
+                let mut list = placed(list, s);
+                list.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+                list.dedup();
+                list
+            });
         }
         if let Some(list) = &mut run.locations {
             // One for each finding, in the order they point: the same
@@ -991,37 +1008,88 @@ fn measure(
             list.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
             list.truncate(MOST_LOCATIONS);
         }
-        // Reported as a list, or else what the last reply of the subagent
-        // the review ran in says.
-        // Where it forked none, what the main thread's reply to it says.
-        run.findings = run.findings.or(findings[i]).or_else(|| {
-            let facts = facts?;
-            match forks.get(run.id.as_str()) {
-                Some(fork) => {
-                    let said = facts.subagents.iter().find(|sub| sub.agent_id == *fork)?;
-                    said.findings
-                }
-                // Grok's `/review` runs in reviewers started from the session's
-                // own thread, one for each pull request of a stack: what they
-                // say they found, where each says.
-                None if s.source == crate::paths::GROK && !members[i].is_empty() => members[i]
-                    .iter()
-                    .map(|agent| {
-                        let said = facts.subagents.iter().find(|sub| sub.agent_id == *agent);
-                        said.and_then(|sub| sub.findings)
-                    })
-                    .sum::<Option<u64>>(),
-                None => {
-                    let prompt = prompts.get(run.id.as_str()).copied().unwrap_or(&run.id);
-                    let said = facts
-                        .review_replies
-                        .iter()
-                        .find(|r| r.prompt_id == prompt)?;
-                    Some(said.findings)
-                }
-            }
-        });
+        // Reported as a list, or else what that reply says.
+        run.findings = run.findings.or(findings[i]).or(said_findings);
     }
+}
+
+/// What the reply that ended a run says it found, and where: the last reply
+/// of the subagent it forked to run in; Grok's reviewers', each of a pull
+/// request of a stack; or the main thread's reply to the typed command.
+fn said_of(
+    run: &ReviewRun,
+    s: &Session,
+    facts: &Facts,
+    forks: &HashMap<String, &str>,
+    prompts: &HashMap<String, &str>,
+    members: &HashSet<&str>,
+) -> (Option<u64>, Option<Vec<FindingAt>>) {
+    let sub = |agent: &str| facts.subagents.iter().find(|sub| sub.agent_id == agent);
+    match forks.get(run.id.as_str()) {
+        Some(fork) => {
+            sub(fork).map_or((None, None), |said| (said.findings, said.locations.clone()))
+        }
+        // Grok's `/review` runs in reviewers started from the session's own
+        // thread: what they say they found, where each says.
+        None if s.source == crate::paths::GROK && !members.is_empty() => {
+            let said: Vec<_> = members.iter().map(|agent| sub(agent)).collect();
+            let findings = said
+                .iter()
+                .map(|said| said.and_then(|sub| sub.findings))
+                .sum::<Option<u64>>();
+            let mut locations: Option<Vec<FindingAt>> = None;
+            for list in said
+                .iter()
+                .filter_map(|said| said.and_then(|sub| sub.locations.as_ref()))
+            {
+                locations
+                    .get_or_insert_with(Vec::new)
+                    .extend(list.iter().cloned());
+            }
+            (findings, locations)
+        }
+        None => {
+            let prompt = prompts.get(run.id.as_str()).copied().unwrap_or(&run.id);
+            let said = facts.review_replies.iter().find(|r| r.prompt_id == prompt);
+            said.map_or((None, None), |said| (said.findings, said.locations.clone()))
+        }
+    }
+}
+
+/// The places a reply names, with a file's name alone (`runner.ts:93`) as
+/// the session has the file: the one file of that name it read or changed,
+/// or where it has more than one, the one at the top of its repository. A
+/// name with no such file is no place: which file it is is not known. A path
+/// (`src/a.ts`, `/work/repo/src/a.ts`) is taken as it is: a relative one as
+/// the repository's, as a pull request names its files. A review often
+/// reads them elsewhere (a worktree of its own), which says nothing of
+/// where they are in the repository.
+fn placed(list: Vec<FindingAt>, s: &Session) -> Vec<FindingAt> {
+    let root = s.repo.as_ref().map(|r| r.root.trim_end_matches('/'));
+    list.into_iter()
+        .filter_map(|mut at| {
+            if at.path.contains('/') || at.path.starts_with('~') {
+                return Some(at);
+            }
+            let tail = format!("/{}", at.path);
+            let mut files = s
+                .files
+                .iter()
+                .map(|f| f.path.as_str())
+                .filter(|f| *f == at.path || f.ends_with(&tail));
+            let first = files.next();
+            let one = match (first, files.next()) {
+                (Some(only), None) => Some(only),
+                // The repository's own first.
+                (Some(_), Some(_)) => root
+                    .map(|root| format!("{root}{tail}"))
+                    .and_then(|own| s.files.iter().map(|f| f.path.as_str()).find(|f| *f == own)),
+                _ => None,
+            };
+            at.path = one?.to_string();
+            Some(at)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1708,7 +1776,8 @@ mod tests {
         let facts = Facts {
             review_replies: vec![ReviewSaid {
                 prompt_id: "p1".into(),
-                findings: 4,
+                findings: Some(4),
+                locations: None,
             }],
             ..Default::default()
         };
@@ -1733,7 +1802,8 @@ mod tests {
         let facts = Facts {
             review_replies: vec![ReviewSaid {
                 prompt_id: "p1".into(),
-                findings: 3,
+                findings: Some(3),
+                locations: None,
             }],
             ..Default::default()
         };
@@ -2249,6 +2319,109 @@ mod tests {
     }
 
     #[test]
+    fn where_a_reviews_reply_says_its_findings_are_is_kept_where_none_were_reported() {
+        let at = |path: &str, line: u64| FindingAt {
+            path: path.into(),
+            line,
+        };
+        let read = |second: u32, id: &str, path: &str| {
+            let call = json!({ "tool_use_id": id, "tool_name": "Read", "agent_id": "f1",
+                               "tool_input": { "file_path": path } });
+            let mut done = call.clone();
+            done["tool_response"] = json!({});
+            vec![
+                event(second, "PreToolUse", call),
+                event(second, "PostToolUse", done),
+            ]
+        };
+        let report = json!({ "tool_use_id": "r9", "tool_name": "ReportFindings", "agent_id": "f2",
+                             "tool_input": { "findings": [{ "file": "src/y.ts", "line": 4 }] } });
+        let mut facts = costs(&[("f1", 1.0), ("f2", 1.0)]);
+        facts.subagents[0].findings = Some(4);
+        facts.subagents[0].locations = Some(vec![
+            at("src/b.ts", 9),
+            at("src/a.ts", 3),
+            // named twice in the reply: one place
+            at("src/b.ts", 9),
+            // a file's name alone, where the review read one file of that name
+            at("runner.ts", 93),
+            // and one it read two of, or none: which is not known
+            at("index.ts", 1),
+            at("gone.ts", 2),
+            // a path is the repository's as it is, wherever the review read it
+            at("lib/util.rs", 5),
+        ]);
+        // The second reported its findings as a list: the list wins.
+        facts.subagents[1].locations = Some(vec![at("src/z.ts", 1)]);
+        let s = session(
+            vec![
+                vec![prompt(0, "p1", "review")],
+                skill(1, "t1", "code-review", "high", Some("f1")).into(),
+                subagent(2, 9, "f1").into(),
+                read(3, "x1", "/work/repo/apps/x/runner.ts"),
+                read(3, "x2", "/work/repo/a/index.ts"),
+                read(3, "x3", "/work/repo/b/index.ts"),
+                read(4, "x4", "/work/repo/.claude/worktrees/w1/lib/util.rs"),
+                vec![prompt(20, "p2", "again")],
+                skill(21, "t2", "code-review", "high", Some("f2")).into(),
+                subagent(22, 29, "f2").into(),
+                vec![
+                    event(28, "PreToolUse", report.clone()),
+                    event(28, "PostToolUse", report),
+                ],
+            ],
+            Some(&facts),
+        );
+        let placed: Vec<_> = s.reviews.iter().map(|r| r.locations.clone()).collect();
+        assert_eq!(
+            placed,
+            [
+                Some(vec![
+                    at("/work/repo/apps/x/runner.ts", 93),
+                    at("lib/util.rs", 5),
+                    at("src/a.ts", 3),
+                    at("src/b.ts", 9),
+                ]),
+                Some(vec![at("src/y.ts", 4)]),
+            ]
+        );
+        assert_eq!(s.reviews[0].findings, Some(4));
+    }
+
+    #[test]
+    fn a_typed_reviews_reply_says_where_even_when_not_how_many() {
+        let at = |path: &str, line: u64| FindingAt {
+            path: path.into(),
+            line,
+        };
+        let said = review_said(
+            "p1",
+            "| # | Where |\n|---|---|\n| 1 | `src/a.rs:12-20` |\n| 2 | src/b.rs:3 |",
+        );
+        assert_eq!(
+            said,
+            Some(ReviewSaid {
+                prompt_id: "p1".into(),
+                findings: None,
+                locations: Some(vec![at("src/a.rs", 12), at("src/b.rs", 3)]),
+            })
+        );
+        let facts = Facts {
+            review_replies: said.into_iter().collect(),
+            ..Default::default()
+        };
+        let s = session(
+            vec![vec![prompt(0, "p1", "/security-review")]],
+            Some(&facts),
+        );
+        assert_eq!(s.reviews[0].findings, None);
+        assert_eq!(
+            s.reviews[0].locations,
+            Some(vec![at("src/a.rs", 12), at("src/b.rs", 3)])
+        );
+    }
+
+    #[test]
     fn what_a_review_turns_last_reply_found_is_the_runs_findings() {
         assert!(is_typed_review("/code-review #41"));
         assert!(!is_typed_review("fix it"));
@@ -2257,7 +2430,8 @@ mod tests {
             review_said("p1", "I found 2 issues in #41."),
             Some(ReviewSaid {
                 prompt_id: "p1".into(),
-                findings: 2
+                findings: Some(2),
+                locations: None,
             })
         );
         assert_eq!(review_said("p1", "Do not merge this yet."), None);

@@ -436,12 +436,13 @@ pub struct ReviewRun {
     /// neither says: not known, which is not zero.
     pub findings: Option<u64>,
     /// Where its findings point, where it reported them as a list that
-    /// says so (`ReportFindings`, or Codex's own): a file and a line each.
+    /// says so (`ReportFindings`, or Codex's own), or else where the reply
+    /// that ends the review names them (`path:line`, or a JSON list of
+    /// findings in it, see `reviews::locations_in`): a file and a line each.
     /// Never what a finding says. One with no file or line is not here,
     /// and once uploaded neither is one in a file outside the repository,
-    /// and the file is relative to the repository. Left out when the
-    /// findings were not reported as such a list: where they point is then
-    /// not known.
+    /// and the file is relative to the repository. Left out when neither
+    /// says: where they point is then not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locations: Option<Vec<FindingAt>>,
 }

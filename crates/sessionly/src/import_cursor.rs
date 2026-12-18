@@ -909,7 +909,7 @@ mod tests {
             .iter()
             .map(|r| (r.prompt_id.as_str(), r.findings))
             .collect();
-        assert_eq!(said, [("p1", 2)]);
+        assert_eq!(said, [("p1", Some(2))]);
         let s = crate::normalize::from_events(&events, Some(&facts), CURSOR).unwrap();
         let found: Vec<_> = s.reviews.iter().map(|r| r.findings).collect();
         assert_eq!(found, [Some(2), None]);

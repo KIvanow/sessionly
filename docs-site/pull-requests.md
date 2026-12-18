@@ -829,7 +829,11 @@ in another file. How it is told:
   lines takes the window from the first to the last. A file deleted since changed them all; one
   renamed is followed to its new name.
 - **A finding** of a review run is compared the same way, from the last commit the pull request
-  had when the run started. A run on changes not committed yet is compared from the commit
+  had when the run started. Where a finding is comes from the binary: from the list the run
+  reported its findings as (`ReportFindings`, or Codex's own), or, where it reported none, from
+  the file and line each place its reply names (`src/a.ts:12`, or a JSON list of findings in
+  the reply, as `/code-review` ends with). Only the path and line leave the machine (see
+  [Review runs](session-record.md#review-runs)). A run on changes not committed yet is compared from the commit
   before them, so what was committed after it counts as following it; so does one whose commit
   was amended or squashed after it.
 - **An applied suggestion** is a comment by a bot whose window first changed in a commit made
@@ -846,7 +850,7 @@ in another file. How it is told:
 - a commit a rebase or force-push left, or took the head back before (the comparison has
   diverged or is behind), one GitHub no longer has, or a file whose diff GitHub gave none of
   (too large, binary);
-- a finding that names no file and line (one reported in words, not as a list), one whose run
+- a finding that names no file and line (in its list, or in its reply), one whose run
   has no time, or one that ran before the pull request's first commit;
 - a run counted in two pull requests whose reports say different things followed it;
 - on a pull request with more than 250 commits, what GitHub does not list.
