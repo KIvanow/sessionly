@@ -1205,7 +1205,7 @@
           "default": null
         },
         "locations": {
-          "description": "Where its findings point, where it reported them as a list that\nsays so (`ReportFindings`, or Codex's own): a file and a line each.\nNever what a finding says. One with no file or line is not here,\nand once uploaded neither is one in a file outside the repository,\nand the file is relative to the repository. Left out when the\nfindings were not reported as such a list: where they point is then\nnot known.",
+          "description": "Where its findings point, where it reported them as a list that\nsays so (`ReportFindings`, or Codex's own), or else where the JSON\nlist of findings in the reply that ends the review says (see\n`reviews::locations_in`): a file and a line each.\nNever what a finding says. One with no file or line is not here,\nand once uploaded neither is one in a file outside the repository,\nand the file is relative to the repository. Left out when neither\nsays: where they point is then not known.",
           "type": [
             "array",
             "null"

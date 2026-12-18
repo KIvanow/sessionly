@@ -156,6 +156,8 @@ pub struct Subagent {
     pub usage: UsageByModel,
     /// How many findings its last reply names (see `reviews::findings_in`).
     pub findings: Option<u64>,
+    /// Where that reply says they are (see `reviews::locations_in`).
+    pub locations: Option<Vec<crate::session::FindingAt>>,
 }
 
 /// Claude Code's own totals from the last `cost-state` row.
@@ -420,6 +422,7 @@ impl TranscriptSummary {
                         output_tokens: total.output,
                         estimated_cost_usd: total.priced_cost(),
                         findings: sub.findings,
+                        locations: sub.locations.clone(),
                     }
                 })
                 .collect(),
@@ -571,13 +574,17 @@ pub struct ReviewerThread {
 }
 
 /// The number of findings the reply to a typed review names (see
-/// `reviews::findings_in`), by the prompt the command was: the reply itself
+/// `reviews::findings_in`), and where it says they are (file and line, see
+/// `reviews::locations_in`), by the prompt the command was: the reply itself
 /// is not kept.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReviewSaid {
     pub prompt_id: String,
-    pub findings: u64,
+    /// None where the reply does not say how many, but says where.
+    pub findings: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locations: Option<Vec<crate::session::FindingAt>>,
 }
 
 /// "Reusing high effort, the level you typed last time."
@@ -601,6 +608,10 @@ pub struct SubagentFacts {
     /// How many findings its last reply names, where it says so (see
     /// `reviews::findings_in`): used for the subagent a review ran in.
     pub findings: Option<u64>,
+    /// Where that reply says they are, file and line only (see
+    /// `reviews::locations_in`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locations: Option<Vec<crate::session::FindingAt>>,
 }
 
 impl Facts {
@@ -671,6 +682,7 @@ pub fn parse(path: &Path) -> Result<TranscriptSummary> {
             description: text("description"),
             usage,
             findings: last_reply.as_deref().and_then(crate::reviews::findings_in),
+            locations: last_reply.as_deref().and_then(crate::reviews::locations_in),
         });
     }
     Ok(summary)
@@ -1492,7 +1504,7 @@ mod tests {
             .iter()
             .map(|r| (r.prompt_id.as_str(), r.findings))
             .collect();
-        assert_eq!(said, [("p1", 3), ("p3", 10), ("p5", 0)]);
+        assert_eq!(said, [("p1", Some(3)), ("p3", Some(10)), ("p5", Some(0))]);
         assert_eq!(facts.review_launches.len(), 1);
     }
 
@@ -1520,7 +1532,7 @@ mod tests {
             said.map(|r| (r.prompt_id.clone(), r.findings))
                 .collect::<Vec<_>>()
         };
-        let found = [("p1".to_string(), 3)];
+        let found = [("p1".to_string(), Some(3))];
         // A message from another session, or a task that fired, is put in as
         // Claude Code's own row under a prompt of its own: a new turn.
         let mut peer = user("p2", "A message from another session.");

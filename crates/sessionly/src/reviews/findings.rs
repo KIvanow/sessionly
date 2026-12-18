@@ -1,18 +1,26 @@
-//! How many findings a review's reply says it has: read on the machine, and
-//! only the number kept. A guess at a few known wordings, where not knowing
-//! is the safe side: a reply worded another way has no count.
+//! How many findings a review's reply says it has, and where: read on the
+//! machine, and only the number and each place's file and line kept. The
+//! number is a guess at a few known wordings, where not knowing is the safe
+//! side: a reply worded another way has no count. The places are only ever
+//! those of a JSON list of findings in the reply: its words name too many
+//! places, in too many ways, to tell which are its findings'.
 
 use serde_json::Value;
+
+use crate::session::FindingAt;
 
 /// How far into a reply its number of findings is looked for: its first lines.
 const FINDINGS_WITHIN: usize = 400;
 
-/// How many findings a review's reply says it has, where its first lines say
-/// so in a way that can be relied on: a JSON list of them, or a number of
-/// findings, issues, problems or bugs that the reply opens a sentence with or
-/// says it found, kept or has ("15 findings, most severe first", "I reviewed
-/// PR #50 and found 4 issues", "there are no findings"). Read here on the
-/// machine; only the number is kept.
+/// How many findings a review's reply says it has, where it says so in a way
+/// that can be relied on: a JSON list of them (the whole reply, or the last
+/// fenced `json` block in it of objects that each have a `file` or `path`
+/// and a `line`, as `/code-review` ends with, whatever the words before it
+/// say), or in its first lines a number of findings, issues, problems or
+/// bugs that the reply opens a sentence with or says it found, kept or has
+/// ("15 findings, most severe first", "I reviewed PR #50 and found 4
+/// issues", "there are no findings"). Read here on the machine; only the
+/// number is kept.
 ///
 /// None when the reply words it another way, and when it is not clear which
 /// number is meant: "the two earlier findings are fixed" counts nothing, two
@@ -27,6 +35,9 @@ pub fn findings_in(reply: &str) -> Option<u64> {
             Value::Array(found) => Some(found.len() as u64),
             _ => None,
         };
+    }
+    if let Some(list) = listed_in(reply) {
+        return Some(list.len() as u64);
     }
     const THINGS: &[&str] = &[
         "finding", "findings", "issue", "issues", "problem", "problems", "bug", "bugs",
@@ -174,9 +185,182 @@ fn narrowed(raw: &[&str], i: usize) -> bool {
         || is(LATER, raw.get(last + 1).and_then(first))
 }
 
+/// Where a review's reply says its findings are, file and line only: read
+/// here on the machine, and nothing else of the reply is kept. Only a JSON
+/// list of findings in the reply says so (see `listed_in`), as `/code-review`
+/// ends with; a file with no `/` in it is at the top of the repository
+/// (`./README.md`), as a reported list's is. None where the reply has no
+/// such list: what its words name (`src/a.ts:12`) may be a finding, or a
+/// caller of one, or what it checked and found fine, and a wrong place is
+/// worse than none.
+pub fn locations_in(reply: &str) -> Option<Vec<FindingAt>> {
+    let found: Vec<FindingAt> = super::located(&listed_in(reply)?)
+        .into_iter()
+        .map(|mut at| {
+            if !at.path.contains(['/', '\\']) {
+                at.path = format!("./{}", at.path);
+            }
+            at
+        })
+        .collect();
+    (!found.is_empty()).then_some(found)
+}
+
+/// The JSON list of findings in the reply, if it has one: the last fenced
+/// `json` block that is a list of them, each with a `file` or a `path` and a
+/// `line` (an earlier one may be an example or a fixture the review quotes).
+/// An empty list is none of them: a reply may quote one (a response body)
+/// between its findings. A reply that is an empty list and nothing else has
+/// none found (see `findings_in`). A line written as a string of digits is
+/// read as the number.
+fn listed_in(reply: &str) -> Option<Vec<Value>> {
+    let mut rest = reply;
+    let mut found = None;
+    while let Some(start) = rest.find("```json") {
+        let block = &rest[start + "```json".len()..];
+        // It ends at a fence that closes a list: a finding may quote one.
+        let mut ends = block.match_indices("```").map(|(end, _)| end);
+        let parsed = ends.find_map(|end| match serde_json::from_str(block[..end].trim()) {
+            Ok(Value::Array(list)) => Some((list, end)),
+            _ => None,
+        });
+        let Some((list, end)) = parsed else {
+            rest = block;
+            continue;
+        };
+        rest = &block[end..];
+        if !list.is_empty() && list.iter().all(|f| line_of(f).is_some() && named(f)) {
+            found = Some(list);
+        }
+    }
+    found.map(|list| {
+        list.into_iter()
+            .map(|mut f| {
+                f["line"] = line_of(&f).into();
+                f
+            })
+            .collect()
+    })
+}
+
+/// True for a finding of a list that names its file.
+fn named(finding: &Value) -> bool {
+    finding["file"].is_string() || finding["path"].is_string()
+}
+
+/// A finding's line: a number above 0, or a string of digits that is one.
+fn line_of(finding: &Value) -> Option<u64> {
+    match &finding["line"] {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse().ok()
+        }
+        _ => None,
+    }
+    .filter(|line| *line > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(path: &str, line: u64) -> FindingAt {
+        FindingAt {
+            path: path.into(),
+            line,
+        }
+    }
+
+    #[test]
+    fn a_replys_list_of_findings_says_where_they_are() {
+        // As `/code-review` ends: what it found, then the list as JSON.
+        let reply = "I reviewed PR #768 and found 2 issues. The worst is in `src/b.ts:90`.\n\n\
+            ```json\n[\n  {\n    \"file\": \"src/a.ts\",\n    \"line\": 2552,\n    \
+            \"summary\": \"Calls `x()` (see src/c.ts:4)\",\n    \"failure_scenario\": \"...\"\n  },\n  \
+            {\n    \"file\": \"src/b.ts\",\n    \"line\": \"90\",\n    \"summary\": \"y\"\n  }\n]\n```\n";
+        // What the text names is no place: only the list's are kept.
+        assert_eq!(
+            locations_in(reply),
+            Some(vec![at("src/a.ts", 2552), at("src/b.ts", 90)])
+        );
+        // As the whole reply. A list's file is the repository's, at its top
+        // when it has no `/`.
+        assert_eq!(
+            locations_in(
+                "```json\n[{\"path\":\"a/b.rs\",\"line\":3},{\"file\":\"README.md\",\"line\":4}]\n```"
+            ),
+            Some(vec![at("a/b.rs", 3), at("./README.md", 4)])
+        );
+        // A finding may quote a fence: the list ends at the one that closes it.
+        assert_eq!(
+            locations_in(
+                "Two.\n```json\n[{\"file\":\"a/b.rs\",\"line\":3,\"summary\":\"```rs x``` c/d.rs:9\"},\
+                 {\"file\":\"a/c.rs\",\"line\":4}]\n```\nDone, see e/f.rs:1."
+            ),
+            Some(vec![at("a/b.rs", 3), at("a/c.rs", 4)])
+        );
+        // A list that is not of findings is no list of them, and the text
+        // names no place.
+        assert_eq!(
+            locations_in("See `src/a.rs:5`.\n```json\n{\"ok\": true}\n```\n```json\n[1, 2]\n```"),
+            None
+        );
+        // Nor is one where a finding has no line.
+        assert_eq!(
+            locations_in(
+                "See `src/a.rs:5`.\n```json\n[{\"file\":\"b.rs\",\"line\":3},{\"file\":\"c.rs\"}]\n```"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_replys_last_list_of_findings_is_its_list() {
+        // An earlier list is a fixture the review quotes.
+        let quoted = "I found 1 issue. The fixture\n```json\n\
+            [{\"file\":\"x.rs\",\"line\":1},{\"file\":\"y.rs\",\"line\":2}]\n```\n\
+            is read wrong.\n```json\n[{\"file\":\"src/a.rs\",\"line\":5}]\n```";
+        assert_eq!(findings_in(quoted), Some(1));
+        assert_eq!(locations_in(quoted), Some(vec![at("src/a.rs", 5)]));
+        // A list of routes, with a `path` and no line, is no list of findings.
+        let routes = "I found 3 issues in the routes below.\n```json\n\
+            [{\"path\":\"/api/users\",\"method\":\"GET\"},{\"path\":\"/api/x\",\"method\":\"POST\"}]\n```";
+        assert_eq!(findings_in(routes), Some(3));
+        assert_eq!(locations_in(routes), None);
+        // An empty list in the text is no list of findings, last or not.
+        assert_eq!(
+            findings_in("I found 2 issues.\n```json\n[]\n```\nSee ```json\n[{\"n\": 1}]\n```"),
+            Some(2)
+        );
+        assert_eq!(
+            findings_in("I found 2 issues.\n```json\n[{\"file\":\"a.rs\",\"line\":1}]\n```\n```json\n[]\n```"),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn an_empty_list_a_finding_quotes_counts_no_findings() {
+        // A response body the first finding quotes, as the reply's last `json` block.
+        let reply = "I found 2 issues.\n1. src/a.ts:3 the handler returns\n```json\n[]\n```\n\
+            instead of a 404.\n2. src/b.ts:9 leaks";
+        assert_eq!(findings_in(reply), Some(2));
+        assert_eq!(locations_in(reply), None);
+        // A reply that is the empty list and nothing else has none.
+        assert_eq!(findings_in("```json\n[]\n```"), Some(0));
+        assert_eq!(locations_in("```json\n[]\n```"), None);
+    }
+
+    #[test]
+    fn a_reply_in_words_says_no_places() {
+        for reply in [
+            "I found 1 issue.\n\n1. src/a.ts:12 bug",
+            "I found 2 issues.\n## Findings\n1. `src/a.ts:12` x\n2. `src/b.ts:20` y",
+            "| # | Where |\n|---|---|\n| 1 | `src/a.rs:12-20` |",
+            "The bug is in src/a.rs:3, called from src/b.rs:9.",
+        ] {
+            assert_eq!(locations_in(reply), None, "{reply}");
+        }
+    }
 
     #[test]
     fn a_reply_says_how_many_findings_in_a_few_known_ways() {
@@ -193,6 +377,16 @@ mod tests {
             Some(15)
         );
         assert_eq!(findings_in("No findings."), Some(0));
+        // A list of findings after the words: the list is what was found,
+        // whatever the words say.
+        let listed = "I found no bugs in the fixes. What is left is below.\n\n```json\n\
+            [{\"file\": \"src/a.c\", \"line\": 3, \"summary\": \"x\"}, {\"file\": \"src/b.c\", \"line\": 9}]\n```";
+        assert_eq!(findings_in(listed), Some(2));
+        // A list of something else says nothing.
+        assert_eq!(
+            findings_in("I found 3 issues.\n```json\n[{\"n\": 1}]\n```"),
+            Some(3)
+        );
         // further into the first lines, said as found, kept or had
         for (reply, n) in [
             ("I reviewed PR #50 at high effort and found 4 issues.", 4),

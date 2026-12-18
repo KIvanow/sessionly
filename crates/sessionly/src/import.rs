@@ -532,7 +532,7 @@ impl AgentHomes {
 
 /// Raised when an importer reads more, or differently, from the same files,
 /// so that sessions imported by an older binary are imported again.
-const IMPORT_VERSION: u64 = 17;
+const IMPORT_VERSION: u64 = 18;
 
 fn import_start(import_file: &Path) -> Option<Value> {
     use std::io::BufRead;

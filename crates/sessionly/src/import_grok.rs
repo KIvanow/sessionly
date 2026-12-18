@@ -300,7 +300,10 @@ pub fn session(updates: &Path, subagents: &[PathBuf]) -> Result<(Vec<Value>, Opt
             facts.output_tokens = n("outputTokens");
             facts.estimated_cost_usd = usage["costUsdTicks"].as_f64().map(|t| t / TICKS_PER_USD);
         }
-        facts.findings = thread.and_then(|t| crate::reviews::findings_in(&t.reply));
+        facts.findings = thread
+            .as_ref()
+            .and_then(|t| crate::reviews::findings_in(&t.reply));
+        facts.locations = thread.and_then(|t| crate::reviews::locations_in(&t.reply));
         subagent_facts.push(facts);
     }
 
@@ -923,7 +926,7 @@ pub(crate) mod tests {
         // What the reply says is a fact of the session, and no event of it.
         assert_eq!(events[0]["hook"], "SessionStart");
         let said = &facts.as_ref().unwrap().review_replies;
-        assert_eq!((said.len(), said[0].findings), (1, 2));
+        assert_eq!((said.len(), said[0].findings), (1, Some(2)));
         let s = crate::normalize::from_events(&events, facts.as_ref(), GROK).unwrap();
         let runs: Vec<_> = s
             .reviews

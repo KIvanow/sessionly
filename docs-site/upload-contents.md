@@ -142,8 +142,11 @@ team's own skills are named by it. A review run's arguments do not: only the eff
 request number parsed from them are sent, never their text, and never the findings themselves,
 nor the reply their number is read from. Of a finding reported as a list (`ReportFindings`, or
 Codex's own) its file and line are sent: the path relative to the repository, and none at all
-for a file outside it. That is what lets the server say which findings a later commit
-followed ([review value](pull-requests.md#review-value))
+for a file outside it. Where there is no such list, the file and line of each finding in the
+JSON list of findings the review's reply ends with (as Claude Code's `/code-review` does) are
+read from that reply on your machine and sent the same way: path and line only, never a word of
+the reply. A reply without such a list sends no places. That is what lets the server say which
+findings a later commit followed ([review value](pull-requests.md#review-value))
 (see [Review runs](session-record.md#review-runs)).
 
 A background run also asks GitHub, at most once a day, for the address of the newest

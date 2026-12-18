@@ -110,9 +110,13 @@ Each run has:
   the outer one's too.
 - `findings`: how many it reported, where that can be told: from a list it reports
   (`ReportFindings` calls that went through, or Codex's own), or else from the reply that ends the review, when that
-  reply is a JSON list of findings or its first lines say how many it found, kept or has
+  reply is a JSON list of findings or has one in it (the last fenced `json` block of objects
+  that each have a `file` or `path` and a `line`, as `/code-review` ends with: the list wins
+  over the words before it), or
+  its first lines say how many it found, kept or has
   ("15 findings, most severe first", "I reviewed PR #50 and found 4 issues", "no
-  findings"). The reply is read on your machine and only the number is kept. It is the reply
+  findings"). The reply is read on your machine and only the number (and, for `locations`
+  below, each place's file and line) is kept. It is the reply
   of the subagent a Claude Code review ran in. For one typed there that forked none, it is
   what the command printed when it ended, or else the last thing said in its turn. In
   Cursor and Grok it is the last thing said in the turn, except for Grok's `/review`, where
@@ -121,11 +125,21 @@ Each run has:
   another way, names two different numbers, or says there are none of one kind only ("no
   blocking bugs", "no bugs that crash anything"), has none (`null`), which is not zero.
 
-- `locations`: where its findings point, when they were reported as a list that says so
-  (`ReportFindings` calls that went through, or Codex's own): a `{path, line}` for each one
-  with a file and a line, in the order they point. Never what a finding says. Uploaded, the
-  path is relative to the repository, and a finding in a file outside it is left out. Not
-  there when the findings were counted from a reply: where they point is then not known.
+- `locations`: where its findings point, as a `{path, line}` for each one with a file and a
+  line, in the order they point. Never what a finding says. They come from the list the
+  findings were reported as, when there was one that says so (`ReportFindings` calls that went
+  through, or Codex's own), which always wins. Where a review did not report such a list, they
+  are read on your machine from the JSON list of findings its reply ends with, as Claude Code's
+  `/code-review` does: the same reply the number of findings is read from (above), and in it
+  the last fenced `json` block whose entries each have a `file` (or `path`) and a `line`. An
+  empty list is none (a finding may quote one). A list's `file` is the repository's, as a
+  reported list's is, and a place it has twice is kept once. A reply without such a list keeps
+  no places, whatever its words name (`src/a.ts:12` may be a finding, a caller of one, or what
+  was checked and found fine, and a wrong place is worse than none), so its findings show a
+  dash for **followed by a change**. Cursor's and Grok's replies have places only where they
+  have such a list. At most 500 a run. Uploaded, the path is relative to the repository, and a
+  finding in a file outside it is left out. Not there when neither says: where they point is
+  then not known.
 
 Nothing else of the arguments is kept: no free text, no path. A run is the same record in
 every content mode.

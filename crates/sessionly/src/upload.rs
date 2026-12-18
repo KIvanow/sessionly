@@ -673,6 +673,8 @@ mod tests {
                     at(r"src\d.rs", 12),
                     at("file:///home/ann/src/web/src/a.rs", 13),
                     at("src/../../x.rs", 14),
+                    // a file at the top, as a reply's list of findings names one
+                    at("./README.md", 15),
                 ]),
                 ..Default::default()
             },
@@ -688,7 +690,8 @@ mod tests {
                 at("src/a.rs", 3),
                 at("src/b.rs", 4),
                 at("src/c.rs", 5),
-                at("src/d.rs", 12)
+                at("src/d.rs", 12),
+                at("README.md", 15)
             ])
         );
         // findings said in words: where they point is not known, and not none

@@ -829,9 +829,13 @@ in another file. How it is told:
   lines takes the window from the first to the last. A file deleted since changed them all; one
   renamed is followed to its new name.
 - **A finding** of a review run is compared the same way, from the last commit the pull request
-  had when the run started. A run on changes not committed yet is compared from the commit
-  before them, so what was committed after it counts as following it; so does one whose commit
-  was amended or squashed after it.
+  had when the run started. Where a finding is comes from the binary: from the list the run
+  reported its findings as (`ReportFindings`, or Codex's own), or, where it reported none, from
+  the JSON list of findings its reply ends with (as Claude Code's `/code-review` does). A reply
+  without one keeps no places, so its findings show a dash. Only the path and line leave the
+  machine (see [Review runs](session-record.md#review-runs)). A run on changes not committed
+  yet is compared from the commit before them, so what was committed after it counts as
+  following it; so does one whose commit was amended or squashed after it.
 - **An applied suggestion** is a comment by a bot whose window first changed in a commit made
   as the bot, or co-authored by it (`Co-authored-by: coderabbitai[bot] <…>`), after the comment:
   the first of the bot's commits that changed it, when no one else's did before.
@@ -846,8 +850,9 @@ in another file. How it is told:
 - a commit a rebase or force-push left, or took the head back before (the comparison has
   diverged or is behind), one GitHub no longer has, or a file whose diff GitHub gave none of
   (too large, binary);
-- a finding that names no file and line (one reported in words, not as a list), one whose run
-  has no time, or one that ran before the pull request's first commit;
+- a finding that names no file and line in its list, one of a run that reported no list and
+  whose reply has none, one whose run has no time, or one that ran before the pull request's
+  first commit;
 - a run counted in two pull requests whose reports say different things followed it;
 - on a pull request with more than 250 commits, what GitHub does not list.
 
