@@ -1026,9 +1026,9 @@ fn said_of(
 ) -> (Option<u64>, Option<Vec<FindingAt>>) {
     let sub = |agent: &str| facts.subagents.iter().find(|sub| sub.agent_id == agent);
     match forks.get(run.id.as_str()) {
-        Some(fork) => {
-            sub(fork).map_or((None, None), |said| (said.findings, said.locations.clone()))
-        }
+        Some(fork) => sub(fork).map_or((None, None), |said| {
+            as_many(said.findings, said.locations.as_ref())
+        }),
         // Grok's `/review` runs in reviewers started from the session's own
         // thread: what they say they found, where each says.
         None if s.source == crate::paths::GROK && !members.is_empty() => {
@@ -1038,22 +1038,36 @@ fn said_of(
                 .map(|said| said.and_then(|sub| sub.findings))
                 .sum::<Option<u64>>();
             let mut locations: Option<Vec<FindingAt>> = None;
-            for list in said
-                .iter()
-                .filter_map(|said| said.and_then(|sub| sub.locations.as_ref()))
-            {
-                locations
-                    .get_or_insert_with(Vec::new)
-                    .extend(list.iter().cloned());
+            for list in said.iter().filter_map(|said| {
+                said.and_then(|sub| as_many(sub.findings, sub.locations.as_ref()).1)
+            }) {
+                locations.get_or_insert_with(Vec::new).extend(list);
             }
             (findings, locations)
         }
         None => {
             let prompt = prompts.get(run.id.as_str()).copied().unwrap_or(&run.id);
             let said = facts.review_replies.iter().find(|r| r.prompt_id == prompt);
-            said.map_or((None, None), |said| (said.findings, said.locations.clone()))
+            said.map_or((None, None), |said| {
+                as_many(said.findings, said.locations.as_ref())
+            })
         }
     }
+}
+
+/// What one reply says it found, and where: of the places it names, as many
+/// as it says it found, the first in its order. A place it names after
+/// those (one it checked and found fine, a test that covers one) is none of
+/// theirs, and a reply that says it found none points nowhere.
+fn as_many(
+    findings: Option<u64>,
+    locations: Option<&Vec<FindingAt>>,
+) -> (Option<u64>, Option<Vec<FindingAt>>) {
+    let mut list = locations.cloned();
+    if let (Some(n), Some(list)) = (findings, &mut list) {
+        list.truncate(usize::try_from(n).unwrap_or(usize::MAX));
+    }
+    (findings, list.filter(|list| !list.is_empty()))
 }
 
 /// The places a reply names, with a file's name alone (`runner.ts:93`) as
@@ -2337,7 +2351,7 @@ mod tests {
         let report = json!({ "tool_use_id": "r9", "tool_name": "ReportFindings", "agent_id": "f2",
                              "tool_input": { "findings": [{ "file": "src/y.ts", "line": 4 }] } });
         let mut facts = costs(&[("f1", 1.0), ("f2", 1.0)]);
-        facts.subagents[0].findings = Some(4);
+        facts.subagents[0].findings = Some(7);
         facts.subagents[0].locations = Some(vec![
             at("src/b.ts", 9),
             at("src/a.ts", 3),
@@ -2385,7 +2399,44 @@ mod tests {
                 Some(vec![at("src/y.ts", 4)]),
             ]
         );
-        assert_eq!(s.reviews[0].findings, Some(4));
+        assert_eq!(s.reviews[0].findings, Some(7));
+    }
+
+    #[test]
+    fn a_reply_that_says_how_many_it_found_points_at_as_many() {
+        let at = |path: &str, line: u64| FindingAt {
+            path: path.into(),
+            line,
+        };
+        let reviewed = |reply: &str| {
+            let facts = Facts {
+                review_replies: review_said("p1", reply).into_iter().collect(),
+                ..Default::default()
+            };
+            let s = session(
+                vec![vec![prompt(0, "p1", "/security-review")]],
+                Some(&facts),
+            );
+            (s.reviews[0].findings, s.reviews[0].locations.clone())
+        };
+        // What it checked and found fine is no finding.
+        assert_eq!(
+            reviewed(
+                "I found 1 issue.\n\n1. `src/a.ts:12` bug\n\nChecked and fine:\n\
+                 - `src/b.ts:30` ok\n- `src/c.ts:5` ok"
+            ),
+            (Some(1), Some(vec![at("src/a.ts", 12)]))
+        );
+        // None found: the places it names are none.
+        assert_eq!(
+            reviewed("I found no issues. I checked `src/b.ts:30` and `src/c.ts:5`."),
+            (Some(0), None)
+        );
+        // Not said how many: each it lists.
+        assert_eq!(
+            reviewed("1. `src/a.ts:12` is off\n\nChecked and fine:\n- `src/b.ts:30` ok"),
+            (None, Some(vec![at("src/a.ts", 12), at("src/b.ts", 30)]))
+        );
     }
 
     #[test]

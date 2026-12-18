@@ -110,8 +110,9 @@ Each run has:
   the outer one's too.
 - `findings`: how many it reported, where that can be told: from a list it reports
   (`ReportFindings` calls that went through, or Codex's own), or else from the reply that ends the review, when that
-  reply is a JSON list of findings or has one in it (a fenced `json` block of objects with a
-  `file` or `path`, as `/code-review` ends with: the list wins over the words before it), or
+  reply is a JSON list of findings or has one in it (the last fenced `json` block of objects
+  that each have a `file` or `path` and a `line`, as `/code-review` ends with: the list wins
+  over the words before it), or
   its first lines say how many it found, kept or has
   ("15 findings, most severe first", "I reviewed PR #50 and found 4 issues", "no
   findings"). The reply is read on your machine and only the number (and, for `locations`
@@ -131,9 +132,12 @@ Each run has:
   same reply the number of findings is read from (above): a JSON list of findings in it with
   a `file` (or `path`) and a `line`, as `/code-review` ends its reply with, or else each
   `path:line` its text names (`src/a.ts:12`, in backticks or not, in a table or a list). Where
-  the reply lists its findings (a numbered or bulleted list, or a table), only the first place
-  of each item counts: what an item goes on to name (a caller, a failure scenario) is no
-  finding; a reply with no such list has every place it names. Of a range (`a.ts:12-30`) the
+  the reply sets out its findings (under headings, on lines that open with a bold number, as
+  the items of a list, or as the rows of a table), only the first place of each counts: what
+  one goes on to name (a caller, a failure scenario, the items of a list under it) is no
+  finding; a reply with no such layout has every place it names. Where the reply says how
+  many findings it has, only that many of its places are kept, the first it names, and none
+  where it says none. Of a range (`a.ts:12-30`) the
   first line is kept, and of `a.ts:12:5` line 12. A path has a `/` in it or ends in a known
   kind of file (`.ts`, `.rs`, `.py`, `Cargo.toml`, `Dockerfile`, …): a URL, a time (`10:30`),
   a version or address (`1.2.3:4`), a host and port (`db.example.com:5432`) and line 0 are not

@@ -11,9 +11,10 @@ use crate::session::FindingAt;
 const FINDINGS_WITHIN: usize = 400;
 
 /// How many findings a review's reply says it has, where it says so in a way
-/// that can be relied on: a JSON list of them (the whole reply, or a fenced
-/// `json` block in it of objects with a `file` or `path`, as `/code-review`
-/// ends with, whatever the words before it say), or in its first lines a
+/// that can be relied on: a JSON list of them (the whole reply, or the last
+/// fenced `json` block in it of objects that each have a `file` or `path`
+/// and a `line`, as `/code-review` ends with, whatever the words before it
+/// say), or in its first lines a
 /// number of findings, issues, problems or bugs that the reply opens a sentence with or
 /// says it found, kept or has ("15 findings, most severe first", "I reviewed
 /// PR #50 and found 4 issues", "there are no findings"). Read here on the
@@ -213,9 +214,10 @@ fn of_a_path(c: char) -> bool {
 /// Where a review's reply says its findings are, file and line only: read
 /// here on the machine, and nothing else of the reply is kept.
 ///
-/// A list of findings as JSON in the reply (a fenced `json` block of
-/// objects with a `file` or `path` and a `line`, as `/code-review` ends
-/// with) is what it says. Without one, each `path:line` the text names:
+/// A list of findings as JSON in the reply (the last fenced `json` block of
+/// objects that each have a `file` or `path` and a `line`, as `/code-review`
+/// ends with) is what it says. Without one, the `path:line` each finding the
+/// text has names first (see `named_in`):
 /// `src/a.ts:12`, in backticks or not, in a table or a list; of a range
 /// (`a.ts:12-30`) its first line, as a finding reported as a list has one
 /// line; `a.ts:12:5` is line 12. A path has a `/` in it, or ends in a known
@@ -245,10 +247,14 @@ pub fn locations_in(reply: &str) -> Option<Vec<FindingAt>> {
     (!found.is_empty()).then_some(found)
 }
 
-/// A JSON list of findings in the reply, if it has one: a fenced `json`
-/// block of objects, one at least with a `file` or a `path`.
+/// The JSON list of findings in the reply, if it has one: the last fenced
+/// `json` block that is a list of them, each with a `file` or a `path` and a
+/// `line` (an earlier one may be an example or a fixture the review quotes).
+/// An empty list is one only as the reply's last `json` block: none found.
+/// A line written as a string of digits is read as the number.
 fn listed_in(reply: &str) -> Option<Vec<Value>> {
     let mut rest = reply;
+    let (mut found, mut empty) = (None, false);
     while let Some(start) = rest.find("```json") {
         let block = &rest[start + "```json".len()..];
         // It ends at a fence that closes a list: a finding may quote one.
@@ -258,46 +264,122 @@ fn listed_in(reply: &str) -> Option<Vec<Value>> {
             _ => None,
         });
         let Some((list, end)) = parsed else {
+            empty = false;
             rest = block;
             continue;
         };
         rest = &block[end..];
-        let of_findings = list.iter().any(|f| {
-            f.get("file")
-                .or(f.get("path"))
-                .is_some_and(Value::is_string)
-        });
-        if of_findings {
-            return Some(list);
+        empty = list.is_empty();
+        if !empty && list.iter().all(|f| line_of(f).is_some() && named(f)) {
+            found = Some(list);
         }
     }
-    None
-}
-
-/// The places the reply's text names, in order. Where it lists its findings
-/// (a numbered or bulleted list, or a table, with a place in an item), the
-/// place each item names first: what an item says after it (another file
-/// that calls the same code, a failure scenario on a line of its own) is no
-/// finding. Where it lists none, every place it names.
-fn named_in(reply: &str) -> Vec<FindingAt> {
-    let items: Vec<FindingAt> = reply
-        .lines()
-        .filter(|line| is_an_item(line))
-        .filter_map(|line| places_in(line).into_iter().next())
-        .collect();
-    if !items.is_empty() {
-        return items;
+    if empty {
+        return Some(Vec::new());
     }
-    places_in(reply)
+    found.map(|list| {
+        list.into_iter()
+            .map(|mut f| {
+                f["line"] = line_of(&f).into();
+                f
+            })
+            .collect()
+    })
 }
 
-/// True for a line that is an item of a list or a row of a table: `1.`,
-/// `1)`, `-`, `*` or `+` and a space, or `|`, after any indent.
+/// True for a finding of a list that names its file.
+fn named(finding: &Value) -> bool {
+    finding["file"].is_string() || finding["path"].is_string()
+}
+
+/// A finding's line: a number above 0, or a string of digits that is one.
+fn line_of(finding: &Value) -> Option<u64> {
+    match &finding["line"] {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse().ok()
+        }
+        _ => None,
+    }
+    .filter(|line| *line > 0)
+}
+
+/// The places the reply's text names, in order: of each finding, the place
+/// it names first. What a finding says after that (another file that calls
+/// the same code, a failure scenario on a line of its own) is no finding.
+///
+/// Where each finding starts is read from how the reply is laid out: at a
+/// heading, at a line that opens with a bold number (`**1.`), at an item of
+/// the list (the least indented: what is under one is its own), or at a row
+/// of a table, the first of these that gives more than one place, or else
+/// the first that gives one. A finding is the line it starts at and the
+/// lines under it, up to the next start. What comes before the first is
+/// none, and nor is what is in a fenced block of code. Where none gives a
+/// place, every place the reply names.
+fn named_in(reply: &str) -> Vec<FindingAt> {
+    let mut fenced = false;
+    let lines: Vec<(&str, bool)> = reply
+        .lines()
+        .map(|line| {
+            let fence = line.trim_start().starts_with("```");
+            fenced ^= fence;
+            (line, fenced || fence)
+        })
+        .collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let least = lines
+        .iter()
+        .filter(|(line, code)| !code && is_an_item(line))
+        .map(|(line, _)| indent(line))
+        .min();
+    let starts: [&dyn Fn(&str) -> bool; 4] = [
+        &is_a_heading,
+        &is_bold_numbered,
+        &|line| is_an_item(line) && Some(indent(line)) == least,
+        &|line| line.trim_start().starts_with('|'),
+    ];
+    let mut first = None;
+    for starts in starts {
+        let mut found: Vec<Option<FindingAt>> = Vec::new();
+        for (line, code) in &lines {
+            if !code && starts(line) {
+                found.push(None);
+            }
+            if let Some(at @ None) = found.last_mut() {
+                *at = places_in(line).into_iter().next();
+            }
+        }
+        let found: Vec<FindingAt> = found.into_iter().flatten().collect();
+        if found.len() > 1 {
+            return found;
+        }
+        if first.is_none() && !found.is_empty() {
+            first = Some(found);
+        }
+    }
+    first.unwrap_or_else(|| places_in(reply))
+}
+
+/// True for a Markdown heading: one to six `#` and a space, after any indent.
+fn is_a_heading(line: &str) -> bool {
+    let line = line.trim_start();
+    let hashes = line.len() - line.trim_start_matches('#').len();
+    (1..=6).contains(&hashes) && line[hashes..].starts_with(' ')
+}
+
+/// True for a line that opens with a bold number: `**1.` or `**1)`.
+fn is_bold_numbered(line: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix("**") else {
+        return false;
+    };
+    let after_number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    after_number.len() < rest.len() && after_number.starts_with(['.', ')'])
+}
+
+/// True for a line that is an item of a list: `1.`, `1)`, `-`, `*` or `+`
+/// and a space, after any indent.
 fn is_an_item(line: &str) -> bool {
     let line = line.trim_start();
-    if line.starts_with('|') {
-        return true;
-    }
     let after_number = line.trim_start_matches(|c: char| c.is_ascii_digit());
     let marker = if after_number.len() < line.len() {
         after_number.strip_prefix(['.', ')'])
@@ -391,8 +473,7 @@ mod tests {
         let reply = "I reviewed PR #768 and found 2 issues. The worst is in `src/b.ts:90`.\n\n\
             ```json\n[\n  {\n    \"file\": \"src/a.ts\",\n    \"line\": 2552,\n    \
             \"summary\": \"Calls `x()` (see src/c.ts:4)\",\n    \"failure_scenario\": \"...\"\n  },\n  \
-            {\n    \"file\": \"src/b.ts\",\n    \"line\": 90,\n    \"summary\": \"y\"\n  },\n  \
-            {\n    \"file\": \"src/b.ts\",\n    \"summary\": \"no line\"\n  }\n]\n```\n";
+            {\n    \"file\": \"src/b.ts\",\n    \"line\": \"90\",\n    \"summary\": \"y\"\n  }\n]\n```\n";
         // The list wins over what the text names, and nothing of it is kept but these.
         assert_eq!(
             locations_in(reply),
@@ -418,6 +499,37 @@ mod tests {
         assert_eq!(
             locations_in("See `src/a.rs:5`.\n```json\n{\"ok\": true}\n```\n```json\n[1, 2]\n```"),
             Some(vec![at("src/a.rs", 5)])
+        );
+        // Nor is one where a finding has no line.
+        assert_eq!(
+            locations_in(
+                "See `src/a.rs:5`.\n```json\n[{\"file\":\"b.rs\",\"line\":3},{\"file\":\"c.rs\"}]\n```"
+            ),
+            Some(vec![at("src/a.rs", 5)])
+        );
+    }
+
+    #[test]
+    fn a_replys_last_list_of_findings_is_its_list() {
+        // An earlier list is a fixture the review quotes.
+        let quoted = "I found 1 issue. The fixture\n```json\n\
+            [{\"file\":\"x.rs\",\"line\":1},{\"file\":\"y.rs\",\"line\":2}]\n```\n\
+            is read wrong.\n```json\n[{\"file\":\"src/a.rs\",\"line\":5}]\n```";
+        assert_eq!(findings_in(quoted), Some(1));
+        assert_eq!(locations_in(quoted), Some(vec![at("src/a.rs", 5)]));
+        // A list of routes, with a `path` and no line, is no list of findings.
+        let routes = "I found 3 issues in the routes below.\n```json\n\
+            [{\"path\":\"/api/users\",\"method\":\"GET\"},{\"path\":\"/api/x\",\"method\":\"POST\"}]\n```";
+        assert_eq!(findings_in(routes), Some(3));
+        assert_eq!(locations_in(routes), None);
+        // An empty list is none found where it is the last.
+        assert_eq!(
+            findings_in("I found 2 issues.\n```json\n[]\n```\nSee ```json\n[{\"n\": 1}]\n```"),
+            Some(2)
+        );
+        assert_eq!(
+            findings_in("I found 2 issues.\n```json\n[{\"file\":\"a.rs\",\"line\":1}]\n```\n```json\n[]\n```"),
+            Some(0)
         );
     }
 
@@ -462,7 +574,7 @@ mod tests {
             1. `apps/cli/doctor.ts:206`: The check passes (see budget.ts:73).\n\n   \
             Failure scenario: it calls mcp.ts:227 again.\n\n\
             2. `apps/api/common.ts:174`: Runs twice, as in `apps/api/budget.ts:73`.\n\
-            | 3 | `src/c.rs:9` | like src/d.rs:4 |\n\
+            3. Off by one: `src/c.rs:9`, like src/d.rs:4\n\
             - **src/e.rs:1-3** and src/f.rs:8\n";
         assert_eq!(
             locations_in(printed),
@@ -472,6 +584,37 @@ mod tests {
                 at("src/c.rs", 9),
                 at("src/e.rs", 1),
             ])
+        );
+        // Findings under headings: what a list under one names is part of it.
+        let headed = "## Findings\n\n### 1. Title\n**Location:** `src/run.ts:42`\n\
+            - Called from `src/main.ts:10`\n### 2. Title\n**Location:** `src/lib.rs:7`";
+        assert_eq!(
+            locations_in(headed),
+            Some(vec![at("src/run.ts", 42), at("src/lib.rs", 7)])
+        );
+        // One heading over a list is a section of it: the list's items are the findings.
+        assert_eq!(
+            locations_in("## Findings\n\n1. `src/a.ts:1` x\n2. `src/b.ts:2` y"),
+            Some(vec![at("src/a.ts", 1), at("src/b.ts", 2)])
+        );
+        // A heading in a block of code is none.
+        assert_eq!(
+            locations_in("1. `src/a.ts:1` x\n```sh\n# run src/c.ts:3\n```\n2. `src/b.ts:2` y"),
+            Some(vec![at("src/a.ts", 1), at("src/b.ts", 2)])
+        );
+        // Findings that open with a bold number: a list after them is no finding.
+        let bold = "**1. `src/a.ts:12`** bug\n**2. `src/b.ts:20`** bug\nTests:\n\
+            - `tests/a.test.ts:40` covers it";
+        assert_eq!(
+            locations_in(bold),
+            Some(vec![at("src/a.ts", 12), at("src/b.ts", 20)])
+        );
+        // What is under an item is its own.
+        let nested = "1. `src/a.ts:206`: bug\n   - also reached from `src/b.ts:73`\n   \
+            - and `src/c.ts:9`\n2. `src/d.ts:5` bug";
+        assert_eq!(
+            locations_in(nested),
+            Some(vec![at("src/a.ts", 206), at("src/d.ts", 5)])
         );
         // In words alone, with no list: every place it names.
         assert_eq!(
@@ -532,7 +675,7 @@ mod tests {
         // A list of findings after the words: the list is what was found,
         // whatever the words say.
         let listed = "I found no bugs in the fixes. What is left is below.\n\n```json\n\
-            [{\"file\": \"src/a.c\", \"line\": 3, \"summary\": \"x\"}, {\"file\": \"src/b.c\"}]\n```";
+            [{\"file\": \"src/a.c\", \"line\": 3, \"summary\": \"x\"}, {\"file\": \"src/b.c\", \"line\": 9}]\n```";
         assert_eq!(findings_in(listed), Some(2));
         // A list of something else says nothing.
         assert_eq!(
