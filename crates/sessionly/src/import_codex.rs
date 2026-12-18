@@ -56,7 +56,7 @@ use serde_json::{json, Value};
 
 use crate::import::{edit_result, slim_input, Builder};
 use crate::paths::CODEX;
-use crate::session::{Cost, DayCost, ModelUsage};
+use crate::session::{Cost, DayCost, FindingAt, ModelUsage};
 use crate::transcript::{Facts, ReviewMode, ReviewerThread, SubagentFacts};
 
 /// What is between `rollout-` and `.jsonl` (or `.jsonl.zst`) in a rollout's
@@ -538,6 +538,8 @@ struct Review {
     target: Option<String>,
     ended: Option<String>,
     findings: Option<u64>,
+    /// Where they point: each one's file and the first of its lines.
+    locations: Option<Vec<FindingAt>>,
     /// Left with nothing returned, as Codex leaves one that was interrupted.
     interrupted: bool,
 }
@@ -549,6 +551,21 @@ impl Review {
         self.interrupted = output.is_null();
         let found = output["findings"].as_array();
         self.findings = found.map(|list| list.len() as u64);
+        self.locations = found.map(|list| {
+            list.iter()
+                .filter_map(|finding| {
+                    let at = &finding["code_location"];
+                    let path = at["absolute_file_path"]
+                        .as_str()
+                        .filter(|p| !p.is_empty())?;
+                    let line = at["line_range"]["start"].as_u64().filter(|l| *l > 0)?;
+                    Some(FindingAt {
+                        path: path.to_string(),
+                        line,
+                    })
+                })
+                .collect()
+        });
     }
 }
 
@@ -886,6 +903,7 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                         target: p["target"]["type"].as_str().map(String::from),
                         ended: None,
                         findings: None,
+                        locations: None,
                         interrupted: false,
                     });
                 }
@@ -959,6 +977,7 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                             target: item["target"]["type"].as_str().map(String::from),
                             ended: None,
                             findings: None,
+                            locations: None,
                             interrupted: false,
                         }),
                         "ExitedReviewMode" => {
@@ -1707,6 +1726,7 @@ pub fn session(
             target: review.target.clone(),
             ended_at: review.ended.as_deref().and_then(parse_time),
             findings: review.findings,
+            locations: review.locations.clone(),
             interrupted: review.interrupted,
         })
         .collect();

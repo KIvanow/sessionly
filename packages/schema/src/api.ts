@@ -1,7 +1,7 @@
 // Shapes of the server's answers to the dashboard. Shared by the server,
 // which produces them, and the web app, which reads them.
 import type { NStatus } from "./compare.ts";
-import type { ReviewRun, Upload } from "./upload.ts";
+import type { FindingAt, ReviewRun, Upload } from "./upload.ts";
 
 /**
  * `ci` is for the GitHub Action: it can report pull requests and nothing
@@ -773,6 +773,132 @@ export interface PullReport {
    * read.
    */
   reporter?: { name: string; version?: string };
+  /**
+   * What followed each reviewer's comments on the diff that start a
+   * thread, by login: anyone but the author, bots and people. Left out by
+   * an Action before 0.7.0: not known then.
+   */
+  review_outcomes?: Record<string, CommentOutcomes>;
+  /**
+   * What followed the findings of the pull request's local review runs, by
+   * the key the server gave each run (`GET /prs/findings`). Left out by an
+   * Action before 0.7.0, and a run not named is not known.
+   */
+  run_outcomes?: Record<string, FindingOutcomes>;
+}
+
+/**
+ * What followed a reviewer's comments on a pull request, counted by the
+ * Action: a comment is **followed by a change** when a commit after it, in
+ * the pull request, changed a line within 3 lines of the one it is on, in
+ * the same file. A proxy: it says the code there changed, not that the
+ * comment was right.
+ */
+export interface CommentOutcomes {
+  /** Followed by a change someone made. */
+  changed: number;
+  /** Followed by a change the reviewer's own commit made (a committable suggestion applied): not in `changed`. */
+  applied: number;
+  unchanged: number;
+  /**
+   * Not known: the commit it was made on is no longer the pull request's
+   * (a rebase or a force-push), GitHub no longer places it on a line, its
+   * file's diff was too large to read, or there were more to look at than
+   * the Action reads in one run.
+   */
+  unknown: number;
+}
+
+/** What followed a local review run's findings: as `CommentOutcomes`, from the commit the pull request had when it ran. */
+export interface FindingOutcomes {
+  changed: number;
+  unchanged: number;
+  /** Not known, as for a comment; and on the server, the findings that name no file and line. */
+  unknown: number;
+}
+
+/**
+ * The pull request's local review runs whose findings point somewhere,
+ * for the Action to say what followed them (`run_outcomes`): where they
+ * point and when each ran. Nothing a finding says.
+ */
+export interface FindingsToCheck {
+  runs: {
+    /** What the run is called in `run_outcomes`. */
+    key: string;
+    /** When it ran. Null when not known: its findings are then not known either. */
+    at: string | null;
+    locations: FindingAt[];
+  }[];
+}
+
+/**
+ * What a hosted review bot costs, as an admin entered it: by the seat each
+ * month, or by the pull request. Never guessed: a bot with none has a cost
+ * that is not known.
+ */
+export interface ReviewPrice {
+  /** The bot's login, as GitHub names it: `coderabbitai[bot]`. */
+  login: string;
+  per: "seat_month" | "pull_request";
+  /** In US dollars, for one seat for a month, or one pull request. */
+  usd: number;
+  /** How many seats, for a price by the seat. 1 when not said. */
+  seats?: number | null;
+  /** When the price was entered: it applies to every pull request shown, whenever it was opened. */
+  since: string;
+}
+
+/** Who a row of `ReviewValueRow` is. */
+export type ReviewValueReviewer =
+  | { kind: "bot"; login: string }
+  | { kind: "local"; command: string; effort: string | null }
+  | { kind: "people" };
+
+/**
+ * What one reviewer did over the pull requests of a filter, and what it
+ * cost: a hosted bot, a local review command at one effort, or all people.
+ * Rows are never added up: a bot and a local run often find the same thing.
+ */
+export interface ReviewValueRow {
+  reviewer: ReviewValueReviewer;
+  /** Pull requests it reviewed. */
+  pulls: number;
+  /** Comments on the diff that start a thread, or findings. */
+  items: number;
+  /** Whether `items` is known: false for a command none of whose runs' findings could be counted. */
+  items_known: boolean;
+  /** Of `items`, those followed by a change (see `CommentOutcomes`). */
+  changed: number;
+  /** Of `items`, those followed by a change the bot made itself. Not in `changed`; 0 but for bots. */
+  applied_suggestions: number;
+  unchanged: number;
+  /** Not known: an Action before 0.7.0, a finding with no file and line, a line GitHub dropped. */
+  unknown: number;
+  /** Rounds that followed its feedback alone, over the pull requests whose rounds are known. Null for local runs. */
+  rounds_alone: number | null;
+  /** Of `pulls`, those whose rounds are known: `rounds_alone` is over these. Null for local runs. */
+  pulls_with_rounds_known: number | null;
+  /** What it cost over `pulls`. Null when not known: a bot with no price, people, a run in the cloud. */
+  cost_usd: number | null;
+  cost_per_reviewed_pull_usd: number | null;
+  /** A price by the seat, spread over every pull request opened in each month it reviewed one, in all repositories. Null otherwise. */
+  cost_per_month_pull_usd: number | null;
+  /** `cost_usd` over the changes that followed (`changed` and `applied_suggestions`). Null when either is not known or there is none. */
+  cost_per_change_usd: number | null;
+  /** The cost is a floor: a local run's is what its subagents cost, without the main thread's own tokens. */
+  cost_is_floor: boolean;
+  /** Fewer pull requests than the comparison takes (`MIN_N`): too few to rank it by. */
+  too_few: boolean;
+  /** For a bot with a price: when it was entered. */
+  price_since: string | null;
+}
+
+/** Hours from opening to merging, of merged pull requests: those a bot reviewed and the others. */
+export interface MergeHours {
+  pulls: number;
+  /** The median. Null with none. */
+  median_hours: number | null;
 }
 
 /**
@@ -971,6 +1097,8 @@ export interface LocalReviews {
 
 /** One review run of a pull request's sessions (see `LocalReviews`), and the session it ran in. */
 export interface LocalReviewRun {
+  /** What it is called in a report's `run_outcomes`: the same for the same run in every pull request it is counted in. */
+  key: string;
   at: string | null;
   /** What was run: "code-review", "ultrareview". */
   command: string;
@@ -989,6 +1117,12 @@ export interface LocalReviewRun {
   /** What its subagents cost: a floor. Null when not known, as for a run in the cloud. */
   cost_usd: number | null;
   findings: number | null;
+  /**
+   * What followed its findings, as the Action last said; those that name
+   * no file and line are not known. Null when how many it found is not
+   * known.
+   */
+  outcomes: FindingOutcomes | null;
   machine_id: string;
   source: string;
   session_id: string;
@@ -1419,6 +1553,11 @@ export interface PullDetail extends PullRow {
   repo_reporter_version: string | null;
   /** The version of the Action this server knows as current. */
   reporter_current: string;
+  /**
+   * What followed each reviewer's comments on the diff, by login, as its
+   * last report said. Null when it did not say (an Action before 0.7.0).
+   */
+  review_outcomes: Record<string, CommentOutcomes> | null;
   /** Earlier figures, newest first, each with what changed against the one before it. */
   history: PullHistory[];
   /** Its agent lines 7 and 30 days after merging, the earlier first: those counted so far. */
@@ -1845,6 +1984,13 @@ export interface PullSummary {
    * on the diff), or that a round of one followed.
    */
   by_reviewer: ReviewerSummary[];
+  /**
+   * What each reviewer's comments or findings led to, and what it cost:
+   * each bot, each local review command at each effort, then all people.
+   */
+  review_value: ReviewValueRow[];
+  /** Hours from opening to merging: of those a bot reviewed, and of the others. */
+  merge_hours: { bot_reviewed: MergeHours; not_bot_reviewed: MergeHours };
   /**
    * Pull requests in the filter that `by_reviewer` leaves out, as who
    * reviewed them is not worked out yet (`PullRow.review_split` is null):

@@ -226,7 +226,7 @@ async function* tableLines(
 
 /** The organisation itself: first, and the only line that is not a page of a table. */
 async function orgLine(db: OrgDb, version: string, exportedAt: string): Promise<Record<string, unknown>> {
-  const [org] = await db.query<Record<string, unknown>>(`SELECT id, name, created_at FROM orgs WHERE id = $1`, [db.orgId]);
+  const [org] = await db.query<Record<string, unknown>>(`SELECT id, name, created_at, review_prices FROM orgs WHERE id = $1`, [db.orgId]);
   if (!org) throw new Error("the organisation is not there");
   return line("org", { ...org, exported_at: exportedAt, version });
 }

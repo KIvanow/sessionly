@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ciOptions, ciReading, MOST_CHECKS, naming, reduceCi, RETRY_AFTER, runCi, runWorkflowRun, sayCi, workflowFile, workflowPath } from "../src/ci.mjs";
 import { run } from "../src/main.mjs";
-import { noPolicy } from "./server.mjs";
+import { noFindings, noPolicy } from "./server.mjs";
 
 
 const sha = (n) => n.toString(16).padStart(40, "0");
@@ -634,13 +634,13 @@ test("the organisation's policy sets what CI counts on every path of a run, aske
   const sentBy = (due = {}) => {
     const sent = [];
     let asked = 0;
-    const server = async (method, path, body) => {
+    const server = noFindings(async (method, path, body) => {
       if (method === "GET" && path === "/prs/policy") return (asked++, { policy });
       if (path.startsWith("/prs/due")) return { due: [] };
       if (path.startsWith("/prs/ci/due")) return { heads: [], merges: [], ...due };
       sent.push(body);
       return { heads: body.heads.length, merges: body.merges.length };
-    };
+    });
     return { server, sent, asked: () => asked };
   };
   const logged = [];
@@ -682,13 +682,13 @@ test("the organisation's policy sets what CI counts on every path of a run, aske
   // The policy not read (the server in trouble): no CI read by other rules and kept so, and the run says so.
   const troubled = () => {
     const sent = [];
-    const server = async (method, path, body) => {
+    const server = noFindings(async (method, path, body) => {
       if (method === "GET" && path === "/prs/policy") throw Object.assign(new Error("the Sessionly server answered 502: bad gateway"), { status: 502 });
       if (path.startsWith("/prs/due")) return { due: [] };
       if (path.startsWith("/prs/ci/due")) return { heads: [{ number: 7, sha: sha(1) }], merges: [] };
       sent.push(body);
       return { heads: body.heads.length, merges: body.merges.length };
-    };
+    });
     return { server, sent };
   };
   const scheduled = troubled();

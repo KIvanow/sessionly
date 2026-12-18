@@ -1,6 +1,6 @@
 // A pull request's page: where it is, how current its figures are, and its
 // reviews and comments counted by whose they are.
-import { costIsFloor as costIsFloorOf, MIN_N, type CiState, type LocalReviewRun, type LocalReviews, type OutcomeAge, type OutcomeKind, type PullCi, type PullCost, type PullDetail, type PullFeedback, type PullHead, type PullMatches, type PullOutcomeCommit, type PullOutcomes, type PullOutcomesAt, type PullOutcomesCi, type PullOutcomeWindow, type PullReviewer, type PullRow, type PullSession, type ReviewSplit } from "@sessionly/schema";
+import { costIsFloor as costIsFloorOf, MIN_N, type CiState, type CommentOutcomes, type FindingOutcomes, type LocalReviewRun, type LocalReviews, type MergeHours, type ReviewValueRow, type OutcomeAge, type OutcomeKind, type PullCi, type PullCost, type PullDetail, type PullFeedback, type PullHead, type PullMatches, type PullOutcomeCommit, type PullOutcomes, type PullOutcomesAt, type PullOutcomesCi, type PullOutcomeWindow, type PullReviewer, type PullRow, type PullSession, type ReviewSplit } from "@sessionly/schema";
 import { cost, count, dateTime, usd, usdEach } from "./format.ts";
 
 /** Whether a cost is a floor: a session of it has no cost figure, or one that leaves requests out. */
@@ -769,4 +769,104 @@ export function ofEnough(part: number, known: number): string {
 export function ofKnown(part: number, known: number): string {
   if (known <= 0) return "–";
   return `${Math.round((part / known) * 100)}% (${count(part)} of ${count(known)})`;
+}
+
+/** Who a review value row is: the bot's login, the command and its effort as typed, or all people. */
+export function reviewerName(r: Pick<ReviewValueRow, "reviewer">): string {
+  const who = r.reviewer;
+  if (who.kind === "bot") return who.login;
+  if (who.kind === "local") return `/${who.command}${who.effort ? ` ${who.effort}` : ""}`;
+  return "People (all together)";
+}
+
+/**
+ * How many of a reviewer's comments or findings were followed by a change,
+ * its own suggestions applied among them, and what share that is of those
+ * whose outcome is known: "3 (60%)". Those not known are left out of the
+ * share, so that pull requests from an older Action do not lower it. A dash
+ * when none is known, or how many there are is not. The title says the rest.
+ */
+export function followedCell(o: Pick<ReviewValueRow, "changed" | "applied_suggestions" | "unchanged" | "unknown" | "items_known">): { text: string; title: string } {
+  if (!o.items_known) return { text: "–", title: "Not known: none of its runs said how many it found" };
+  const changes = o.changed + o.applied_suggestions;
+  const known = changes + o.unchanged;
+  if (known === 0) return { text: "–", title: o.unknown > 0 ? `Not known for any of them (${count(o.unknown)})` : "None" };
+  const parts = [`${count(changes)} of ${count(known)} whose outcome is known`];
+  if (o.applied_suggestions > 0) parts.push(`${count(o.applied_suggestions)} of those the bot's own suggestion, applied`);
+  if (o.unknown > 0) parts.push(`${count(o.unknown)} not known`);
+  return { text: `${count(changes)} (${Math.round((changes / known) * 100)}%)`, title: parts.join("; ") };
+}
+
+/** Why a cost of a review value row is not known, for the dash's tooltip. */
+function notPriced(r: Pick<ReviewValueRow, "reviewer" | "cost_usd" | "price_since">): string {
+  if (r.reviewer.kind === "people") return "People's time is not counted";
+  if (r.reviewer.kind === "bot" && r.price_since) return "Not known: a pull request it reviewed was opened at no known time, so its share of a month's seats is not either";
+  if (r.reviewer.kind === "bot") return "No price is entered for this bot: an admin can enter one on the Team page";
+  return "Not known: a run in the cloud is billed apart, and no run here has a cost";
+}
+
+/**
+ * A row's four cost figures as cells: each a value, or a dash with why it
+ * is not known. A local command's are floors ("at least"); a seat price is
+ * spread over the pull requests the bot reviewed, and over every pull
+ * request opened that month. The cost of a change is an estimate ("~") where
+ * it is of a floor, or some outcomes are not known: those may be changes too.
+ */
+export function reviewCosts(r: ReviewValueRow): Record<"cost" | "perReviewed" | "perMonth" | "perChange", { text: string; title?: string }> {
+  const money = (value: number | null, why: string) => (value == null ? { text: "–", title: why } : { text: costText(value, false, r.cost_is_floor) });
+  const none = notPriced(r);
+  const since = r.price_since ? `Price entered ${dateTime(r.price_since)}, for the whole period shown` : undefined;
+  const changes = r.changed + r.applied_suggestions;
+  const unsure = r.cost_is_floor || r.unknown > 0 || !r.items_known;
+  return {
+    cost: r.cost_usd == null ? { text: "–", title: none } : { text: costText(r.cost_usd, false, r.cost_is_floor), title: r.cost_is_floor ? "A floor: what its subagents cost, without the main thread's own tokens" : since },
+    perReviewed: money(r.cost_per_reviewed_pull_usd, none),
+    perMonth: money(r.cost_per_month_pull_usd, r.cost_usd == null ? none : "Only a price by the seat is spread over every pull request"),
+    perChange:
+      r.cost_per_change_usd != null
+        ? { text: costText(r.cost_per_change_usd, unsure, false), title: unsure ? "An estimate: its cost is a floor, or some of its outcomes are not known and may be changes too" : undefined }
+        : { text: "–", title: r.cost_usd == null ? none : changes === 0 && r.unchanged === 0 ? "Not known: none of its outcomes is known" : "None was followed by a change" },
+  };
+}
+
+/** A row's applied suggestions in a cell: a bot's own only, and a dash where none of its outcomes is known. */
+export function appliedCell(r: Pick<ReviewValueRow, "reviewer" | "changed" | "applied_suggestions" | "unchanged" | "unknown">): { text: string; title?: string } {
+  if (r.reviewer.kind !== "bot") return { text: "–", title: "Only a bot's own commit applies its suggestion" };
+  if (r.changed + r.applied_suggestions + r.unchanged === 0 && r.unknown > 0) return { text: "–", title: "Not known: none of its outcomes is known" };
+  return { text: count(r.applied_suggestions) };
+}
+
+/** A row's rounds alone in a cell: a dash where none of its pull requests' rounds is known, and over how many where some are. */
+export function roundsAloneCell(r: Pick<ReviewValueRow, "pulls" | "rounds_alone" | "pulls_with_rounds_known">): { text: string; title?: string } {
+  if (r.rounds_alone == null) return { text: "–", title: "A local run makes no round" };
+  const known = r.pulls_with_rounds_known ?? r.pulls;
+  if (known === 0) return { text: "–", title: "Not known: whose feedback its rounds followed was not said (an Action before 0.4.0)" };
+  return { text: count(r.rounds_alone), title: known < r.pulls ? `Of the ${count(known)} of its ${count(r.pulls)} pull requests whose rounds are known` : undefined };
+}
+
+/** Hours from opening to merging, in words: "median 5.5 hours over 12 merged". */
+export function mergeHoursText(h: MergeHours): string {
+  if (h.median_hours == null) return "none merged";
+  return `median ${tenths(h.median_hours)} ${h.median_hours === 1 ? "hour" : "hours"} over ${count(h.pulls)} merged`;
+}
+
+/**
+ * What followed a reviewer's comments on one pull request, in a cell: "3 of 5
+ * (1 a suggestion applied, 1 not known)", its own suggestions applied among
+ * the changes. A dash when no report said.
+ */
+export function commentOutcomesText(o: CommentOutcomes | null | undefined): string {
+  if (!o) return "–";
+  const all = o.changed + o.applied + o.unchanged + o.unknown;
+  if (all > 0 && o.unknown === all) return `not known (${count(all)})`;
+  const more = [o.applied > 0 ? `${count(o.applied)} ${o.applied === 1 ? "a suggestion" : "suggestions"} applied` : "", o.unknown > 0 ? `${count(o.unknown)} not known` : ""].filter(Boolean);
+  return `${count(o.changed + o.applied)} of ${count(all)}${more.length ? ` (${more.join(", ")})` : ""}`;
+}
+
+/** What followed a run's findings, in a cell: "2 of 4 (1 not known)". A dash when how many it found is not known. */
+export function findingOutcomesText(o: FindingOutcomes | null | undefined): string {
+  if (!o) return "–";
+  const all = o.changed + o.unchanged + o.unknown;
+  if (all > 0 && o.unknown === all) return `not known (${count(all)})`;
+  return `${count(o.changed)} of ${count(all)}${o.unknown > 0 ? ` (${count(o.unknown)} not known)` : ""}`;
 }

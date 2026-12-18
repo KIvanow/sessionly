@@ -10,6 +10,7 @@ import { ciOptions, ciReading, reportCi, runCi, runWorkflowRun } from "./ci.mjs"
 import { RATE_FLOOR, runOutcomes, TRIES, waitOf } from "./outcomes.mjs";
 import { policyOnce } from "./policy.mjs";
 import { fromBefore, oneLine } from "./said.mjs";
+import { MOST_COMPARES_IN_A_RUN, reviewOutcomes } from "./followed.mjs";
 import { buildReport, isSha, MARKER, render, renderAfterMerge, renderMany, renderOutcomes } from "./report.mjs";
 
 const on = (value) => /^(true|yes|on|1)$/i.test((value ?? "").trim());
@@ -25,7 +26,9 @@ export function eventName(name, action) {
 /**
  * No more pull requests than this are reported in one run. Each takes six
  * requests to GitHub, eight with `backfill`, and a workflow's token is
- * allowed a thousand an hour.
+ * allowed a thousand an hour. Comparing commits for what followed review
+ * takes more, at most 300 in a run (`MOST_COMPARES_IN_A_RUN`), and none
+ * once fewer than `RATE_FLOOR` are left.
  */
 export const MOST_AT_ONCE = 100;
 
@@ -409,6 +412,30 @@ export async function run(env, { api, deliver = send, server, log = console.log,
       throw Object.assign(err instanceof Error ? err : new Error(String(err)), { sending: true });
     }
   };
+  // What followed review, said with each report and never in its way. What cannot be read is left
+  // out, and the server keeps what an earlier report said of it.
+  const budget = { left: MOST_COMPARES_IN_A_RUN };
+  const followedOf = async (number, data) => {
+    let runs = [];
+    let runsKnown = true;
+    try {
+      const asked = await server("GET", `/prs/findings?repo=${encodeURIComponent(`${host}/${repo}`)}&number=${number}`);
+      runs = Array.isArray(asked?.runs) ? asked.runs : [];
+    } catch (err) {
+      // A server from before this has no such address: it knows of no finding's place.
+      if (!fromBefore(err)) {
+        runsKnown = false;
+        log(`Where the local review runs' findings point could not be asked for (${oneLine(err)}): what followed them is left as it was.`);
+      }
+    }
+    try {
+      const { run_outcomes, ...rest } = await reviewOutcomes(api, repo, data, runs, budget, log);
+      return runsKnown ? { ...rest, run_outcomes } : rest;
+    } catch (err) {
+      log(`What followed review could not be read (${oneLine(err)}): it is left as it was.`);
+      return {};
+    }
+  };
   /** Read one pull request and report it; what was read comes back with what the server answered. */
   const reportOne = async (number, event, { again = false } = {}) => {
     const data = await readPull(api, repo, number);
@@ -431,7 +458,7 @@ export async function run(env, { api, deliver = send, server, log = console.log,
         await sendTo(named({ ...opened, ...(isSha(thenHead) ? { head_sha: thenHead } : {}), state: "open", merged_at: null, closed_at: null }));
       }
     }
-    const report = named(buildReport({ ...data, event, host, ignored }));
+    const report = named({ ...buildReport({ ...data, event, host, ignored }), ...(await followedOf(number, data)) });
     const answer = await sendTo(report);
     const attribution = answer.attribution;
     log(`Reported ${report.repo}#${number}: ${attribution.now.agent_lines} of ${attribution.now.lines} added lines matched to a coding agent.`);

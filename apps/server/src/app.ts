@@ -59,8 +59,10 @@ import {
   pullsStale,
   storePull,
   summarizePulls,
+  findingsToCheck,
   type PullFilters,
 } from "./pulls.ts";
+import { BadPrices, checkPrices, reviewPrices, setReviewPrices } from "./review-prices.ts";
 import { afterMergeOf, checkAfterMerge, pullsDue, storeAfterMerge } from "./after-merge.ts";
 import { checkCiReport, ciDue, ciOf, ciPending, storeCi } from "./ci.ts";
 import { checkOutcomes, laterOfPulls, outcomesDue, outcomesOf, storeOutcomes, summarizeOutcomes } from "./outcomes.ts";
@@ -386,7 +388,7 @@ const readsAsOne = (method: string, path: string): boolean =>
     path === "/api/v1/attention");
 
 /** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
-const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci|\/comment)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy|\/stale)$/ };
+const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci|\/comment)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy|\/stale|\/findings)$/ };
 const PING = "/api/v1/ping";
 
 export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
@@ -930,6 +932,30 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const repo = c.req.query("repo");
     if (!repo) throw new BadRequest("repo is required");
     return c.json({ due: await pullsDue(c.get("db"), repo.replace(/\/+$/, "")) });
+  });
+  // Where the pull request's local review runs' findings point, and when each ran: the Action says what followed them.
+  api.get("/prs/findings", async (c) => {
+    reportersOnly(c.get("principal"));
+    const query = c.req.query();
+    if (!query.repo) throw new BadRequest("repo is required");
+    const number = wholeNumber(query.number, 0, MOST_COUNT, "number");
+    if (number < 1) throw new BadRequest("number must be a pull request number");
+    return c.json(await findingsToCheck(c.get("db"), query.repo.replace(/\/+$/, ""), number));
+  });
+  // What hosted review bots cost, as admins enter it: the review value rows spread it.
+  api.get("/review-prices", async (c) => {
+    readersOnly(c.get("principal"));
+    return c.json({ prices: await reviewPrices(c.get("db")) });
+  });
+  api.put("/review-prices", async (c) => {
+    adminsOnly(c.get("principal"));
+    try {
+      const prices = checkPrices(await c.req.json().catch(() => null));
+      return c.json({ prices: await setReviewPrices(c.get("db"), prices) });
+    } catch (err) {
+      if (err instanceof BadPrices) throw new BadRequest(err.message);
+      throw err;
+    }
   });
   // Pull requests whose comment no longer says what the server has, with what it is to say: a
   // scheduled run of the Action rewrites those.

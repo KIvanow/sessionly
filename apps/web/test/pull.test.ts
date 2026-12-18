@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { PullFeedback } from "@sessionly/schema";
-import { afterMergeLine, afterMergeName, afterMergeTile, timeline, byOf, countFeedback, feedbackLabel, figureBecause, figureShift, historyEvent, localReviewsLine, matchAll, reviewGaps, reviewNote, reviewTarget, roundsLine, roundsTitle, matchedLine, nameSome, pullCost, pullCostNote, pullHref, pullsCostNote, sessionShare, sessionWhole, web, survivingOnce } from "../src/pull.ts";
+import type { PullFeedback, ReviewValueRow } from "@sessionly/schema";
+import { reviewValueCsv } from "../src/compare.ts";
+import { afterMergeLine, afterMergeName, afterMergeTile, timeline, byOf, countFeedback, feedbackLabel, figureBecause, figureShift, historyEvent, localReviewsLine, matchAll, reviewGaps, reviewNote, reviewTarget, roundsLine, roundsTitle, matchedLine, nameSome, pullCost, pullCostNote, pullHref, pullsCostNote, sessionShare, sessionWhole, web, survivingOnce, reviewerName, followedCell, reviewCosts, mergeHoursText, commentOutcomesText, findingOutcomesText, appliedCell, roundsAloneCell } from "../src/pull.ts";
 
 test("a moved agent figure says what it was, and why", () => {
   const history = [
@@ -374,4 +375,82 @@ test("a pull request's local review runs in a sentence, and what is not known sa
     localReviewsLine({ ...none, runs: 1, findings: 3, shared_with: 2, sessions_unknown: 1 }),
     "Reviewed once before and during review. 3 findings reported. Some of those ran in sessions it shares with 2 other pull requests, and name none: they may be counted on those too. Not known for 1 of its sessions: deleted since, captured by an older Sessionly, which did not count reviews, or a Codex session whose own record of them was not there to read.",
   );
+});
+
+const valueRow = (more: Partial<ReviewValueRow>): ReviewValueRow => ({
+  reviewer: { kind: "bot", login: "coderabbitai[bot]" }, pulls: 12, items: 40, items_known: true, changed: 12, applied_suggestions: 3, unchanged: 15, unknown: 10,
+  rounds_alone: 6, pulls_with_rounds_known: 12, cost_usd: 48, cost_per_reviewed_pull_usd: 4, cost_per_month_pull_usd: 1.5, cost_per_change_usd: 3.2,
+  cost_is_floor: false, too_few: false, price_since: "2026-12-01T09:00:00.000Z", ...more,
+});
+const allKnown = { unknown: 0, cost_is_floor: false };
+
+test("a review value row says who it is, what followed, and what it cost, and why a figure is not known", () => {
+  assert.deepEqual(
+    [valueRow({}), valueRow({ reviewer: { kind: "local", command: "code-review", effort: "xhigh" } }), valueRow({ reviewer: { kind: "local", command: "review", effort: null } }), valueRow({ reviewer: { kind: "people" } })].map(reviewerName),
+    ["coderabbitai[bot]", "/code-review xhigh", "/review", "People (all together)"],
+  );
+  // a suggestion applied followed it too; the share is of those whose outcome is known: an older Action's do not lower it
+  assert.deepEqual(followedCell(valueRow({})), { text: "15 (50%)", title: "15 of 30 whose outcome is known; 3 of those the bot's own suggestion, applied; 10 not known" });
+  assert.deepEqual(followedCell({ changed: 0, applied_suggestions: 1, unchanged: 0, unknown: 0, items_known: true }), { text: "1 (100%)", title: "1 of 1 whose outcome is known; 1 of those the bot's own suggestion, applied" });
+  assert.deepEqual(followedCell({ changed: 0, applied_suggestions: 0, unchanged: 0, unknown: 4, items_known: true }), { text: "–", title: "Not known for any of them (4)" });
+  assert.deepEqual(followedCell({ changed: 1, applied_suggestions: 0, unchanged: 2, unknown: 0, items_known: true }), { text: "1 (33%)", title: "1 of 3 whose outcome is known" });
+  // how many a command found is not known: a dash, not "None"
+  assert.deepEqual(followedCell({ changed: 0, applied_suggestions: 0, unchanged: 0, unknown: 0, items_known: false }), { text: "–", title: "Not known: none of its runs said how many it found" });
+
+  const priced = reviewCosts(valueRow(allKnown));
+  assert.deepEqual([priced.cost.text, priced.perReviewed.text, priced.perMonth.text, priced.perChange.text], ["$48.00", "$4.00", "$1.50", "$3.20"]);
+  assert.match(priced.cost.title!, /^Price entered .* for the whole period shown$/);
+  // with outcomes not known, a cost per change is an estimate: those may be changes too
+  assert.deepEqual(reviewCosts(valueRow({})).perChange, { text: "~$3.20", title: "An estimate: its cost is a floor, or some of its outcomes are not known and may be changes too" });
+  // not known is a dash, never $0, with why
+  const unpriced = reviewCosts(valueRow({ cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, price_since: null }));
+  assert.deepEqual([unpriced.cost, unpriced.perChange.text], [{ text: "–", title: "No price is entered for this bot: an admin can enter one on the Team page" }, "–"]);
+  assert.match(reviewCosts(valueRow({ cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null })).cost.title!, /opened at no known time/);
+  const each = reviewCosts(valueRow({ cost_per_month_pull_usd: null, cost_per_change_usd: null, changed: 0, applied_suggestions: 0 }));
+  assert.deepEqual([each.perMonth, each.perChange], [{ text: "–", title: "Only a price by the seat is spread over every pull request" }, { text: "–", title: "None was followed by a change" }]);
+  const untold = reviewCosts(valueRow({ cost_per_change_usd: null, changed: 0, applied_suggestions: 0, unchanged: 0 }));
+  assert.deepEqual(untold.perChange, { text: "–", title: "Not known: none of its outcomes is known" });
+  assert.equal(reviewCosts(valueRow({ reviewer: { kind: "people" }, cost_usd: null })).cost.title, "People's time is not counted");
+  // a local run's cost is a floor, and so its cost per change an estimate
+  const local = reviewCosts(valueRow({ reviewer: { kind: "local", command: "code-review", effort: "high" }, cost_usd: 0.75, cost_per_reviewed_pull_usd: 0.25, cost_per_change_usd: 0.05, cost_is_floor: true, price_since: null, unknown: 0 }));
+  assert.deepEqual([local.cost.text, local.perReviewed.text, local.perChange.text], ["at least $0.75", "at least $0.25", "~$0.05"]);
+
+  // applied: a bot's own only, a dash where none of its outcomes is known
+  assert.deepEqual([appliedCell(valueRow({})).text, appliedCell(valueRow({ reviewer: { kind: "people" } })).text], ["3", "–"]);
+  assert.deepEqual(appliedCell(valueRow({ changed: 0, applied_suggestions: 0, unchanged: 0 })), { text: "–", title: "Not known: none of its outcomes is known" });
+  // rounds alone: a dash where none is known, over how many where some are
+  assert.deepEqual(roundsAloneCell(valueRow({})), { text: "6", title: undefined });
+  assert.deepEqual(roundsAloneCell(valueRow({ pulls_with_rounds_known: 4 })), { text: "6", title: "Of the 4 of its 12 pull requests whose rounds are known" });
+  assert.equal(roundsAloneCell(valueRow({ rounds_alone: 0, pulls_with_rounds_known: 0 })).text, "–");
+  assert.equal(roundsAloneCell(valueRow({ rounds_alone: null, pulls_with_rounds_known: null })).title, "A local run makes no round");
+
+  assert.equal(mergeHoursText({ pulls: 12, median_hours: 5.25 }), "median 5.3 hours over 12 merged");
+  assert.equal(mergeHoursText({ pulls: 0, median_hours: null }), "none merged");
+});
+
+test("what followed one pull request's comments and findings, in a cell", () => {
+  assert.equal(commentOutcomesText({ changed: 2, applied: 1, unchanged: 1, unknown: 1 }), "3 of 5 (1 a suggestion applied, 1 not known)");
+  assert.equal(commentOutcomesText({ changed: 0, applied: 0, unchanged: 3, unknown: 0 }), "0 of 3");
+  assert.equal(commentOutcomesText({ changed: 0, applied: 0, unchanged: 0, unknown: 3 }), "not known (3)");
+  assert.equal(commentOutcomesText(null), "–");
+  assert.equal(findingOutcomesText({ changed: 2, unchanged: 1, unknown: 1 }), "2 of 4 (1 not known)");
+  assert.equal(findingOutcomesText({ changed: 0, unchanged: 0, unknown: 3 }), "not known (3)");
+  assert.equal(findingOutcomesText(null), "–");
+});
+
+test("the review value table as a CSV: one row a reviewer, money to the millionth, not known left empty", () => {
+  const rows = [
+    valueRow({ cost_per_change_usd: 0.000004 }),
+    valueRow({ reviewer: { kind: "local", command: "code-review", effort: "high" }, items_known: false, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, price_since: null, rounds_alone: null, pulls_with_rounds_known: null, too_few: true }),
+    valueRow({ reviewer: { kind: "people" }, rounds_alone: 0, pulls_with_rounds_known: 0, changed: 0, applied_suggestions: 0, unchanged: 0, unknown: 0, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, price_since: null }),
+    // every outcome not known: followed and unchanged empty, never 0, as the table's dash
+    valueRow({ reviewer: { kind: "bot", login: "sonar[bot]" }, items: 4, changed: 0, applied_suggestions: 0, unchanged: 0, unknown: 4, rounds_alone: 0, pulls_with_rounds_known: 0, cost_usd: null, cost_per_reviewed_pull_usd: null, cost_per_month_pull_usd: null, cost_per_change_usd: null, price_since: null }),
+  ];
+  const [head, bot, local, people, unknown] = reviewValueCsv(rows, { repo: "acme/web", since: "2026-11-01", state: "" }).trimEnd().split("\n");
+  assert.ok(head!.includes('"cost_per_pull_request_opened_that_month_usd"'));
+  assert.equal(bot, '"coderabbitai[bot]","bot","","","acme/web","2026-11-01","",12,40,15,3,15,10,6,48,"no",4,1.5,0.000004,"2026-12-01T09:00:00.000Z","no"');
+  assert.equal(local, '"/code-review high","local","code-review","high","acme/web","2026-11-01","",12,,,,,,,,,,,,,"yes"');
+  // a known 0 stays 0
+  assert.equal(people, '"People (all together)","people","","","acme/web","2026-11-01","",12,40,0,,0,0,,,,,,,,"no"');
+  assert.equal(unknown, '"sonar[bot]","bot","","","acme/web","2026-11-01","",12,4,,,,4,,,,,,,,"no"');
 });

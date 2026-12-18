@@ -552,6 +552,10 @@ pub struct ReviewMode {
     pub ended_at: Option<DateTime<Utc>>,
     /// How many findings the reviewer returned.
     pub findings: Option<u64>,
+    /// Where they point, as the reviewer gave them (the file as written,
+    /// absolute). Those with no file or line are not here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locations: Option<Vec<crate::session::FindingAt>>,
     /// It was left with nothing returned: Codex does that when a review is
     /// interrupted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

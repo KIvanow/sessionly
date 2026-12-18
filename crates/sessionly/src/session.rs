@@ -435,6 +435,24 @@ pub struct ReviewRun {
     /// the reply that ends the review, where it says how many. Null when
     /// neither says: not known, which is not zero.
     pub findings: Option<u64>,
+    /// Where its findings point, where it reported them as a list that
+    /// says so (`ReportFindings`, or Codex's own): a file and a line each.
+    /// Never what a finding says. One with no file or line is not here,
+    /// and once uploaded neither is one in a file outside the repository,
+    /// and the file is relative to the repository. Left out when the
+    /// findings were not reported as such a list: where they point is then
+    /// not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locations: Option<Vec<FindingAt>>,
+}
+
+/// A file and line a review's finding is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct FindingAt {
+    pub path: String,
+    /// 1-based.
+    pub line: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

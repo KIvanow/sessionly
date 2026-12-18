@@ -3069,3 +3069,107 @@ test("pull requests whose comment is behind what the server has are named as sta
     assert.equal((await call(tokens.ci, "PUT", "/prs/comment", body)).status, 400, JSON.stringify(body));
   }
 });
+
+test("review value: what followed each reviewer's comments and each run's findings, and what a bot costs by the price an admin entered", async () => {
+  const repo = "github.com/acme/value";
+  const BOT = "valuebot[bot]";
+  const s = session("va-1", "claude-code", "claude-opus-5-5", "2026-03-05T09:00:00Z", [{ path: "va.ts", model: null, hashes: [h(5101)] }]) as any;
+  s.session.repo.remote = repo;
+  const run = (id: string, more: Record<string, unknown>) => ({ id, command: "code-review", via: "skill", ran: "local", status: "ok", subagents: 1, ...more });
+  Object.assign(s.session, {
+    counts: { reviews: 2 },
+    reviews: [
+      // three found, two of them pointing somewhere
+      run("t1", { at: "2026-03-05T09:30:00Z", effort: "high", findings: 3, estimated_cost_usd: 0.6, locations: [{ path: "src/a.ts", line: 10 }, { path: "src/b.ts", line: 4 }] }),
+      run("t2", { at: "2026-03-05T09:40:00Z", command: "ultrareview", ran: "cloud", effort: "ultra", findings: 2, locations: [{ path: "src/a.ts", line: 3 }] }),
+    ],
+  });
+  assert.equal((await call(tokens.ann, "PUT", "/sessions/m1/claude-code/va-1", s)).status, 200);
+  const feedback = [
+    { kind: "inline", author: BOT, bot: true, at: "2026-03-05T12:01:00Z", path: "src/a.ts", line: 10 },
+    { kind: "inline", author: BOT, bot: true, at: "2026-03-05T12:02:00Z", path: "src/b.ts", line: 4 },
+  ];
+  const send = (number: number, more: Record<string, unknown>) =>
+    call(tokens.ci, "PUT", "/prs", report({ repo, number, url: null, created_at: "2026-03-05T12:00:00Z", files: [file("va.ts", 5101)], ...more }));
+  const summary = async () => (await call(tokens.admin, "GET", `/prs/summary?repo_is=${encodeURIComponent(repo)}`)).body;
+  const detail = async (number: number) => (await call(tokens.admin, "GET", `/prs/detail?repo=${encodeURIComponent(repo)}&number=${number}`)).body;
+
+  // An Action from before 0.7.0 says nothing of what followed: all of it is not known, which is not unchanged.
+  assert.equal((await send(1, { feedback })).status, 200);
+  await send(2, { files: [file("vb.ts", 5102)] });
+  const before = await summary();
+  assert.deepEqual(before.review_value.map((r: any) => [r.reviewer, r.pulls, r.items, r.changed, r.unchanged, r.unknown, r.cost_usd]), [
+    [{ kind: "bot", login: BOT }, 1, 2, 0, 0, 2, null],
+    [{ kind: "local", command: "code-review", effort: "high" }, 1, 3, 0, 0, 3, 0.6],
+    [{ kind: "local", command: "ultrareview", effort: "ultra" }, 1, 2, 0, 0, 2, null],
+  ]);
+  assert.equal((await detail(1)).review_outcomes, null);
+
+  // The Action asks where the runs' findings point: path, line and time, nothing they say.
+  assert.equal((await call(tokens.ann, "GET", `/prs/findings?repo=${encodeURIComponent(repo)}&number=1`)).status, 403);
+  const asked = (await call(tokens.ci, "GET", `/prs/findings?repo=${encodeURIComponent(repo)}&number=1`)).body;
+  assert.deepEqual(asked.runs.map((r: any) => [r.at, r.locations]), [
+    ["2026-03-05T09:30:00Z", [{ path: "src/a.ts", line: 10 }, { path: "src/b.ts", line: 4 }]],
+    ["2026-03-05T09:40:00Z", [{ path: "src/a.ts", line: 3 }]],
+  ]);
+  assert.ok(asked.runs.every((r: any) => /^[0-9a-f]{16}$/.test(r.key)));
+  assert.deepEqual((await call(tokens.ci, "GET", `/prs/findings?repo=${encodeURIComponent(repo)}&number=2`)).body, { runs: [] });
+  const [first, second] = asked.runs.map((r: any) => r.key);
+
+  // And says what followed them, and each reviewer's comments.
+  const outcomes = {
+    review_outcomes: { [BOT]: { changed: 1, applied: 1, unchanged: 0, unknown: 0 } },
+    run_outcomes: { [first]: { changed: 1, unchanged: 1, unknown: 0 } },
+  };
+  assert.equal((await send(1, { event: "synchronize", feedback, ...outcomes })).status, 200);
+  const page = await detail(1);
+  assert.deepEqual(page.review_outcomes, outcomes.review_outcomes);
+  // the finding that names no file is not known; a run the Action said nothing of, all of it
+  assert.deepEqual(page.local_reviews.each.map((r: any) => [r.key, r.outcomes]), [
+    [first, { changed: 1, unchanged: 1, unknown: 1 }],
+    [second, { changed: 0, unchanged: 0, unknown: 2 }],
+  ]);
+  // A report that says nothing of them, or of some, keeps what was said; one that says replaces it.
+  await send(1, { event: "synchronize", feedback });
+  assert.deepEqual((await detail(1)).review_outcomes, outcomes.review_outcomes);
+  await send(1, { event: "synchronize", feedback, review_outcomes: { bob: { changed: 0, applied: 0, unchanged: 1, unknown: 0 } }, run_outcomes: {} });
+  assert.deepEqual((await detail(1)).review_outcomes, { ...outcomes.review_outcomes, bob: { changed: 0, applied: 0, unchanged: 1, unknown: 0 } });
+  assert.deepEqual((await detail(1)).local_reviews.each[0].outcomes, { changed: 1, unchanged: 1, unknown: 1 });
+  // never more than a run found, whatever a report says
+  await send(1, { event: "synchronize", feedback, ...outcomes, run_outcomes: { [first]: { changed: 9, unchanged: 9, unknown: 0 } } });
+  assert.deepEqual((await detail(1)).local_reviews.each[0].outcomes, { changed: 3, unchanged: 0, unknown: 0 });
+  await send(1, { event: "synchronize", feedback, ...outcomes });
+  for (const bad of [{ review_outcomes: { [BOT]: { changed: -1 } } }, { review_outcomes: [] }, { run_outcomes: { "not-a-key": { changed: 1 } } }, { review_outcomes: { "": { changed: 1 } } }]) {
+    assert.equal((await send(1, bad)).status, 422, JSON.stringify(bad));
+  }
+
+  // Prices: anyone who reads pull requests reads them; only an admin sets them.
+  assert.deepEqual((await call(tokens.admin, "GET", "/review-prices")).body, { prices: [] });
+  assert.equal((await call(tokens.ann, "GET", "/review-prices")).status, 403);
+  const price = { login: BOT, per: "seat_month", usd: 30, seats: 1 };
+  assert.equal((await call(tokens.ann, "PUT", "/review-prices", { prices: [price] })).status, 403);
+  assert.equal((await call(tokens.ci, "PUT", "/review-prices", { prices: [price] })).status, 403);
+  for (const bad of [{}, { prices: [{ ...price, per: "year" }] }, { prices: [{ ...price, usd: -1 }] }, { prices: [price, price] }, { prices: [{ ...price, per: "pull_request", seats: 3 }] }, { prices: [{ ...price, login: "" }] }]) {
+    assert.equal((await call(tokens.admin, "PUT", "/review-prices", bad)).status, 400, JSON.stringify(bad));
+  }
+  const set = (await call(tokens.admin, "PUT", "/review-prices", { prices: [price] })).body.prices;
+  assert.equal(set.length, 1);
+  // the same price again keeps when it was entered
+  assert.equal((await call(tokens.admin, "PUT", "/review-prices", { prices: [price] })).body.prices[0].since, set[0].since);
+
+  // March has two pull requests, one the bot reviewed: its seat is all on that one, and half on each of the two.
+  const [bot, high, ultra] = (await summary()).review_value;
+  assert.deepEqual(bot, {
+    reviewer: { kind: "bot", login: BOT }, pulls: 1, items: 2, items_known: true, changed: 1, applied_suggestions: 1, unchanged: 0, unknown: 0, rounds_alone: 0, pulls_with_rounds_known: 1,
+    cost_usd: 30, cost_per_reviewed_pull_usd: 30, cost_per_month_pull_usd: 15, cost_per_change_usd: 15, cost_is_floor: false, too_few: true, price_since: set[0].since,
+  });
+  assert.deepEqual([high.items, high.changed, high.unchanged, high.unknown, high.cost_usd, high.cost_per_change_usd, high.cost_is_floor], [3, 1, 1, 1, 0.6, 0.6, true]);
+  assert.deepEqual([ultra.items, ultra.unknown, ultra.cost_usd], [2, 2, null]);
+  assert.deepEqual((await summary()).merge_hours, { bot_reviewed: { pulls: 0, median_hours: null }, not_bot_reviewed: { pulls: 0, median_hours: null } });
+
+  // By the pull request, and none at all: what is not entered is not known.
+  await call(tokens.admin, "PUT", "/review-prices", { prices: [{ login: BOT, per: "pull_request", usd: 12 }] });
+  assert.deepEqual([(await summary()).review_value[0].cost_usd, (await summary()).review_value[0].cost_per_month_pull_usd], [12, null]);
+  await call(tokens.admin, "PUT", "/review-prices", { prices: [] });
+  assert.equal((await summary()).review_value[0].cost_usd, null);
+});

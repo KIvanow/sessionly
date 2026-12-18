@@ -61,6 +61,10 @@ const inCheckout = (path: string, root: unknown): boolean => {
   return at !== null && top !== null && top !== "" && (at === top || at.startsWith(top.endsWith("/") ? top : `${top}/`));
 };
 
+/** No more of a review run's findings' places than this are kept, as the collector keeps them, and no longer a path. */
+export const MOST_LOCATIONS = 500;
+const MOST_PATH = 1000;
+
 const n = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
 /** Whether a session ran in the cloud: on a platform's sandbox, as its runtime or its machine says. */
@@ -83,7 +87,8 @@ const list = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? 
  * file is matched by too (`samePath` in pulls.ts). Where a file was taken
  * out, the counts made of them are counted again from those left, as the
  * collector counts them, and the checkpoints it brings, which are of all the
- * files measured, are left out. Where it ran is kept in the repository's
+ * files measured, are left out. Of where review runs' findings point, the
+ * places in the repository's files only. Where it ran is kept in the repository's
  * checkout or under the home directory only, as the collector sends it, or
  * of a cloud session as it was sent.
  * A home directory kept in git (an older collector sent it as a repository
@@ -128,6 +133,16 @@ export function withinRepository(upload: Upload): Upload {
     );
   }
   if (Array.isArray(s.instruction_files)) session.instruction_files = s.instruction_files.filter(inRepo);
+  // Where review runs' findings point: files of the repository only, by a path a pull request could name.
+  if (Array.isArray(s.reviews) && s.reviews.some((run) => Array.isArray(run?.locations))) {
+    session.reviews = s.reviews.map((run) => {
+      if (!Array.isArray(run?.locations)) return run;
+      const placed = run.locations.filter(
+        (at) => inRepo(at?.path) && !(at!.path as string).includes("://") && (at!.path as string).length <= MOST_PATH && Number.isInteger(at!.line) && at!.line! > 0,
+      );
+      return placed.length === run.locations.length && placed.length <= MOST_LOCATIONS ? run : { ...run, locations: placed.slice(0, MOST_LOCATIONS) };
+    });
+  }
 
   const out: Upload = { ...upload, session };
   const rewrite = upload.rewrite;

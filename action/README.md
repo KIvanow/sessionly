@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write   # to comment; "read" is enough with comment: false
+      contents: read         # to compare commits: what followed each review comment (review value)
       checks: read           # what CI said of the pull request's commits (see CI below)
       statuses: read
       actions: read          # which workflow file each check is from, and which runs a merge's push started
@@ -141,7 +142,9 @@ Reporting several is for bringing a repository up to date: after adding the Acti
 updating it to a version that reports more than the one before. It differs from reporting one:
 
 - **At most 100 in one run.** Each takes six requests to GitHub (eight with `backfill`), and a
-  workflow's token is allowed a thousand an hour. `all` takes the latest 100 created since
+  workflow's token is allowed a thousand an hour. Comparing commits for what followed review
+  takes at most 20 more for one pull request and 300 in the run; past that, or with fewer than
+  100 requests left, what followed is left as the server has it, to a later run. `all` takes the latest 100 created since
   `since`; when there are more, the run's warning names the range to start it with next
   (`371-412`, say), which holds the rest of them and none from before `since`. A range you
   write yourself takes no notice of `since`.
@@ -348,6 +351,13 @@ pull request's page in the dashboard leads to. What a review or comment says is 
 For each round of review: the logins of those whose feedback it followed, and whether each is a
 bot. They are the logins of reviews and comments as above (of all of them, also where a pull
 request has more than the 2,000 that are sent); nothing else is said of a round.
+
+For review value: for each reviewer's login, how many of its comments on the diff that start a
+thread were followed by a change within 3 lines, by a change the bot's own commit made, by none,
+or are not known; and for each local review run the server names (`GET /api/v1/prs/findings`,
+which tells the Action the path, line and time of its findings), the same counts of its
+findings. The diffs it compares (`GET /repos/…/compare`, which needs `contents: read`) and the
+commit messages it reads for a bot's co-authorship stay in the runner.
 
 For a count after merge: the repository, the pull request's number, and for each file the
 server asked about, its path and a hash of each of its lines as it is on the branch now.

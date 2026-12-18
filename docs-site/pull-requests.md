@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write   # to comment; "read" is enough with comment: false
+      contents: read         # to compare commits: what followed each review comment (review value)
       checks: read           # what CI said of the pull request's commits (see CI below)
       statuses: read
       actions: read          # which workflow file each check is from, and which runs a merge's push started
@@ -712,8 +713,8 @@ cloud, the findings they reported, and what their subagents cost. They are of:
    branch is the one the session started on.
 
 The page lists each run in the order they ran, as the pull request's iterations: run 2 of
-5, how long after the one before it, its effort, cost and findings, and the session it ran
-in.
+5, how long after the one before it, its effort, cost and findings, how many of those were
+followed by a change (see [Review value](#review-value)), and the session it ran in.
 
 A run that names another pull request is that one's, and each run counts once. A run that
 was refused before it began (denied, or declined by you) is no review and is not counted;
@@ -784,6 +785,93 @@ stored, and at **Match again** where its lines can be matched again. None of the
   the rounds figure and its split both count such a rebase as a round.
 - More comments or more rounds do not mean worse code: a careful team has more. Read them
   beside how many of the agent's lines survived review.
+
+## Review value
+
+Below **Review bots**, the **Review value** table puts every review side by side and asks of
+each what it led to and what it cost: one row for each hosted bot, one for each review command
+run in sessions at each effort (`/code-review high`, `/code-review xhigh`, Codex's `/review`),
+and one for all people together. For the period and repository chosen, each row has:
+
+- **Pull requests** it reviewed, and its **comments or findings**: a bot's or a person's
+  comments on the diff that start a thread (replies are not counted), or a command's findings.
+- **Followed by a change**: how many of those a later commit in the pull request followed by
+  changing a line within 3 lines of the one it is on, in the same file, and what share that is
+  of those whose outcome is known. **Applied suggestions** are those of them the bot's own commit
+  changed (a committable suggestion someone accepted, or a commit made as the bot), shown apart
+  too.
+- **Rounds alone**: rounds that followed its feedback and nobody else's (see
+  [Rounds by who asked](#rounds-by-who-asked)), over the pull requests whose rounds are known. A
+  local run makes no round.
+- **Cost**: for a bot, the price an admin entered (below), and when it was entered under its
+  name; for a command, what its runs' subagents cost, a floor as on the pull request's page; for
+  people, not known. **Per reviewed pull request**, **per pull request opened that month** (a
+  price by the seat only) and **per change** (cost over the comments or findings followed by a
+  change, suggestions applied among them). The cost of a change is an estimate (`~`) where the
+  cost is a floor or some outcomes are not known: those may be changes too.
+
+A figure that is not known is a dash, with why in its tooltip, never a 0. A row with fewer than
+10 pull requests says **too few**, as Compare does. The rows are never added up: a bot and a
+local run often find the same thing. **Download CSV** has the table, with the filter in every
+row. Under it: the median hours from opening to merging of the merged pull requests a bot
+reviewed, and of the others.
+
+**Followed by a change is a proxy.** It says the code near the comment changed, not that the
+comment was right: a comment can be ignored and its line changed for another reason, or acted on
+in another file. How it is told:
+
+- **A comment** is followed from when it could be seen: when it was posted, or for one of a
+  review, when the review was submitted. A commit pushed before then (while a bot was still
+  reviewing) came before it: its lines are followed through that commit to where they were
+  then, and one whose lines that commit changed is not known. From the last commit then, it is
+  compared to the pull request's head (GitHub's compare): changed when the diff between the two
+  removes or rewrites a line within the window, or adds lines inside it. A comment on several
+  lines takes the window from the first to the last. A file deleted since changed them all; one
+  renamed is followed to its new name.
+- **A finding** of a review run is compared the same way, from the last commit the pull request
+  had when the run started. A run on changes not committed yet is compared from the commit
+  before them, so what was committed after it counts as following it; so does one whose commit
+  was amended or squashed after it.
+- **An applied suggestion** is a comment by a bot whose window first changed in a commit made
+  as the bot, or co-authored by it (`Co-authored-by: coderabbitai[bot] <…>`), after the comment:
+  the first of the bot's commits that changed it, when no one else's did before.
+- **Merging the base branch** into the pull request ("Update branch") brings its changes into
+  the comparison: a line another pull request changed there counts as followed.
+
+**Not known**, and left out of the share:
+
+- a pull request last reported by an Action before 0.7.0, which does not say;
+- a comment on the file as it was before the pull request (the left side of the diff, where a
+  comment on several lines begins or ends), or on the whole file and no line;
+- a commit a rebase or force-push left, or took the head back before (the comparison has
+  diverged or is behind), one GitHub no longer has, or a file whose diff GitHub gave none of
+  (too large, binary);
+- a finding that names no file and line (one reported in words, not as a list), one whose run
+  has no time, or one that ran before the pull request's first commit;
+- a run counted in two pull requests whose reports say different things followed it;
+- on a pull request with more than 250 commits, what GitHub does not list.
+
+**Left as it was.** What could not be compared at all (past 20 comparisons for one pull request
+or 300 in one run, with fewer than 100 GitHub requests left, GitHub refusing or failing) is left
+out of the report, reviewer by reviewer and run by run, and the server keeps what an earlier
+report said of it. A first report of a pull request says nothing of its runs yet, and a session
+uploaded after its last report waits for the next one: run the workflow with `pr-number` for a
+merged one.
+
+**Prices.** An admin enters each bot's price on the Team page, by its login
+(`coderabbitai[bot]`): by the seat each month (with how many seats, 1 when not said), or by the
+pull request. A bot with none has a cost that is not known. A price applies to every pull request
+shown, whenever it was entered; the table says when it was entered. By the pull request, it is
+that much for each one the bot reviewed. By the seat, each month's price is spread over the pull
+requests the bot reviewed that month (opened that month, in every repository): the pull requests
+shown carry their share. **Per pull request opened that month** spreads the same months' price
+over every pull request opened in them, in every repository, as if the seat were for all of
+them. A bot by the seat with a pull request opened at no known time has a cost that is not
+known. A run in the cloud (`/ultrareview`, `/code-review ultra`) is billed apart and has no cost.
+
+The Action needs `contents: read` to compare commits; without it nothing is compared and the run
+says so once. A finding's file and line reach the Action through the server
+(`GET /prs/findings`), and only counts go back: see [What is sent](#what-is-sent).
 
 ## How to read it
 
@@ -1048,6 +1136,13 @@ pull request's page in the dashboard leads to. What a review or comment says is 
 For each round of review: the logins of those whose feedback it followed, and whether each is a
 bot. They are the logins of reviews and comments as above (of all of them, also where a pull
 request has more than the 2,000 that are sent); nothing else is said of a round.
+
+For [review value](#review-value): for each reviewer, by login, how many of its comments on the
+diff that start a thread were followed by a change, by a change the bot made itself, by none, or
+are not known; and for each local review run the server named, by the key it gave it, the same
+three counts of its findings. Read in the runner and not sent: the diffs it compared, and the
+commits' messages it read for a bot's co-authorship. To ask, the Action is told where those runs'
+findings point: a path in the repository and a line each, and when each run started.
 
 For a count [after merge](#after-merge): the repository, the pull request's number, and for
 each file the server asked about, its path and a hash of each of its lines as it is on the

@@ -347,6 +347,19 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
             .map(|p| paths.of(p))
             .filter(|p| paths.keeps(p));
     }
+    // Where a review's findings point, by the file's path in the repository.
+    // One outside it is no line of a pull request's, and its path is not sent.
+    for run in &mut s.reviews {
+        if let Some(list) = &mut run.locations {
+            list.retain_mut(|at| match in_repository(&at.path, paths) {
+                Some(path) => {
+                    at.path = path;
+                    true
+                }
+                None => false,
+            });
+        }
+    }
     let mut seen = HashSet::new();
     s.instruction_files = std::mem::take(&mut s.instruction_files)
         .into_iter()
@@ -400,6 +413,19 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
         }
     }
     s
+}
+
+/// A finding's file as a path in the repository, as the session's files
+/// are sent (`Paths::of` and `Paths::keeps`), with `/` whatever this machine
+/// writes. None for one outside the repository, one that climbs out of it, a
+/// URL, or any of a session in no repository.
+fn in_repository(path: &str, paths: &Paths) -> Option<String> {
+    if path.contains("://") {
+        return None;
+    }
+    let path = paths.of(path).replace('\\', "/");
+    let path = path.trim_start_matches("./");
+    (path != "." && paths.keeps(path)).then(|| path.to_string())
 }
 
 /// The directory a session ran in as it is sent: shortened to `~/…` under
@@ -622,6 +648,53 @@ mod tests {
             ),
             r"src\a.rs"
         );
+    }
+
+    #[test]
+    fn a_findings_place_is_sent_by_its_path_in_the_repository_and_one_outside_is_not() {
+        let at = |path: &str, line: u64| FindingAt {
+            path: path.into(),
+            line,
+        };
+        let mut s = local_record();
+        s.reviews = vec![
+            ReviewRun {
+                findings: Some(12),
+                locations: Some(vec![
+                    at("src/a.rs", 3),
+                    at("./src/b.rs", 4),
+                    at("/home/ann/src/web/src/c.rs", 5),
+                    at("/home/ann/src/web-old/d.rs", 6),
+                    at("/etc/hosts", 7),
+                    at("../other/e.rs", 8),
+                    at("~/notes.md", 9),
+                    at(r"\\server\share\x.rs", 10),
+                    at(r"\Users\ann\secret\x.rs", 11),
+                    at(r"src\d.rs", 12),
+                    at("file:///home/ann/src/web/src/a.rs", 13),
+                    at("src/../../x.rs", 14),
+                ]),
+                ..Default::default()
+            },
+            ReviewRun {
+                findings: Some(2),
+                ..Default::default()
+            },
+        ];
+        let sent = redact_at_home(&s, Content::Metadata);
+        assert_eq!(
+            sent.reviews[0].locations,
+            Some(vec![
+                at("src/a.rs", 3),
+                at("src/b.rs", 4),
+                at("src/c.rs", 5),
+                at("src/d.rs", 12)
+            ])
+        );
+        // findings said in words: where they point is not known, and not none
+        assert_eq!(sent.reviews[1].locations, None);
+        let json = serde_json::to_value(&sent.reviews[1]).unwrap();
+        assert!(json.get("locations").is_none());
     }
 
     #[test]

@@ -121,6 +121,12 @@ Each run has:
   another way, names two different numbers, or says there are none of one kind only ("no
   blocking bugs", "no bugs that crash anything"), has none (`null`), which is not zero.
 
+- `locations`: where its findings point, when they were reported as a list that says so
+  (`ReportFindings` calls that went through, or Codex's own): a `{path, line}` for each one
+  with a file and a line, in the order they point. Never what a finding says. Uploaded, the
+  path is relative to the repository, and a finding in a file outside it is left out. Not
+  there when the findings were counted from a reply: where they point is then not known.
+
 Nothing else of the arguments is kept: no free text, no path. A run is the same record in
 every content mode.
 

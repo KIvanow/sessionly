@@ -1,4 +1,4 @@
-import type { CreatedToken, Role, TokenInfo, UserInfo } from "@sessionly/schema";
+import type { CreatedToken, ReviewPrice, Role, TokenInfo, UserInfo } from "@sessionly/schema";
 import { saveFile } from "./download.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, api } from "./api.ts";
@@ -498,6 +498,121 @@ function OrganisationData({
   );
 }
 
+/** A price as it is being typed: the numbers as text until saved. */
+type PriceDraft = { login: string; per: ReviewPrice["per"]; usd: string; seats: string; since: string | null };
+
+const draftOf = (p: ReviewPrice): PriceDraft => ({ login: p.login, per: p.per, usd: String(p.usd), seats: p.seats == null ? "" : String(p.seats), since: p.since });
+
+/**
+ * What hosted review bots cost, as an admin enters it: by the seat each
+ * month or by the pull request. The Pull requests page's review value
+ * spreads it; a bot with none has a cost that is not known, never nothing.
+ */
+function ReviewPrices({ token, onSignOut }: { token: string; onSignOut: () => void }) {
+  const saved = useApi<{ prices: ReviewPrice[] }>(token, "/review-prices", onSignOut);
+  const [drafts, setDrafts] = useState<PriceDraft[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // What the last save answered: what is there now, until it is read again.
+  const [stored, setStored] = useState<ReviewPrice[] | null>(null);
+  const rows = drafts ?? (stored ?? saved.data?.prices)?.map(draftOf) ?? [];
+  const edit = (i: number, change: Partial<PriceDraft>) => setDrafts(rows.map((row, j) => (j === i ? { ...row, ...change } : row)));
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setProblem(null);
+    setBusy(true);
+    try {
+      const prices = rows.map((row) => ({
+        login: row.login.trim(),
+        per: row.per,
+        usd: Number(row.usd),
+        seats: row.per === "seat_month" && row.seats.trim() !== "" ? Number(row.seats) : null,
+      }));
+      // Nothing can be changed while it is saved (the form is disabled): what was sent is what is there.
+      const answer = await api<{ prices: ReviewPrice[] }>(token, "/review-prices", { method: "PUT", body: { prices } });
+      setStored(answer.prices);
+      setDrafts(null);
+    } catch (err) {
+      setProblem((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card" aria-label="Review bot prices">
+      <h2>Review bot prices</h2>
+      <p className="muted">
+        What each hosted review bot costs, by its login on GitHub (coderabbitai[bot]): by the seat each month, or by the
+        pull request. The Pull requests page spreads it over the pull requests each one reviewed. A price applies to the
+        whole period shown, whenever it was entered; a bot with none has a cost that is not known, never nothing.
+      </p>
+      {saved.error && <p role="alert">{saved.error}</p>}
+      {!saved.data && !saved.error && <Loader label="Loading prices" />}
+      {saved.data && (
+        <form onSubmit={save}>
+          <fieldset disabled={busy} className="bare">
+          {rows.length > 0 && (
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Bot</th>
+                    <th scope="col">Priced by</th>
+                    <th scope="col" className="num">US dollars</th>
+                    <th scope="col" className="num">Seats</th>
+                    <th scope="col">Entered</th>
+                    <th scope="col"><span className="sr-only">Remove</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row, i) => (
+                    <tr key={i}>
+                      <td>
+                        <input aria-label="Bot login" value={row.login} onChange={(e) => edit(i, { login: e.target.value, since: null })} required maxLength={100} />
+                      </td>
+                      <td>
+                        <select aria-label="Priced by" value={row.per} onChange={(e) => edit(i, { per: e.target.value as ReviewPrice["per"], since: null })}>
+                          <option value="seat_month">the seat, each month</option>
+                          <option value="pull_request">the pull request</option>
+                        </select>
+                      </td>
+                      <td className="num">
+                        <input aria-label="US dollars" type="number" min="0" step="0.01" value={row.usd} onChange={(e) => edit(i, { usd: e.target.value, since: null })} required />
+                      </td>
+                      <td className="num">
+                        {row.per === "seat_month" ? (
+                          <input aria-label="Seats" type="number" min="1" step="1" placeholder="1" value={row.seats} onChange={(e) => edit(i, { seats: e.target.value, since: null })} />
+                        ) : (
+                          "–"
+                        )}
+                      </td>
+                      <td className="nowrap">{row.since ? dateTime(row.since) : "on saving"}</td>
+                      <td>
+                        <button type="button" className="quiet" onClick={() => setDrafts(rows.filter((_, j) => j !== i))}>Remove</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {rows.length === 0 && <p className="muted">No price is entered: what a bot costs is not known.</p>}
+          <div className="ask-actions">
+            <button type="button" className="quiet" onClick={() => setDrafts([...rows, { login: "", per: "seat_month", usd: "", seats: "", since: null }])}>
+              Add a bot
+            </button>
+            <button type="submit" disabled={busy || drafts === null}>{busy ? "Saving…" : "Save prices"}</button>
+          </div>
+          </fieldset>
+          {problem && <p role="alert">{problem}</p>}
+        </form>
+      )}
+    </section>
+  );
+}
+
 /** People and access tokens (admins only). */
 export function Team({
   token,
@@ -646,6 +761,7 @@ export function Team({
           </div>
         )}
       </section>
+      <ReviewPrices token={token} onSignOut={onSignOut} />
       {owner && <OrganisationData token={token} orgName={orgName} hosted={hosted} onSignOut={onSignOut} />}
       {!hosted && <License token={token} onSignOut={onSignOut} />}
     </>

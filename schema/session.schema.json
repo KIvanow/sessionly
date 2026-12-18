@@ -1203,6 +1203,16 @@
           "format": "uint64",
           "minimum": 0,
           "default": null
+        },
+        "locations": {
+          "description": "Where its findings point, where it reported them as a list that\nsays so (`ReportFindings`, or Codex's own): a file and a line each.\nNever what a finding says. One with no file or line is not here,\nand once uploaded neither is one in a file outside the repository,\nand the file is relative to the repository. Left out when the\nfindings were not reported as such a list: where they point is then\nnot known.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/FindingAt"
+          }
         }
       }
     },
@@ -1248,6 +1258,23 @@
           "const": "unknown"
         }
       ]
+    },
+    "FindingAt": {
+      "description": "A file and line a review's finding is about.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "description": "1-based.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      }
     }
   }
 }

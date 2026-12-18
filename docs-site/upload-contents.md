@@ -99,7 +99,7 @@ Before a record leaves the machine:
 
 | Level | What is sent |
 |---|---|
-| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (under the home directory only, as `~/…`) and repository folder (as `~/…` under the home directory, by its last name elsewhere, with a short hash of its path when it has no remote; both as they are for a cloud session), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
+| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count, and the file and line each finding points at), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (under the home directory only, as `~/…`) and repository folder (as `~/…` under the home directory, by its last name elsewhere, with a short hash of its path when it has no remote; both as they are for a cloud session), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
 | `previews` | The above, plus the 200-character previews and the hashes. A preview can contain anything you typed or ran, including secrets. |
 
 **Line hashes are a separate switch, off by default.** `sessionly settings --line-hashes on`
@@ -140,7 +140,10 @@ The agent (`source`) and a tool's name are plain text: `claude-code`, `cursor`, 
 `plugin:name`), which leaves the machine in every content mode, as an MCP tool's name does: a
 team's own skills are named by it. A review run's arguments do not: only the effort and a pull
 request number parsed from them are sent, never their text, and never the findings themselves,
-nor the reply their number is read from
+nor the reply their number is read from. Of a finding reported as a list (`ReportFindings`, or
+Codex's own) its file and line are sent: the path relative to the repository, and none at all
+for a file outside it. That is what lets the server say which findings a later commit
+followed ([review value](pull-requests.md#review-value))
 (see [Review runs](session-record.md#review-runs)).
 
 A background run also asks GitHub, at most once a day, for the address of the newest

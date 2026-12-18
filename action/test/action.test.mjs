@@ -8,7 +8,7 @@ import { all, branchFor, fileOn, filesAt, FILES_AT_ONCE, github, rateLimited } f
 import { addedHashes, fileHashes, ignoring, lineHash } from "../src/lines.mjs";
 import { ask, eventName, MOST_AT_ONCE, MOST_FILES, run as runAction, send, wanted, whenOpened } from "../src/main.mjs";
 import { buildReport, feedbackOf, MARKER, render, renderMany, roundAuthors } from "../src/report.mjs";
-import { noPolicy } from "./server.mjs";
+import { noFindings, noPolicy } from "./server.mjs";
 
 
 const ACTION_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -378,6 +378,48 @@ test("a run reads the pull request, reports it, and writes the summary and outpu
   assert.ok(!logged.join("\n").includes("sly_secret"));
 });
 
+test("a report says what followed each reviewer's comments and the local runs' findings the server names; a server from before that is not asked twice", async () => {
+  const sent = [];
+  const asked = [];
+  const deliver = async (url, token, report) => (sent.push(report), ANSWER);
+  const key = "0123456789abcdef";
+  const server = async (method, path) => {
+    asked.push(`${method} ${path}`);
+    return path.startsWith("/prs/findings?") ? { runs: [{ key, at: at(3), locations: [{ path: "src/parser.ts", line: 4 }, { path: "src/parser.ts", line: 9 }] }] } : {};
+  };
+  await run(environment({ SESSIONLY_COMMENT: "false" }), { api: fakeGithub(), deliver, server, log() {} });
+  assert.deepEqual(asked, ["GET /prs/findings?repo=github.com%2Facme%2Fweb&number=7"]);
+  // The comments here are on no line, and the head is not named: none of it can be placed, all of it is not known.
+  assert.deepEqual([sent[0].review_outcomes, sent[0].run_outcomes], [
+    { "coderabbitai[bot]": { changed: 0, applied: 0, unchanged: 0, unknown: 2 }, bob: { changed: 0, applied: 0, unchanged: 0, unknown: 1 } },
+    { [key]: { changed: 0, unchanged: 0, unknown: 2 } },
+  ]);
+  // A server from before this has no such address: the report goes all the same, said of no run, and nothing is logged.
+  const older = [];
+  const lines = [];
+  await run(environment({ SESSIONLY_COMMENT: "false" }), {
+    api: fakeGithub(),
+    deliver: async (url, token, report) => (older.push(report), ANSWER),
+    server: async () => {
+      throw Object.assign(new Error("the Sessionly server answered 404: no"), { status: 404 });
+    },
+    log: (line) => lines.push(line),
+  });
+  assert.deepEqual([older.length, older[0].run_outcomes, lines.filter((l) => /findings/.test(l))], [1, {}, []]);
+  // One that failed to answer: no run is said of, and the server keeps what it had.
+  const failed = [];
+  await run(environment({ SESSIONLY_COMMENT: "false" }), {
+    api: fakeGithub(),
+    deliver: async (url, token, report) => (failed.push(report), ANSWER),
+    server: async (method, path) => {
+      if (path.startsWith("/prs/findings?")) throw Object.assign(new Error("the Sessionly server answered 503: busy"), { status: 503 });
+      return {};
+    },
+    log() {},
+  });
+  assert.deepEqual([failed.length, "run_outcomes" in failed[0], Object.keys(failed[0].review_outcomes)], [1, false, ["coderabbitai[bot]", "bob"]]);
+});
+
 test("the figures are posted as one comment, kept up to date rather than repeated, unless switched off", async () => {
   const deliver = async () => ANSWER;
   const writes = (api) => api.calls.filter(([method]) => method !== "GET").map(([method, path]) => `${method} ${path}`);
@@ -506,7 +548,7 @@ test("a run that reports several reads each one's CI as one reported alone, apar
   const policy = { fix_words: null, bug_labels: null, ci_ignore: ["tests"], ci_only: null, updated_at: "2026-11-01T00:00:00.000Z" };
   // Asked when CI is first read, after the first pull request is reported: a run that reports none asks nothing.
   const order = [];
-  const set = async (method, path, body) => (method === "GET" && path === "/prs/policy" ? (asked++, order.push("policy"), { policy }) : (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length }));
+  const set = noFindings(async (method, path, body) => (method === "GET" && path === "/prs/policy" ? (asked++, order.push("policy"), { policy }) : (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length })));
   const reported = async (...args) => (order.push("report"), quiet.deliver(...args));
   await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server: set, ...quiet, deliver: reported });
   assert.equal(asked, 1);
@@ -515,10 +557,10 @@ test("a run that reports several reads each one's CI as one reported alone, apar
   // The policy not read: every pull request still reported, no CI read for any, and that said once.
   sentCi.length = 0;
   const warned = [];
-  const troubled = async (method, path, body) => {
+  const troubled = noFindings(async (method, path, body) => {
     if (method === "GET" && path === "/prs/policy") throw Object.assign(new Error("the Sessionly server answered 502: bad gateway"), { status: 502 });
     return (sentCi.push(body), { heads: body.heads.length, merges: body.merges.length });
-  };
+  });
   const unread = await run(environment({ SESSIONLY_PR_NUMBER: "40-42", SESSIONLY_CI: "true", GITHUB_RUN_ID: "500", SESSIONLY_CHECK_RUN_ID: "77" }), { api, server: troubled, ...quiet, log: (l) => warned.push(l) });
   assert.equal(unread.reported.length, 3);
   assert.deepEqual(sentCi, []);
@@ -1068,13 +1110,13 @@ test("a pull request just opened is reported at once and again after a wait, and
   // The server is told which report the comment was written from: the first, and then the one after the wait.
   const told = world();
   const asked = [];
-  await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...told, server: async (method, path, body) => (asked.push([method, path, body, told.sent.length]), {}), log() {} });
+  await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...told, server: noFindings(async (method, path, body) => (asked.push([method, path, body, told.sent.length]), {})), log() {} });
   assert.deepEqual(asked, [1, 2].map((reports) => ["PUT", "/prs/comment", { repo: "github.com/acme/web", number: 7, written: true }, reports]));
   // As of when the server says that report was, where it does: an older run that writes later is then seen to be behind.
   const timed = world();
   timed.deliver = async (url, token, report) => (timed.sent.push(report.event), { ...late, reported_at: `2026-11-10T10:00:0${timed.sent.length}.000001Z` });
   const when = [];
-  await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...timed, server: async (method, path, body) => (when.push(body.as_of), {}), log() {} });
+  await run(environment({ SESSIONLY_SETTLE_SECONDS: "180" }), { ...timed, server: noFindings(async (method, path, body) => (when.push(body.as_of), {})), log() {} });
   assert.deepEqual(when, ["2026-11-10T10:00:01.000001Z", "2026-11-10T10:00:02.000001Z"]);
   // Pushed to while this run waited: the second report is of the push, and its comment says what review changed.
   const pushedTo = world();
@@ -1089,10 +1131,10 @@ test("a pull request just opened is reported at once and again after a wait, and
   for (const [status, said] of [[404, false], [503, true], [429, true], [400, true]]) {
     const lines = [];
     let tried = 0;
-    const server = async () => {
+    const server = noFindings(async () => {
       tried += 1;
       throw Object.assign(new Error(`the Sessionly server answered ${status}: no`), { status });
-    };
+    });
     const asking = world();
     await run(environment(), { ...asking, server, log: (line) => lines.push(line) });
     assert.equal(lines.some((line) => /was not told of the comment on #7/.test(line)), said);
