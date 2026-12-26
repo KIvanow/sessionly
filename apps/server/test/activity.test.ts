@@ -1,7 +1,7 @@
 // What shell commands were doing, named by the server for sessions in the
 // cloud: whole commands are read and never kept.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -31,6 +31,7 @@ function firstWord(model = "m1"): Activity & { asked: string[] } {
   return {
     model,
     asked,
+    reads: () => true,
     async name(commands) {
       asked.push(...commands);
       return commands.map((command) => (command.startsWith("unsure") ? { labels: null, confidence: 0.2, model } : { labels: [command.split(" ")[0]!], confidence: 0.9, model }));
@@ -128,6 +129,7 @@ test("an upload that waited for the model keeps what another stored of the sessi
   // This upload's model answers nothing, and while it is asked another upload of the session is stored with an answer.
   const slow: Activity = {
     model: "m1",
+    reads: () => true,
     async name(commands) {
       assert.equal((await put(answering, upload("raced", calls))).status, 200);
       return commands.map(() => null);
@@ -157,6 +159,10 @@ test("what a collector's own model said is kept as it was sent", async () => {
   const kept = await stored("local");
   assert.deepEqual(kept.calls[0].activity, own);
   assert.equal(kept.calls[1].activity, undefined);
+  // A whole command from a person's machine, which no collector sends, is neither read nor kept.
+  assert.equal((await put(app, upload("local-2", [{ id: "t1", command: "git push # SECRET" }], false))).status, 200);
+  assert.deepEqual(model.asked, []);
+  assert.ok(!(await stored("local-2")).text.includes("SECRET"));
 });
 
 /** A worker, as a script: what the real one says, by the command's first word. */
@@ -167,6 +173,7 @@ function fakeWorker(body: string): string {
   return path;
 }
 
+const HANGING_AT = 'if (command === "hang") await new Promise(() => {});';
 const ANSWERING = `
 import { createInterface } from "node:readline";
 console.log(JSON.stringify({ model: "m1" }));
@@ -175,6 +182,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (command === "die") process.exit(1);
   console.log(JSON.stringify(command === "broken" ? { error: "no" } : command === "unsure" ? { labels: null, confidence: 0.21234 } : { labels: [command], confidence: 0.98765 }));
 }`;
+
+const HANGING = ANSWERING.replace('if (command === "die") process.exit(1);', HANGING_AT);
 
 test("the worker is asked one command a line, and a failure leaves commands unnamed", async () => {
   const activity = workerActivity("m1", fakeWorker(ANSWERING), dir, { againMs: 0 });
@@ -199,37 +208,120 @@ test("the worker is asked one command a line, and a failure leaves commands unna
   // A worker that says nothing is waited for only as long as the upload has, and is started again for the next.
   const hanging = workerActivity(
     "m1",
-    fakeWorker(`${ANSWERING.replace('if (command === "die") process.exit(1);', 'if (command === "hang") await new Promise(() => {});')}`),
+    fakeWorker(HANGING),
     dir,
   );
   try {
     const started = Date.now();
-    assert.deepEqual((await hanging.name(["git", "hang", "test"], Date.now() + 400)).map((x) => x?.labels ?? null), [["git"], null, null]);
-    assert.ok(Date.now() - started < 5_000);
+    assert.deepEqual((await hanging.name(["git", "hang", "test"], Date.now() + 2_000)).map((x) => x?.labels ?? null), [["git"], null, null]);
+    assert.ok(Date.now() - started < 8_000);
     assert.deepEqual((await hanging.name(["test"], soon())).map((x) => x?.labels), [["test"]]);
   } finally {
     hanging.stop();
   }
-  const never = workerActivity("m1", fakeWorker(`await new Promise((done) => setTimeout(done, 30_000));`), dir);
-  assert.deepEqual(await never.name(["git"], Date.now() + 300), [null]);
-  never.stop();
-  const none = workerActivity("m1", join(dir, "no-such-worker"), dir);
-  assert.deepEqual(await none.name(["git"], soon()), [null]);
-  const silent = workerActivity("m1", fakeWorker(`console.error("no model here"); process.exit(1);`), dir);
-  assert.deepEqual(await silent.name(["git"], soon()), [null]);
+  // A command that takes longer than any one command may has no answer, for good; the rest are still asked.
+  const slow = workerActivity("m1", fakeWorker(HANGING), dir, { commandMs: 300 });
+  try {
+    assert.deepEqual(await slow.name(["git", "hang", "test"], soon()), [
+      { labels: ["git"], confidence: 0.9877, model: "m1" },
+      { labels: null, confidence: 0, model: "m1" },
+      { labels: ["test"], confidence: 0.9877, model: "m1" },
+    ]);
+    assert.ok(slow.reads());
+  } finally {
+    slow.stop();
+  }
 });
 
-test("a folder is a model only with everything in it", () => {
+test("a model that is slow to load is left loading by an upload that cannot wait, and a worker that is another model is not asked", async () => {
+  const soon = () => Date.now() + 10_000;
+  const starts = join(dir, "starts");
+  const loading = workerActivity(
+    "m1",
+    fakeWorker(`import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(starts)}, "x");\nawait new Promise((done) => setTimeout(done, 1500));\n${ANSWERING}`),
+    dir,
+  );
+  try {
+    assert.deepEqual(await loading.name(["git"], Date.now() + 200), [null]);
+    assert.deepEqual(await loading.name(["test"], Date.now() + 200), [null]);
+    assert.deepEqual((await loading.name(["lint"], soon())).map((x) => x?.labels), [["lint"]]);
+    // Started once: neither upload that gave up took it down.
+    assert.equal(readFileSync(starts, "utf8"), "x");
+    assert.ok(loading.reads());
+  } finally {
+    loading.stop();
+  }
+  // One that never becomes ready is given up on, and commands are not asked for meanwhile.
+  const never = workerActivity("m1", fakeWorker(`await new Promise((done) => setTimeout(done, 30_000));`), dir, { loadMs: 300 });
+  assert.deepEqual(await never.name(["git"], soon()), [null]);
+  assert.ok(!never.reads());
+  never.stop();
+  // The folder's files were replaced since the server read the model's name.
+  const other = workerActivity("m1", fakeWorker(ANSWERING.replace('{ model: "m1" }', '{ model: "m2" }')), dir);
+  assert.deepEqual(await other.name(["git"], soon()), [null]);
+  assert.ok(!other.reads());
+});
+
+test("a worker that cannot be started says why, and the server stops asking for commands", async () => {
+  const soon = () => Date.now() + 10_000;
+  const logged: unknown[][] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => logged.push(args);
+  try {
+    const none = workerActivity("m1", join(dir, "no-such-worker"), dir);
+    assert.ok(none.reads());
+    assert.deepEqual(await none.name(["git"], soon()), [null]);
+    assert.ok(!none.reads());
+    const silent = workerActivity("m1", fakeWorker(`console.error("no model here"); process.exit(1);`), dir);
+    assert.deepEqual(await silent.name(["git"], soon()), [null]);
+    // What the worker wrote as it went is what is logged.
+    assert.ok(logged.some((line) => String(line[1]).includes("no model here")), JSON.stringify(logged));
+    // A server whose worker has failed says nothing of activities when pinged.
+    const app = createApp(db, { activity: silent });
+    assert.equal((await call(app, "GET", "/ping")).body.activity, undefined);
+  } finally {
+    console.error = error;
+  }
+});
+
+test("a folder is a model only with everything in it, readable", () => {
   const said: string[] = [];
-  assert.equal(activityFrom({}, (line) => said.push(line)), null);
+  const say = (line: string) => said.push(line);
+  assert.equal(activityFrom({}, say), null);
   assert.equal(said.length, 0);
   const model = join(dir, "model");
-  assert.equal(activityFrom({ SESSIONLY_ACTIVITY_DIR: model }, (line) => said.push(line)), null);
-  assert.equal(said.length, 1);
-  for (const file of ["model.onnx", "tokenizer.json", "sessionly-activity"]) {
-    writeFileSync(join(dir, file), "");
+  mkdirSync(model);
+  const library = process.platform === "darwin" ? "libonnxruntime.dylib" : process.platform === "win32" ? "onnxruntime.dll" : "libonnxruntime.so";
+  const files = ["policy.json", "model.onnx", "tokenizer.json", library, "sessionly-activity"];
+  const fill = () => {
+    for (const file of files) writeFileSync(join(model, file), file === "policy.json" ? JSON.stringify({ model: "command-activity-1" }) : "", { mode: 0o755 });
+  };
+  fill();
+  assert.equal(activityFrom({ SESSIONLY_ACTIVITY_DIR: model }, say)?.model, "command-activity-1");
+  assert.equal(said.length, 0);
+  // Without any one of them it is none, and the server says which.
+  for (const file of files) {
+    rmSync(join(model, file));
+    assert.equal(activityFrom({ SESSIONLY_ACTIVITY_DIR: model }, say), null, file);
+    assert.ok(said.at(-1)!.includes(file), said.at(-1));
+    fill();
   }
-  writeFileSync(join(dir, "policy.json"), JSON.stringify({ model: "command-activity-1" }));
-  assert.equal(activityFrom({ SESSIONLY_ACTIVITY_DIR: dir })?.model, "command-activity-1");
-  assert.equal(activityFrom({ SESSIONLY_ACTIVITY_DIR: dir, SESSIONLY_ACTIVITY_WORKER: join(dir, "nowhere") }, (line) => said.push(line)), null);
+  writeFileSync(join(model, "policy.json"), "{}");
+  assert.equal(activityFrom({ SESSIONLY_ACTIVITY_DIR: model }, say), null);
+  fill();
+  // A file the server may not read is as good as missing (whoever runs the tests as root reads everything).
+  if (process.getuid?.() !== 0) {
+    chmodSync(join(model, "model.onnx"), 0o000);
+    assert.equal(activityFrom({ SESSIONLY_ACTIVITY_DIR: model }, say), null);
+    chmodSync(join(model, "model.onnx"), 0o644);
+  }
+  // The worker and the library may be somewhere else.
+  rmSync(join(model, "sessionly-activity"));
+  rmSync(join(model, library));
+  assert.equal(activityFrom({ SESSIONLY_ACTIVITY_DIR: model, SESSIONLY_ACTIVITY_WORKER: join(model, "nowhere") }, say), null);
+  writeFileSync(join(dir, "elsewhere"), "", { mode: 0o755 });
+  assert.equal(
+    activityFrom({ SESSIONLY_ACTIVITY_DIR: model, SESSIONLY_ACTIVITY_WORKER: join(dir, "elsewhere"), SESSIONLY_ONNXRUNTIME: join(dir, "elsewhere") }, say)?.model,
+    "command-activity-1",
+  );
 });

@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, ensure, Context, Result};
@@ -91,9 +91,34 @@ enum Stop {
 /// The worker, started and ready.
 struct Worker {
     child: Child,
-    ask: ChildStdin,
+    /// What it is asked, written on a thread of its own: a worker that has
+    /// stopped reading must not hold the sync up, and one that is gone must
+    /// not end it (see `write_to`).
+    ask: Sender<String>,
     /// Its lines, read on a thread of their own so that waiting for one can end.
     said: Receiver<String>,
+}
+
+/// Write each line asked to the worker, until there are no more or it takes
+/// none. Writing to a worker that is gone raises SIGPIPE, which `main` leaves
+/// to end the process (so that `sessionly list | head` ends quietly): this
+/// thread has it blocked, and the write fails instead.
+fn write_to(mut input: ChildStdin, asked: Receiver<String>) {
+    #[cfg(unix)]
+    unsafe {
+        let mut pipe: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut pipe);
+        libc::sigaddset(&mut pipe, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &pipe, std::ptr::null_mut());
+    }
+    for line in asked {
+        if writeln!(input, "{line}")
+            .and_then(|()| input.flush())
+            .is_err()
+        {
+            break;
+        }
+    }
 }
 
 impl Worker {
@@ -112,10 +137,12 @@ impl Worker {
                     dir.join(WORKER).display()
                 ))
             })?;
-        let ask = child
+        let input = child
             .stdin
             .take()
             .ok_or_else(|| failed("the worker takes no input"))?;
+        let (ask, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || write_to(input, asked));
         let out = child
             .stdout
             .take()
@@ -128,17 +155,28 @@ impl Worker {
                 }
             }
         });
+        // What it writes of what went wrong, read on a thread as well: a
+        // process it started may hold that open long after it is gone.
+        let (wrote, written) = std::sync::mpsc::channel();
+        if let Some(mut stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut why = String::new();
+                let _ = std::io::Read::read_to_string(&mut stderr, &mut why);
+                let _ = wrote.send(why);
+            });
+        }
         let mut worker = Worker { child, ask, said };
         // Its first line, once the model is loaded.
         match worker.line(wait) {
             Ok(_) => Ok(worker),
             Err(Stop::Late) => Err(Stop::Late),
             Err(Stop::Failed(what)) => {
-                // It is gone, and said why as it went.
-                let mut why = String::new();
-                if let Some(mut stderr) = worker.child.stderr.take() {
-                    let _ = std::io::Read::read_to_string(&mut stderr, &mut why);
-                }
+                // Gone, and it said why as it went; or still there and saying
+                // something else, which is stopped.
+                let _ = worker.child.kill();
+                let why = written
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap_or_default();
                 let why = why.trim();
                 Err(Stop::Failed(format!(
                     "the worker did not start: {}",
@@ -156,13 +194,20 @@ impl Worker {
         }
     }
 
-    fn answer(&mut self, command: &str, model: &str, wait: Duration) -> Result<Activity, Stop> {
-        writeln!(self.ask, "{}", Value::from(command))
-            .and_then(|()| self.ask.flush())
-            .map_err(|err| Stop::Failed(err.to_string()))?;
+    /// What it says of `command`. None for one it could not read: the next
+    /// is still asked.
+    fn answer(
+        &mut self,
+        command: &str,
+        model: &str,
+        wait: Duration,
+    ) -> Result<Option<Activity>, Stop> {
+        self.ask
+            .send(Value::from(command).to_string())
+            .map_err(|_| Stop::Failed("the worker stopped".into()))?;
         let said = self.line(wait)?;
-        if let Some(problem) = said["error"].as_str() {
-            return Err(Stop::Failed(problem.to_string()));
+        if said["error"].is_string() {
+            return Ok(None);
         }
         let labels = match &said["labels"] {
             Value::Null => None,
@@ -171,12 +216,12 @@ impl Worker {
                     .map_err(|err| Stop::Failed(err.to_string()))?,
             ),
         };
-        Ok(Activity {
+        Ok(Some(Activity {
             labels,
             // To four places: the last ones differ from one processor to the next.
             confidence: (said["confidence"].as_f64().unwrap_or(0.0) * 1e4).round() / 1e4,
             model: model.to_string(),
-        })
+        }))
     }
 }
 
@@ -245,10 +290,11 @@ impl Local {
         }
         let wait = self.left();
         match self.worker.as_mut()?.answer(command, &self.model, wait) {
-            Ok(answer) => {
+            Ok(Some(answer)) => {
                 self.answers.insert(command.to_string(), answer.clone());
                 Some(answer)
             }
+            Ok(None) => None,
             Err(stop) => {
                 self.stopped(stop);
                 None
@@ -348,6 +394,24 @@ impl Namer {
     }
 }
 
+/// Give the shell commands of `session` that have no answer the one kept
+/// meanwhile (`now`, the session as it is in the ledger): another sync may
+/// have stored answers while this one waited for the model.
+pub fn keep_answers(session: &mut Session, now: &Session) {
+    let kept: HashMap<&str, &Activity> = now
+        .tool_calls
+        .iter()
+        .filter_map(|call| Some((call.tool_use_id.as_str(), call.activity.as_ref()?)))
+        .collect();
+    for call in session
+        .tool_calls
+        .iter_mut()
+        .filter(|c| c.activity.is_none())
+    {
+        call.activity = kept.get(call.tool_use_id.as_str()).map(|a| (*a).clone());
+    }
+}
+
 /// The whole command of each shell call in a capture's events, by tool call.
 pub fn commands(events: &[Value]) -> HashMap<String, String> {
     let mut found = HashMap::new();
@@ -379,10 +443,17 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
     let to = dir(data_dir);
     let new = to.with_extension("new");
     let _ = std::fs::remove_dir_all(&new);
-    std::fs::create_dir_all(&new)?;
+    // Readable only by whoever this is, as everything else kept here.
+    crate::paths::create_private_dir(&new)?;
     for file in FILES {
         std::fs::copy(from.join(file), new.join(file))
             .with_context(|| format!("{file} could not be copied"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if file == WORKER { 0o700 } else { 0o600 };
+            std::fs::set_permissions(new.join(file), std::fs::Permissions::from_mode(mode))?;
+        }
     }
     let checked = (|| -> Result<String> {
         let model = installed(&new).context("policy.json names no model")?;
@@ -393,7 +464,8 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
         let mut worker = Worker::start(&new, STALLED).map_err(why)?;
         let said = worker.answer("git status", &model, STALLED).map_err(why)?;
         ensure!(
-            said.labels.is_some_and(|labels| labels == ["git"]),
+            said.and_then(|said| said.labels)
+                .is_some_and(|labels| labels == ["git"]),
             "the model does not read `git status` as git"
         );
         Ok(model)
@@ -533,11 +605,18 @@ mod tests {
     /// A folder whose worker is a shell script: what it does once started.
     #[cfg(unix)]
     fn scripted(body: &str, until: Option<Instant>) -> (tempfile::TempDir, Local) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let worker = dir.path().join(WORKER);
-        std::fs::write(&worker, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by a child, and not by this process: a file this process
+        // has open for writing cannot be run while another test's child,
+        // started meanwhile, still holds it ("Text file busy").
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+            .arg(dir.path().join(WORKER))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(writer.stdin.take().unwrap(), "#!/bin/sh\n{body}\n").unwrap();
+        assert!(writer.wait().unwrap().success());
         let local = Local {
             dir: dir.path().to_path_buf(),
             model: "m1".into(),
@@ -566,6 +645,74 @@ done"#;
         // Asked before in this run: the worker is not asked again.
         assert_eq!(local.answer("git status").unwrap().confidence, 0.51);
         assert_eq!(local.failed, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_the_worker_cannot_read_leaves_the_next_to_be_asked() {
+        let picky = r#"echo '{"model":"m1"}'
+while read -r line; do
+  case "$line" in
+    *odd*) echo '{"error":"no"}' ;;
+    *) echo '{"labels":["git"],"confidence":0.5}' ;;
+  esac
+done"#;
+        let (_dir, mut local) = scripted(picky, None);
+        assert_eq!(local.answer("an odd one"), None);
+        assert!(local.answer("git status").is_some());
+        assert_eq!(local.failed, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_that_is_gone_or_reads_nothing_does_not_end_or_hold_the_sync() {
+        // Gone after its first answer: the next question is written to nobody.
+        let leaving = r#"echo '{"model":"m1"}'
+read -r line
+echo '{"labels":["git"],"confidence":0.5}'"#;
+        let (_dir, mut local) = scripted(leaving, None);
+        assert!(local.answer("git status").is_some());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(local.answer("git log"), None);
+        assert_eq!(local.failed.as_deref(), Some("the worker stopped"));
+
+        // There, and reading nothing: a command larger than a pipe holds is not waited on.
+        let deaf = "echo '{\"model\":\"m1\"}'\nsleep 30";
+        let started = Instant::now();
+        let (_dir, mut local) = scripted(deaf, Some(started + Duration::from_millis(400)));
+        assert_eq!(local.answer(&"x".repeat(400_000)), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // One that says something else first is not waited on for why.
+        let (_dir, mut local) = scripted("echo 'a banner'\nsleep 30", None);
+        let started = Instant::now();
+        assert_eq!(local.answer("git status"), None);
+        assert!(local.failed.is_some());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_answer_stored_meanwhile_is_kept_for_a_command_left_without_one() {
+        let mut built = of(vec![shell("t1"), shell("t2"), shell("t3")]);
+        built.tool_calls[0].activity = Some(said(&["test"], "m1"));
+        let mut now = of(vec![shell("t1"), shell("t2")]);
+        now.tool_calls[0].activity = Some(said(&["git"], "m1"));
+        now.tool_calls[1].activity = Some(said(&["git"], "m1"));
+        keep_answers(&mut built, &now);
+        let labels: Vec<_> = built
+            .tool_calls
+            .iter()
+            .map(|call| call.activity.as_ref().and_then(|a| a.labels.clone()))
+            .collect();
+        // Its own answer stands; the one it lacks is taken; none is made up.
+        assert_eq!(
+            labels,
+            [
+                Some(vec!["test".to_string()]),
+                Some(vec!["git".to_string()]),
+                None
+            ]
+        );
     }
 
     #[cfg(unix)]

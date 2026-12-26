@@ -350,7 +350,9 @@ The worker that runs the model is in the image. Each copy of the server starts i
 an upload first brings a command, and stops it ten minutes after the last: about 350 MB a
 copy while it runs, inside the copy's 768 MB, and two processor threads. Reading takes about
 a tenth of a second a command, and an upload waits at most 15 seconds for it; what is left is
-read when the session is uploaded next, which a cloud session is at each turn's end. To stop:
+read when the session is uploaded next, which a cloud session is at each turn's end. A new
+model goes in a new folder, named in `.env` in the old one's place: `./update.sh` starts new
+copies only when a setting or the image changes, not when a folder's files do. To stop:
 empty the setting and run `./update.sh`. What was named stays.
 
 ## What is kept where

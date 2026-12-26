@@ -18,7 +18,9 @@ sessionly schema upload                        # its JSON Schema
 `export` goes by the saved settings. Where `SESSIONLY_CONTENT`, `SESSIONLY_LINE_HASHES` or
 `SESSIONLY_OUTCOMES` is set in the environment, as in a [cloud sandbox](cloud-sessions.md), an upload follows those
 instead, and `export --content` shows that level. `SESSIONLY_OUTCOMES` also decides whether a
-command reads the history at all.
+command reads the history at all. With `SESSIONLY_COMMANDS=on` in a cloud sandbox an upload also
+carries each shell command whole (see [What commands were doing](command-activity.md#in-a-cloud-session)); `export` never shows
+those.
 
 The payload ([schema/upload.schema.json](https://github.com/KIvanow/sessionly/blob/main/schema/upload.schema.json)) is the session record plus
 the latest rewrite measurement, and that measurement as it was 1, 7 and 30 days after the

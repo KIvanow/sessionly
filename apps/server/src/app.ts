@@ -699,7 +699,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
 
   const whoami = (p: Principal) => ({ ok: true, org: p.orgId, email: p.email, name: p.name, role: p.role });
   // `activity`: this server names what shell commands were doing, and a collector in the cloud may send them whole.
-  api.get("/ping", (c) => c.json({ ...whoami(c.get("principal")), ...(options.activity ? { activity: options.activity.model } : {}) }));
+  api.get("/ping", (c) => c.json({ ...whoami(c.get("principal")), ...(options.activity?.reads() ? { activity: options.activity.model } : {}) }));
   api.get("/me", async (c) => {
     const p = c.get("principal");
     return c.json({

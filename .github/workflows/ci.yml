@@ -61,6 +61,8 @@ jobs:
           toolchain: "1.89"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked
+      # The server's image builds the worker with this Rust (Dockerfile).
+      - run: cargo build --locked -p sessionly-activity
       - name: What the hooks noted, if two of them each downloaded the binary
         if: always()
         run: |

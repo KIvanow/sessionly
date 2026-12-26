@@ -502,10 +502,20 @@ impl Pass<'_> {
                 };
                 let worktrees = self.worktrees(stem, subagent_raw, &built.session);
                 // What a model said of a command before stands: it is asked once.
-                let before = ledger.exact(&built.session.session_id)?;
+                // One that cannot be read is none: this rebuild replaces it.
+                let id = built.session.session_id.clone();
+                let kept = |ledger: &Ledger| ledger.exact(&id).ok().flatten();
+                let before = kept(ledger);
+                let asked = std::time::Instant::now();
                 self.namer
                     .borrow_mut()
                     .name(&mut built.session, &built.commands, before.as_ref());
+                // Another sync may have stored answers while the model was waited for.
+                if asked.elapsed() > std::time::Duration::from_millis(200) {
+                    if let Some(now) = kept(ledger) {
+                        crate::activity::keep_answers(&mut built.session, &now);
+                    }
+                }
                 ledger.upsert_with(&built.session, &fingerprint, &built.added_lines, &worktrees)?;
                 Outcome::Synced(built.session.session_id, stem.to_string())
             }

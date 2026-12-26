@@ -16,7 +16,7 @@
 // An answer is a model's and can be wrong. Sessions from a person's own
 // machine arrive with theirs already, from the same model there.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Upload } from "@sessionly/schema";
@@ -33,6 +33,11 @@ export interface Activity {
   /** The model's name: what a ping answers, and what each answer is kept under. */
   model: string;
   /**
+   * Whether commands sent now would be read: not for a while after the
+   * worker failed. A ping says so, and collectors then send none.
+   */
+  reads(): boolean;
+  /**
    * What each command was doing, in their order. None for one that was not
    * asked: the time (`until`, as `Date.now()` counts) was up, or the worker
    * could not be started.
@@ -46,34 +51,57 @@ export interface Activity {
 export const MOST_MS = 15_000;
 /** The worker is stopped after this long with nothing to ask, and its memory given back. */
 const IDLE_MS = 10 * 60_000;
-/** After failing to start, it is not tried again for this long. */
+/** After failing, it is not tried again for this long. */
 const AGAIN_MS = 5 * 60_000;
+/** How long the model may take to load. */
+const LOAD_MS = 60_000;
+/** How long one command may take. One that takes longer is left without an answer for good, so that it does not hold up every upload of its session. */
+const COMMAND_MS = 8_000;
+
+/** What the ONNX Runtime library is called on this system. */
+const LIBRARY = process.platform === "darwin" ? "libonnxruntime.dylib" : process.platform === "win32" ? "onnxruntime.dll" : "libonnxruntime.so";
 
 /**
  * The model the environment names, or none. A folder that is named and is
- * not a model is said, and the server runs without: commands are then
- * neither asked for nor read.
+ * not a model the server can read is said, and the server runs without:
+ * commands are then neither asked for nor read.
  */
 export function activityFrom(env: NodeJS.ProcessEnv, say: (line: string) => void = console.warn): Activity | null {
   const dir = env.SESSIONLY_ACTIVITY_DIR?.trim();
   if (!dir) return null;
   const worker = env.SESSIONLY_ACTIVITY_WORKER?.trim() || join(dir, "sessionly-activity");
+  const library = env.SESSIONLY_ONNXRUNTIME?.trim() || join(dir, LIBRARY);
+  const not = (why: string) => {
+    say(`SESSIONLY_ACTIVITY_DIR (${dir}) is not a model the server can use (${why}): what shell commands were doing is not named here.`);
+    return null;
+  };
   let model: unknown;
   try {
     model = JSON.parse(readFileSync(join(dir, "policy.json"), "utf8")).model;
   } catch {
-    model = undefined;
+    return not("policy.json cannot be read");
+  }
+  if (typeof model !== "string" || !model) return not("policy.json names no model");
+  // Each as the worker will need it: there, and readable by whoever the server runs as.
+  for (const file of [join(dir, "model.onnx"), join(dir, "tokenizer.json"), library]) {
+    try {
+      accessSync(file, constants.R_OK);
+    } catch {
+      return not(`${file} is not there, or cannot be read`);
+    }
   }
   // A worker named without a folder is looked for where commands are (PATH).
-  const missing = ["model.onnx", "tokenizer.json"].filter((file) => !existsSync(join(dir, file)));
-  if (typeof model !== "string" || !model || missing.length || (worker.includes("/") && !existsSync(worker))) {
-    say(`SESSIONLY_ACTIVITY_DIR (${dir}) is not a model with its worker: what shell commands were doing is not named here.`);
-    return null;
+  if (worker.includes("/")) {
+    try {
+      accessSync(worker, constants.X_OK);
+    } catch {
+      return not(`${worker} is not there, or cannot be run`);
+    }
   }
   return workerActivity(model, worker, dir);
 }
 
-/** That the time an upload had for the model ran out while the worker was waited for. */
+/** That the time there was ran out while the worker was waited for. */
 class Late extends Error {}
 
 /** `work`, or `Late` once `until` (as `Date.now()` counts) has passed. */
@@ -87,21 +115,49 @@ function within<T>(work: Promise<T>, until: number): Promise<T> {
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
+interface Timing {
+  idleMs?: number;
+  againMs?: number;
+  loadMs?: number;
+  commandMs?: number;
+}
+
 /** The model as a worker process: one line in, one line out, one command at a time. */
-export function workerActivity(model: string, worker: string, dir: string, { idleMs = IDLE_MS, againMs = AGAIN_MS } = {}): Activity {
-  let running: { child: ChildProcessWithoutNullStreams; lines: AsyncIterator<string> } | null = null;
+export function workerActivity(
+  model: string,
+  worker: string,
+  dir: string,
+  { idleMs = IDLE_MS, againMs = AGAIN_MS, loadMs = LOAD_MS, commandMs = COMMAND_MS }: Timing = {},
+): Activity {
+  interface Running {
+    child: ChildProcessWithoutNullStreams;
+    lines: AsyncIterator<string>;
+    /** What it wrote of what went wrong, once it has gone. */
+    why(): Promise<string>;
+  }
+  let running: Running | null = null;
+  // One start at a time, shared by every upload that waits for it: an upload
+  // whose time runs out while the model loads leaves it loading for the next.
+  let starting: Promise<Running> | null = null;
   let failedAt: number | null = null;
   let idle: NodeJS.Timeout | null = null;
   // One upload's commands at a time: the worker answers in the order it was asked.
   let last: Promise<unknown> = Promise.resolve();
 
+  const end = (it: Running | null) => {
+    it?.child.kill();
+    if (running === it) running = null;
+  };
   const stop = () => {
     if (idle) clearTimeout(idle);
     idle = null;
-    running?.child.kill();
-    running = null;
+    end(running);
   };
-  const start = async (until: number) => {
+  const failed = (err: unknown) => {
+    console.error("naming what shell commands were doing failed:", err instanceof Error ? err.message : err);
+    failedAt = Date.now();
+  };
+  const start = async (): Promise<Running> => {
     const child = spawn(worker, [dir], { stdio: ["pipe", "pipe", "pipe"] });
     let said = "";
     child.stderr.on("data", (chunk: Buffer) => {
@@ -109,56 +165,88 @@ export function workerActivity(model: string, worker: string, dir: string, { idl
     });
     // A worker that is gone: writing to it must not end the server.
     child.stdin.on("error", () => {});
-    const started = new Promise<never>((_, reject) => child.once("error", reject));
-    started.catch(() => {});
+    const gone = new Promise<void>((done) => child.once("close", () => done()));
+    // What it wrote arrives after its output ends: waited for, but not for long.
+    const why = async () => {
+      await Promise.race([gone, new Promise((done) => setTimeout(done, 1000).unref())]);
+      return said.trim();
+    };
+    const unstarted = new Promise<never>((_, reject) => child.once("error", reject));
+    unstarted.catch(() => {});
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-    // Its first line, once the model is loaded.
-    let first: IteratorResult<string>;
     try {
-      first = await within(Promise.race([lines.next(), started]), until);
+      // Its first line, once the model is loaded: which model it is.
+      const first = await within(Promise.race([lines.next(), unstarted]), Date.now() + loadMs);
+      if (first.done) throw new Error((await why()) || "the worker stopped before it was ready");
+      let loaded: unknown;
+      try {
+        loaded = JSON.parse(first.value).model;
+      } catch {
+        loaded = undefined;
+      }
+      // The folder's files are read anew at each start; the name was read once. Answers kept under one model's name must be that model's.
+      if (loaded !== model) throw new Error(`the worker is not ${model}: its first line was ${first.value.slice(0, 200)}`);
     } catch (err) {
       child.kill();
-      throw err;
+      throw err instanceof Late ? new Error(`the model was not loaded in ${Math.round(loadMs / 1000)} seconds`) : err;
     }
-    if (first.done) {
-      child.kill();
-      throw new Error(said.trim() || "the worker stopped before it was ready");
-    }
+    const it = { child, lines, why };
     child.once("exit", () => {
-      if (running?.child === child) running = null;
+      if (running === it) running = null;
     });
-    return { child, lines };
+    return it;
+  };
+  const ready = (): Promise<Running> => {
+    if (running) return Promise.resolve(running);
+    starting ??= start()
+      .then((it) => {
+        running = it;
+        failedAt = null;
+        return it;
+      })
+      .finally(() => {
+        starting = null;
+      });
+    return starting;
   };
   const ask = async (commands: string[], until: number): Promise<(Named | null)[]> => {
     const answers: (Named | null)[] = commands.map(() => null);
     if (idle) clearTimeout(idle);
-    try {
-      for (const [i, command] of commands.entries()) {
-        if (Date.now() >= until) break;
-        if (!running) {
-          if (failedAt !== null && Date.now() - failedAt < againMs) break;
-          running = await start(until);
-          failedAt = null;
-        }
-        running.child.stdin.write(`${JSON.stringify(command)}\n`);
-        const line = await within(running.lines.next(), until);
-        if (line.done) throw new Error("the worker stopped");
+    for (const [i, command] of commands.entries()) {
+      if (Date.now() >= until) break;
+      if (!running && !starting && failedAt !== null && Date.now() - failedAt < againMs) break;
+      let it: Running;
+      try {
+        it = await within(ready(), until);
+      } catch (err) {
+        // Out of time while it loads: it goes on loading. Anything else is a start that failed.
+        if (!(err instanceof Late)) failed(err);
+        break;
+      }
+      // The upload's time, or the command's own, whichever ends first.
+      const own = Date.now() + commandMs;
+      try {
+        it.child.stdin.write(`${JSON.stringify(command)}\n`);
+        const line = await within(it.lines.next(), Math.min(until, own));
+        if (line.done) throw new Error((await it.why()) || "the worker stopped");
         const answer = JSON.parse(line.value) as { labels?: unknown; confidence?: unknown; error?: unknown };
         // One command it could not read is left without an answer; the rest are still asked.
         if (answer.error !== undefined) continue;
         const labels = Array.isArray(answer.labels) && answer.labels.every((l) => typeof l === "string") ? (answer.labels as string[]) : null;
         const confidence = typeof answer.confidence === "number" ? Math.round(answer.confidence * 1e4) / 1e4 : 0;
         answers[i] = { labels, confidence, model };
+      } catch (err) {
+        // Whatever it says from here on would be taken for the next command's answer: it is stopped, and started again when next asked.
+        end(it);
+        if (!(err instanceof Late)) {
+          failed(err);
+          break;
+        }
+        // The upload's time is up: the command is asked again with the next upload.
+        if (own > until) break;
+        // The command's own time is up: it has no answer, and is not asked again.
+        answers[i] = { labels: null, confidence: 0, model };
       }
-    } catch (err) {
-      // Out of time is no failure of the worker's: it is started again for the next upload. It is
-      // stopped all the same, since what it says late would be taken for the next command's answer.
-      if (!(err instanceof Late)) {
-        console.error("naming what shell commands were doing failed:", err instanceof Error ? err.message : err);
-        failedAt = Date.now();
-      }
-      running?.child.kill();
-      running = null;
     }
     if (running) {
       idle = setTimeout(stop, idleMs);
@@ -168,6 +256,7 @@ export function workerActivity(model: string, worker: string, dir: string, { idl
   };
   return {
     model,
+    reads: () => failedAt === null || Date.now() - failedAt >= againMs,
     name(commands, until) {
       const answered = last.then(() => ask(commands, until));
       last = answered.catch(() => {});
@@ -199,6 +288,8 @@ export function mayNeedNaming(upload: Upload): boolean {
 export async function named(upload: Upload, kept: Map<string, Named>, activity: Activity | null, until = Date.now() + MOST_MS): Promise<Upload> {
   const calls = upload.session?.tool_calls;
   if (!Array.isArray(calls)) return upload;
+  // Only a cloud session's commands are read: one from a person's own machine has none to send, and one that does all the same is not kept either.
+  const reads = activity !== null && upload.session?.runtime?.kind === "cloud";
   const asked: { at: number; command: string }[] = [];
   const out: Call[] = calls.map((call, at) => {
     if (call == null || typeof call !== "object") return call;
@@ -206,7 +297,7 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
     const was = typeof call.tool_use_id === "string" ? kept.get(call.tool_use_id) : undefined;
     // What the collector's own model said is what it sent.
     if (isNamed(call.activity)) return rest;
-    if (activity && typeof command === "string" && command.trim() && was?.model !== activity.model) asked.push({ at, command });
+    if (reads && typeof command === "string" && command.trim() && was?.model !== activity.model) asked.push({ at, command });
     return was ? { ...rest, activity: was } : rest;
   });
   if (activity && asked.length) {

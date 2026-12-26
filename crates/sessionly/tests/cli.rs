@@ -14,6 +14,8 @@ fn sessionly(home: &Path) -> Command {
         .env_remove("OPENCODE_DB")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
+        // whoever runs the tests may have it set
+        .env_remove("SESSIONLY_COMMANDS")
         // no background runs unless a test asks for them
         .env("SESSIONLY_NO_AUTO", "1")
         // A release check that is not pointed elsewhere asks GitHub. A file
@@ -2854,4 +2856,146 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
         );
         assert_eq!(pings, 0, "cloud {cloud}, asks {asks}");
     }
+}
+
+/// Put a model in `home`'s data folder whose worker is a shell script: what
+/// it does once started.
+#[cfg(unix)]
+fn scripted_model(home: &Path, body: &str) -> std::path::PathBuf {
+    let dir = home.join("data/activity");
+    fs::create_dir_all(&dir).unwrap();
+    let library = if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    };
+    fs::write(dir.join("policy.json"), r#"{"model":"m1"}"#).unwrap();
+    for file in ["tokenizer.json", "model.onnx", library] {
+        fs::write(dir.join(file), "").unwrap();
+    }
+    // Written by a child: a file this process has open for writing cannot be
+    // run while another test's child, started meanwhile, still holds it.
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(dir.join("sessionly-activity"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(writer.stdin.take().unwrap(), "#!/bin/sh\n{body}\n").unwrap();
+    assert!(writer.wait().unwrap().success());
+    dir
+}
+
+/// Capture a session of one prompt and these shell commands.
+#[cfg(unix)]
+fn capture_commands(home: &Path, session: &str, commands: &[&str]) {
+    use serde_json::json;
+    let event =
+        |hook: &str| json!({ "session_id": session, "hook_event_name": hook, "prompt_id": "p1" });
+    let mut events = vec![event("UserPromptSubmit")];
+    events[0]["prompt"] = json!("go");
+    for (i, command) in commands.iter().enumerate() {
+        let mut ran = event("PostToolUse");
+        ran["tool_use_id"] = json!(format!("t{i}"));
+        ran["tool_name"] = json!("Bash");
+        ran["tool_input"] = json!({ "command": command });
+        ran["tool_response"] = json!({ "stdout": "ok" });
+        events.push(ran);
+    }
+    events.push(event("Stop"));
+    for payload in events {
+        let mut cmd = sessionly(home);
+        cmd.arg("capture");
+        assert_silent_success(
+            &run_with_stdin(cmd, payload.to_string().as_bytes()),
+            "capture",
+        );
+    }
+}
+
+#[cfg(unix)]
+fn labels_of(home: &Path, session: &str) -> Vec<serde_json::Value> {
+    let out = run(home, &["show", session, "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let record: serde_json::Value = serde_json::from_str(&stdout(out)).unwrap();
+    record["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["activity"]["labels"].clone())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sync_names_shell_commands_with_the_model_and_keeps_what_it_said() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    // Before there is a model: no command is looked at.
+    capture_commands(home.path(), "before", &["git status"]);
+    assert_eq!(labels_of(home.path(), "before"), [json!(null)]);
+
+    let asked = home.path().join("asked");
+    let dir = scripted_model(
+        home.path(),
+        &format!(
+            "echo '{{\"model\":\"m1\"}}'\nwhile read -r line; do echo \"$line\" >> {}; echo '{{\"labels\":[\"git\"],\"confidence\":0.5}}'; done",
+            asked.display()
+        ),
+    );
+    let said = stdout(run(home.path(), &["model"]));
+    assert!(said.contains("Model:  m1"), "{said}");
+
+    capture_commands(
+        home.path(),
+        "named",
+        &["git status", "git log", "git status"],
+    );
+    assert_eq!(labels_of(home.path(), "named"), vec![json!(["git"]); 3]);
+    let shown = stdout(run(home.path(), &["show", "named"]));
+    assert!(
+        shown.contains("Commands   3 shell: git 3 (a model's reading)"),
+        "{shown}"
+    );
+    // The whole command was asked, once for each different one, and the
+    // session from before the model was left as it was.
+    let lines = fs::read_to_string(&asked).unwrap();
+    assert_eq!(
+        lines.lines().collect::<Vec<_>>(),
+        [r#""git status""#, r#""git log""#]
+    );
+    assert_eq!(labels_of(home.path(), "before"), [json!(null)]);
+    // A rebuild asks about the earlier session too, and nothing twice.
+    assert!(run(home.path(), &["sync", "--force"]).status.success());
+    assert_eq!(labels_of(home.path(), "before"), [json!(["git"])]);
+    assert_eq!(fs::read_to_string(&asked).unwrap().lines().count(), 3);
+    // Without the model, what it said stays.
+    fs::remove_dir_all(dir).unwrap();
+    assert!(run(home.path(), &["sync", "--force"]).status.success());
+    assert_eq!(labels_of(home.path(), "named"), vec![json!(["git"]); 3]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worker_that_goes_away_leaves_commands_unnamed_and_the_sync_whole() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    // It answers once and is gone: the next question is written to nobody,
+    // which must not end the sync (a closed pipe ends a process that lets it).
+    scripted_model(
+        home.path(),
+        "echo '{\"model\":\"m1\"}'\nread -r line\necho '{\"labels\":[\"git\"],\"confidence\":0.5}'\nexit 0",
+    );
+    capture_commands(home.path(), "s1", &["git status", "sleep 1", "git log"]);
+    capture_commands(home.path(), "s2", &["ls"]);
+    let out = run(home.path(), &["sync"]);
+    assert!(out.status.success(), "{:?} {}", out.status, stderr(&out));
+    assert_eq!(
+        labels_of(home.path(), "s1"),
+        [json!(["git"]), json!(null), json!(null)]
+    );
+    // The session after it is still stored.
+    assert_eq!(labels_of(home.path(), "s2"), [json!(null)]);
+    let log = fs::read_to_string(home.path().join("data/raw/_errors.log")).unwrap();
+    assert!(log.contains("activity: the worker stopped"), "{log}");
 }

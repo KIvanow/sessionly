@@ -36,6 +36,8 @@ The record holds metadata and short previews, not full content:
   A shell command may also have an `activity`: what a model said it was doing (`labels`, null
   when it was not sure enough to say), how sure it was (`confidence`) and which model it was.
   See [What commands were doing](command-activity.md).
+  In a cloud sandbox whose environment has `SESSIONLY_COMMANDS=on`, and only there, the record
+  also keeps each shell command whole (`command`), for the server to read.
 - **Files:** absolute path, read and write counts, lines added and removed.
 - **Skills:** a `Skill` call keeps the skill's name (`code-review`, `plugin:name`), not its
   arguments. The agent writes that field: what is in it is kept only when it has the shape
