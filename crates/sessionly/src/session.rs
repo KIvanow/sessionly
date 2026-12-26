@@ -782,6 +782,33 @@ pub fn upload_json_schema() -> String {
     pretty(schemars::schema_for!(Upload))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StartingContext {
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub basis: StartingBasis,
+}
+
+impl StartingContext {
+    pub fn first(input_tokens: u64, cache_read_tokens: u64) -> Self {
+        Self {
+            input_tokens,
+            cache_read_tokens,
+            basis: StartingBasis::FirstRequest,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StartingBasis {
+    FirstRequest,
+    /// Grok's context includes the first response too.
+    AfterFirstRequest,
+    #[serde(other)]
+    Unknown,
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -816,31 +843,4 @@ mod tests {
              cargo run -q -- schema > schema/session.schema.json"
         );
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct StartingContext {
-    pub input_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub basis: StartingBasis,
-}
-
-impl StartingContext {
-    pub fn first(input_tokens: u64, cache_read_tokens: u64) -> Self {
-        Self {
-            input_tokens,
-            cache_read_tokens,
-            basis: StartingBasis::FirstRequest,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum StartingBasis {
-    FirstRequest,
-    /// Grok's context includes the first response too.
-    AfterFirstRequest,
-    #[serde(other)]
-    Unknown,
 }

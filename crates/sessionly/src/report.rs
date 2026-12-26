@@ -198,7 +198,7 @@ fn kept_at(checkpoints: &[RewriteCheckpoint]) -> String {
             let Some(c) = checkpoints.iter().find(|c| c.checkpoint == *name) else {
                 return format!("{name} -");
             };
-            let share = (c.added > 0).then(|| c.surviving as f64 / c.added as f64);
+            let share = (c.added > 0).then_some(c.surviving as f64 / c.added as f64);
             let late = c.age_seconds as i64 >= seconds + 86_400;
             if late {
                 let day = c.age_seconds / 86_400;

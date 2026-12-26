@@ -427,12 +427,13 @@ pub struct Rewrite {
 impl Rewrite {
     /// Share of measured files that were rewritten.
     pub fn rate(&self) -> Option<f64> {
-        (self.files_measured > 0).then(|| self.files_rewritten as f64 / self.files_measured as f64)
+        (self.files_measured > 0)
+            .then_some(self.files_rewritten as f64 / self.files_measured as f64)
     }
 
     /// Share of the agent's lines that are still there.
     pub fn line_survival(&self) -> Option<f64> {
-        (self.lines_added > 0).then(|| self.lines_surviving as f64 / self.lines_added as f64)
+        (self.lines_added > 0).then_some(self.lines_surviving as f64 / self.lines_added as f64)
     }
 }
 
