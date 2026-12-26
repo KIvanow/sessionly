@@ -2800,9 +2800,8 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
                 cmd.env("CLAUDE_CODE_REMOTE", "true")
                     .env("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01probe");
             }
-            if asks {
-                cmd.env("SESSIONLY_COMMANDS", "on");
-            }
+            // Said both ways: whoever runs the tests may have it set.
+            cmd.env("SESSIONLY_COMMANDS", if asks { "on" } else { "off" });
             cmd
         };
         let event =

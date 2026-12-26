@@ -483,7 +483,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
            WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
           [db.orgId, machine, source, session],
         );
-        return keptActivities(typeof row?.calls === "string" ? JSON.parse(row.calls) : row?.calls);
+        return keptActivities(row?.calls);
       });
     }
     c.set("upload", await named(upload, kept, options.activity ?? null));

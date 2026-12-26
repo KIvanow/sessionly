@@ -18,10 +18,11 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::Value;
 
 use crate::session::{Activity, Session};
@@ -36,6 +37,8 @@ pub const SHELL: [&str; 2] = ["Bash", "Shell"];
 /// builds every session, and asks about everything.
 const WAITED_FOR: Duration = Duration::from_secs(3);
 const PATIENT: Duration = Duration::from_secs(30);
+/// A sync that asks about everything waits this long for one answer.
+const STALLED: Duration = Duration::from_secs(120);
 
 /// What the worker is called in the folder.
 const WORKER: &str = if cfg!(windows) {
@@ -78,64 +81,95 @@ pub fn installed(dir: &Path) -> Option<String> {
         .then(|| name.to_string())
 }
 
+/// Why the worker gave no answer.
+enum Stop {
+    /// It did not answer in the time there was.
+    Late,
+    Failed(String),
+}
+
 /// The worker, started and ready.
 struct Worker {
     child: Child,
     ask: ChildStdin,
-    said: BufReader<ChildStdout>,
+    /// Its lines, read on a thread of their own so that waiting for one can end.
+    said: Receiver<String>,
 }
 
 impl Worker {
-    fn start(dir: &Path) -> Result<Worker> {
+    /// Start it, and wait no longer than `wait` for the model to be loaded.
+    fn start(dir: &Path, wait: Duration) -> Result<Worker, Stop> {
+        let failed = |what: &str| Stop::Failed(what.to_string());
         let mut child = Command::new(dir.join(WORKER))
             .arg(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("{} could not be started", dir.join(WORKER).display()))?;
-        let ask = child.stdin.take().context("the worker takes no input")?;
-        let out = child.stdout.take().context("the worker gives no output")?;
-        let mut worker = Worker {
-            child,
-            ask,
-            said: BufReader::new(out),
-        };
-        // Its first line, once the model is loaded.
-        if let Err(err) = worker.line() {
-            let mut why = String::new();
-            if let Some(mut stderr) = worker.child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut stderr, &mut why);
-            }
-            let why = why.trim();
-            bail!(
-                "the worker did not start: {}",
-                if why.is_empty() {
-                    err.to_string()
-                } else {
-                    why.to_string()
+            .map_err(|err| {
+                Stop::Failed(format!(
+                    "{} could not be started: {err}",
+                    dir.join(WORKER).display()
+                ))
+            })?;
+        let ask = child
+            .stdin
+            .take()
+            .ok_or_else(|| failed("the worker takes no input"))?;
+        let out = child
+            .stdout
+            .take()
+            .ok_or_else(|| failed("the worker gives no output"))?;
+        let (lines, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if lines.send(line).is_err() {
+                    break;
                 }
-            );
+            }
+        });
+        let mut worker = Worker { child, ask, said };
+        // Its first line, once the model is loaded.
+        match worker.line(wait) {
+            Ok(_) => Ok(worker),
+            Err(Stop::Late) => Err(Stop::Late),
+            Err(Stop::Failed(what)) => {
+                // It is gone, and said why as it went.
+                let mut why = String::new();
+                if let Some(mut stderr) = worker.child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut stderr, &mut why);
+                }
+                let why = why.trim();
+                Err(Stop::Failed(format!(
+                    "the worker did not start: {}",
+                    if why.is_empty() { &what } else { why }
+                )))
+            }
         }
-        Ok(worker)
     }
 
-    fn line(&mut self) -> Result<Value> {
-        let mut line = String::new();
-        ensure!(self.said.read_line(&mut line)? > 0, "the worker stopped");
-        Ok(serde_json::from_str(&line)?)
+    fn line(&mut self, wait: Duration) -> Result<Value, Stop> {
+        match self.said.recv_timeout(wait) {
+            Ok(line) => serde_json::from_str(&line).map_err(|err| Stop::Failed(err.to_string())),
+            Err(RecvTimeoutError::Timeout) => Err(Stop::Late),
+            Err(RecvTimeoutError::Disconnected) => Err(Stop::Failed("the worker stopped".into())),
+        }
     }
 
-    fn answer(&mut self, command: &str, model: &str) -> Result<Activity> {
-        writeln!(self.ask, "{}", Value::from(command))?;
-        self.ask.flush()?;
-        let said = self.line()?;
+    fn answer(&mut self, command: &str, model: &str, wait: Duration) -> Result<Activity, Stop> {
+        writeln!(self.ask, "{}", Value::from(command))
+            .and_then(|()| self.ask.flush())
+            .map_err(|err| Stop::Failed(err.to_string()))?;
+        let said = self.line(wait)?;
         if let Some(problem) = said["error"].as_str() {
-            bail!("{problem}");
+            return Err(Stop::Failed(problem.to_string()));
         }
         let labels = match &said["labels"] {
             Value::Null => None,
-            labels => Some(serde_json::from_value::<Vec<String>>(labels.clone())?),
+            labels => Some(
+                serde_json::from_value::<Vec<String>>(labels.clone())
+                    .map_err(|err| Stop::Failed(err.to_string()))?,
+            ),
         };
         Ok(Activity {
             labels,
@@ -161,6 +195,9 @@ pub struct Local {
     worker: Option<Worker>,
     /// Why the worker is not asked any more in this run, once it failed.
     failed: Option<String>,
+    /// When the sync's time for it is up. None for one that asks about
+    /// everything (`--force`): then only a worker that says nothing for
+    /// `STALLED` is given up on.
     until: Option<Instant>,
     /// What it said of each command in this run: the same command is run
     /// many times over.
@@ -168,30 +205,52 @@ pub struct Local {
 }
 
 impl Local {
+    /// How long the worker may take over what it is asked next.
+    fn left(&self) -> Duration {
+        match self.until {
+            Some(until) => until.saturating_duration_since(Instant::now()),
+            None => STALLED,
+        }
+    }
+
+    /// The worker gave no answer: it is stopped, since what it says late
+    /// would be taken for the answer to the next command. Out of time, no
+    /// more is asked in this run; failed, why is kept.
+    fn stopped(&mut self, stop: Stop) {
+        self.worker = None;
+        match (stop, self.until) {
+            (Stop::Late, Some(_)) => self.until = Some(Instant::now()),
+            (Stop::Late, None) => {
+                self.failed = Some("the worker did not answer for two minutes".into())
+            }
+            (Stop::Failed(why), _) => self.failed = Some(why),
+        }
+    }
+
     fn answer(&mut self, command: &str) -> Option<Activity> {
         if let Some(known) = self.answers.get(command) {
             return Some(known.clone());
         }
-        if self.failed.is_some() || self.until.is_some_and(|until| Instant::now() >= until) {
+        if self.failed.is_some() || self.left().is_zero() {
             return None;
         }
         if self.worker.is_none() {
-            match Worker::start(&self.dir) {
+            match Worker::start(&self.dir, self.left()) {
                 Ok(worker) => self.worker = Some(worker),
-                Err(err) => {
-                    self.failed = Some(format!("{err:#}"));
+                Err(stop) => {
+                    self.stopped(stop);
                     return None;
                 }
             }
         }
-        match self.worker.as_mut()?.answer(command, &self.model) {
+        let wait = self.left();
+        match self.worker.as_mut()?.answer(command, &self.model, wait) {
             Ok(answer) => {
                 self.answers.insert(command.to_string(), answer.clone());
                 Some(answer)
             }
-            Err(err) => {
-                self.failed = Some(format!("{err:#}"));
-                self.worker = None;
+            Err(stop) => {
+                self.stopped(stop);
                 None
             }
         }
@@ -327,8 +386,12 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
     }
     let checked = (|| -> Result<String> {
         let model = installed(&new).context("policy.json names no model")?;
-        let mut worker = Worker::start(&new)?;
-        let said = worker.answer("git status", &model)?;
+        let why = |stop: Stop| match stop {
+            Stop::Late => anyhow!("the worker did not answer in two minutes"),
+            Stop::Failed(why) => anyhow!(why),
+        };
+        let mut worker = Worker::start(&new, STALLED).map_err(why)?;
+        let said = worker.answer("git status", &model, STALLED).map_err(why)?;
         ensure!(
             said.labels.is_some_and(|labels| labels == ["git"]),
             "the model does not read `git status` as git"
@@ -465,6 +528,71 @@ mod tests {
         assert!(namer
             .failed()
             .is_some_and(|why| why.contains("could not be started")));
+    }
+
+    /// A folder whose worker is a shell script: what it does once started.
+    #[cfg(unix)]
+    fn scripted(body: &str, until: Option<Instant>) -> (tempfile::TempDir, Local) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let worker = dir.path().join(WORKER);
+        std::fs::write(&worker, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let local = Local {
+            dir: dir.path().to_path_buf(),
+            model: "m1".into(),
+            worker: None,
+            failed: None,
+            until,
+            answers: HashMap::new(),
+        };
+        (dir, local)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_worker_is_asked_a_line_at_a_time_and_the_same_command_once() {
+        let counting = r#"echo '{"model":"m1"}'
+n=0
+while read -r line; do
+  n=$((n+1))
+  echo "{\"labels\":[\"git\"],\"confidence\":0.5$n}"
+done"#;
+        let (_dir, mut local) = scripted(counting, None);
+        let first = local.answer("git status").unwrap();
+        assert_eq!(first.labels, Some(vec!["git".to_string()]));
+        assert_eq!((first.confidence, first.model.as_str()), (0.51, "m1"));
+        assert_eq!(local.answer("git log").unwrap().confidence, 0.52);
+        // Asked before in this run: the worker is not asked again.
+        assert_eq!(local.answer("git status").unwrap().confidence, 0.51);
+        assert_eq!(local.failed, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_that_says_nothing_is_waited_for_only_as_long_as_the_sync_has() {
+        let silent = "echo '{\"model\":\"m1\"}'\nsleep 30";
+        let started = Instant::now();
+        let until = started + Duration::from_millis(300);
+        let (_dir, mut local) = scripted(silent, Some(until));
+        assert_eq!(local.answer("git status"), None);
+        // Out of time is not a failure: nothing more is asked, and nothing is said.
+        assert_eq!(local.answer("ls"), None);
+        assert_eq!(local.failed, None);
+        assert!(local.worker.is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // One that never becomes ready is the same.
+        let (_dir, mut local) = scripted(
+            "sleep 30",
+            Some(Instant::now() + Duration::from_millis(300)),
+        );
+        assert_eq!(local.answer("git status"), None);
+        assert_eq!(local.failed, None);
+        // One that stops says why.
+        let (_dir, mut local) = scripted("echo 'no model here' >&2; exit 1", None);
+        assert_eq!(local.answer("git status"), None);
+        assert!(local.failed.unwrap().contains("no model here"));
     }
 
     #[test]

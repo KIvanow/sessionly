@@ -876,6 +876,23 @@ impl Ledger {
         Ok(())
     }
 
+    /// The session with exactly this id, as a sync looks for the one it is
+    /// rebuilding: an id that others begin with is no reason to fail.
+    pub fn exact(&self, session_id: &str) -> Result<Option<Session>> {
+        let record: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT record FROM sessions WHERE session_id = ?1",
+                [session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match record {
+            Some(record) => Some(serde_json::from_str(&record)?),
+            None => None,
+        })
+    }
+
     /// Look a session up by id or unique id prefix.
     pub fn get(&self, id_or_prefix: &str) -> Result<Option<Session>> {
         let mut query = self.conn.prepare(
@@ -1821,6 +1838,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Ledger::open(&dir.path().join("l.db")).unwrap();
         (dir, ledger)
+    }
+
+    #[test]
+    fn a_session_is_found_by_its_whole_id_whatever_others_begin_with() {
+        let (_dir, mut ledger) = open();
+        for id in ["a1", "a2"] {
+            ledger.upsert(&session(id), &fingerprint(1), &[]).unwrap();
+        }
+        // A prefix of several is no session, and no failure, to a sync: only to someone who typed it.
+        assert_eq!(ledger.exact("a").unwrap(), None);
+        assert!(ledger.get("a").is_err());
+        assert_eq!(ledger.exact("a1").unwrap().unwrap().session_id, "a1");
     }
 
     #[test]

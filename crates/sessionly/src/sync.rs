@@ -502,8 +502,7 @@ impl Pass<'_> {
                 };
                 let worktrees = self.worktrees(stem, subagent_raw, &built.session);
                 // What a model said of a command before stands: it is asked once.
-                let before = ledger.get(&built.session.session_id)?;
-                let before = before.filter(|kept| kept.session_id == built.session.session_id);
+                let before = ledger.exact(&built.session.session_id)?;
                 self.namer
                     .borrow_mut()
                     .name(&mut built.session, &built.commands, before.as_ref());

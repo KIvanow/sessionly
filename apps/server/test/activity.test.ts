@@ -122,6 +122,22 @@ test("a command sent whole is named and not kept, and is asked about once", asyn
   assert.equal((await stored("named")).calls[0].activity.model, "m1");
 });
 
+test("an upload that waited for the model keeps what another stored of the session meanwhile", async () => {
+  const answering = createApp(db, { activity: firstWord() });
+  const calls: Sent[] = [{ id: "t1", command: "git status" }];
+  // This upload's model answers nothing, and while it is asked another upload of the session is stored with an answer.
+  const slow: Activity = {
+    model: "m1",
+    async name(commands) {
+      assert.equal((await put(answering, upload("raced", calls))).status, 200);
+      return commands.map(() => null);
+    },
+    stop() {},
+  };
+  assert.equal((await put(createApp(db, { activity: slow }), upload("raced", calls))).status, 200);
+  assert.deepEqual((await stored("raced")).calls[0].activity, { labels: ["git"], confidence: 0.9, model: "m1" });
+});
+
 test("a server without a model says so, reads nothing and still keeps no command", async () => {
   const app = createApp(db, {});
   assert.equal((await call(app, "GET", "/ping")).body.activity, undefined);
@@ -180,6 +196,23 @@ test("the worker is asked one command a line, and a failure leaves commands unna
   } finally {
     activity.stop();
   }
+  // A worker that says nothing is waited for only as long as the upload has, and is started again for the next.
+  const hanging = workerActivity(
+    "m1",
+    fakeWorker(`${ANSWERING.replace('if (command === "die") process.exit(1);', 'if (command === "hang") await new Promise(() => {});')}`),
+    dir,
+  );
+  try {
+    const started = Date.now();
+    assert.deepEqual((await hanging.name(["git", "hang", "test"], Date.now() + 400)).map((x) => x?.labels ?? null), [["git"], null, null]);
+    assert.ok(Date.now() - started < 5_000);
+    assert.deepEqual((await hanging.name(["test"], soon())).map((x) => x?.labels), [["test"]]);
+  } finally {
+    hanging.stop();
+  }
+  const never = workerActivity("m1", fakeWorker(`await new Promise((done) => setTimeout(done, 30_000));`), dir);
+  assert.deepEqual(await never.name(["git"], Date.now() + 300), [null]);
+  never.stop();
   const none = workerActivity("m1", join(dir, "no-such-worker"), dir);
   assert.deepEqual(await none.name(["git"], soon()), [null]);
   const silent = workerActivity("m1", fakeWorker(`console.error("no model here"); process.exit(1);`), dir);

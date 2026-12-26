@@ -19,6 +19,7 @@ import {
   type Totals,
   type Upload,
 } from "@sessionly/schema";
+import { keptActivities, withKept } from "./activity.ts";
 import type { Principal } from "./auth.ts";
 import type { OrgDb } from "./db.ts";
 import { asKeptVersion } from "./kept-version.ts";
@@ -356,9 +357,11 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     kept_by: string | null;
     outcomes: unknown;
     outcomes_in_payload: string | null;
+    calls: string | null;
   }>(
     `SELECT owner_email, runtime, prompts, checkpoints, payload #>> '{session,collector_version}' AS kept_by,
-            outcomes, (payload->'outcomes')::text AS outcomes_in_payload
+            outcomes, (payload->'outcomes')::text AS outcomes_in_payload,
+            ${cloud ? `(payload #> '{session,tool_calls}')::text` : "NULL"} AS calls
      FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
     key,
@@ -394,8 +397,13 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const { checkpoints: _sent, outcomes: _sentOutcomes, ...rest } = upload;
   const kept = CHECKPOINTS.filter((name) => checkpoints[name]).map((name) => ({ checkpoint: name, ...checkpoints[name]! }));
   const keptOutcomes = CHECKPOINTS.filter((name) => outcomes[name]).map((name) => ({ checkpoint: name, ...outcomes[name]! }));
+  // What a model said of a cloud session's commands (activity.ts) was read before this upload
+  // waited for the model. Read again here, with the row held: an upload of the same session that
+  // was stored meanwhile may have brought answers this one has none for.
+  const named = cloud && existing?.calls && rest.session ? { session: withKept(rest.session, keptActivities(existing.calls)) } : {};
   const payload: Upload = {
     ...rest,
+    ...named,
     ...(kept.length ? { checkpoints: kept } : {}),
     ...(keptOutcomes.length ? { outcomes: keptOutcomes } : {}),
   };

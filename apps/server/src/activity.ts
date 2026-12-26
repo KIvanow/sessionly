@@ -73,6 +73,20 @@ export function activityFrom(env: NodeJS.ProcessEnv, say: (line: string) => void
   return workerActivity(model, worker, dir);
 }
 
+/** That the time an upload had for the model ran out while the worker was waited for. */
+class Late extends Error {}
+
+/** `work`, or `Late` once `until` (as `Date.now()` counts) has passed. */
+function within<T>(work: Promise<T>, until: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Late("the worker did not answer in time")), Math.max(0, until - Date.now()));
+  });
+  // Whichever loses is still settled later: neither may go unhandled.
+  work.catch(() => {});
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 /** The model as a worker process: one line in, one line out, one command at a time. */
 export function workerActivity(model: string, worker: string, dir: string, { idleMs = IDLE_MS, againMs = AGAIN_MS } = {}): Activity {
   let running: { child: ChildProcessWithoutNullStreams; lines: AsyncIterator<string> } | null = null;
@@ -87,7 +101,7 @@ export function workerActivity(model: string, worker: string, dir: string, { idl
     running?.child.kill();
     running = null;
   };
-  const start = async () => {
+  const start = async (until: number) => {
     const child = spawn(worker, [dir], { stdio: ["pipe", "pipe", "pipe"] });
     let said = "";
     child.stderr.on("data", (chunk: Buffer) => {
@@ -99,7 +113,13 @@ export function workerActivity(model: string, worker: string, dir: string, { idl
     started.catch(() => {});
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     // Its first line, once the model is loaded.
-    const first = await Promise.race([lines.next(), started]);
+    let first: IteratorResult<string>;
+    try {
+      first = await within(Promise.race([lines.next(), started]), until);
+    } catch (err) {
+      child.kill();
+      throw err;
+    }
     if (first.done) {
       child.kill();
       throw new Error(said.trim() || "the worker stopped before it was ready");
@@ -117,11 +137,11 @@ export function workerActivity(model: string, worker: string, dir: string, { idl
         if (Date.now() >= until) break;
         if (!running) {
           if (failedAt !== null && Date.now() - failedAt < againMs) break;
-          running = await start();
+          running = await start(until);
           failedAt = null;
         }
         running.child.stdin.write(`${JSON.stringify(command)}\n`);
-        const line = await running.lines.next();
+        const line = await within(running.lines.next(), until);
         if (line.done) throw new Error("the worker stopped");
         const answer = JSON.parse(line.value) as { labels?: unknown; confidence?: unknown; error?: unknown };
         // One command it could not read is left without an answer; the rest are still asked.
@@ -131,8 +151,12 @@ export function workerActivity(model: string, worker: string, dir: string, { idl
         answers[i] = { labels, confidence, model };
       }
     } catch (err) {
-      console.error("naming what shell commands were doing failed:", err instanceof Error ? err.message : err);
-      failedAt = Date.now();
+      // Out of time is no failure of the worker's: it is started again for the next upload. It is
+      // stopped all the same, since what it says late would be taken for the next command's answer.
+      if (!(err instanceof Late)) {
+        console.error("naming what shell commands were doing failed:", err instanceof Error ? err.message : err);
+        failedAt = Date.now();
+      }
       running?.child.kill();
       running = null;
     }
@@ -197,9 +221,30 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
   return { ...upload, session: { ...upload.session, tool_calls: out } };
 }
 
+/**
+ * `session` with what was said of its calls before, for each call that
+ * brings no answer of its own. For the moment a session is stored: another
+ * upload of it may have stored answers while this one waited for the model,
+ * and what replaces them must not have fewer.
+ */
+export function withKept<S extends NonNullable<Upload["session"]>>(session: S, kept: Map<string, Named>): S {
+  const calls = session.tool_calls;
+  if (!Array.isArray(calls) || kept.size === 0) return session;
+  let changed = false;
+  const out = calls.map((call) => {
+    const was = call && typeof call.tool_use_id === "string" && !isNamed(call.activity) ? kept.get(call.tool_use_id) : undefined;
+    if (!was) return call;
+    changed = true;
+    return { ...call, activity: was };
+  });
+  return changed ? { ...session, tool_calls: out } : session;
+}
+
 /** What was said of a kept session's calls, by tool call: read from its payload. */
 export function keptActivities(toolCalls: unknown): Map<string, Named> {
   const kept = new Map<string, Named>();
+  // A driver may hand JSON over as text.
+  if (typeof toolCalls === "string") toolCalls = JSON.parse(toolCalls);
   if (!Array.isArray(toolCalls)) return kept;
   for (const call of toolCalls as Call[]) {
     if (call && typeof call.tool_use_id === "string" && isNamed(call.activity)) kept.set(call.tool_use_id, call.activity);

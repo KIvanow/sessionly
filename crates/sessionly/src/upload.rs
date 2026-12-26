@@ -1954,9 +1954,9 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
             true,
         )?;
         let kept_commands = session.tool_calls.iter().any(|call| call.command.is_some());
+        // Asked on a dry run too: what is counted is what would be sent.
         if kept_commands
             && config.upload_commands
-            && !dry_run
             && *reads_commands.get_or_insert_with(|| client.reads_commands())
         {
             with_commands(&mut built, &session);
