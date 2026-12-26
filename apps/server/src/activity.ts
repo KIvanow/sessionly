@@ -55,8 +55,13 @@ const IDLE_MS = 10 * 60_000;
 const AGAIN_MS = 5 * 60_000;
 /** How long the model may take to load. */
 const LOAD_MS = 60_000;
-/** How long one command may take. One that takes longer is left without an answer for good, so that it does not hold up every upload of its session. */
-const COMMAND_MS = 8_000;
+/**
+ * How long one command may take. One that takes longer is left without an
+ * answer for good, so that it does not hold up every upload of its session.
+ * The worker reads a command in at most four pieces, each about half a second
+ * on a laptop's processor with nothing else to do.
+ */
+const COMMAND_MS = 10_000;
 
 /** What the ONNX Runtime library is called on this system. */
 const LIBRARY = process.platform === "darwin" ? "libonnxruntime.dylib" : process.platform === "win32" ? "onnxruntime.dll" : "libonnxruntime.so";
@@ -153,15 +158,27 @@ export function workerActivity(
     idle = null;
     end(running);
   };
+  /** Stop it once nothing has been asked for a while. Set whenever it is left running with nothing to do. */
+  const rest = () => {
+    if (idle) clearTimeout(idle);
+    idle = null;
+    if (!running) return;
+    idle = setTimeout(stop, idleMs);
+    idle.unref();
+  };
   const failed = (err: unknown) => {
     console.error("naming what shell commands were doing failed:", err instanceof Error ? err.message : err);
     failedAt = Date.now();
   };
   const start = async (): Promise<Running> => {
     const child = spawn(worker, [dir], { stdio: ["pipe", "pipe", "pipe"] });
+    // First of all: a worker that could not be started at all (no such file, no more files to open) has none of the rest, and says so here.
+    const unstarted = new Promise<never>((_, reject) => child.once("error", reject));
+    unstarted.catch(() => {});
+    if (!child.stdout || !child.stderr || !child.stdin) return unstarted;
     let said = "";
     child.stderr.on("data", (chunk: Buffer) => {
-      if (said.length < 2000) said += chunk.toString();
+      said = (said + chunk.toString()).slice(0, 2000);
     });
     // A worker that is gone: writing to it must not end the server.
     child.stdin.on("error", () => {});
@@ -171,8 +188,6 @@ export function workerActivity(
       await Promise.race([gone, new Promise((done) => setTimeout(done, 1000).unref())]);
       return said.trim();
     };
-    const unstarted = new Promise<never>((_, reject) => child.once("error", reject));
-    unstarted.catch(() => {});
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     try {
       // Its first line, once the model is loaded: which model it is.
@@ -198,15 +213,25 @@ export function workerActivity(
   };
   const ready = (): Promise<Running> => {
     if (running) return Promise.resolve(running);
+    // What becomes of a start is noted here, and not by whoever waits for it: the upload that began it may have given up by then.
     starting ??= start()
-      .then((it) => {
-        running = it;
-        failedAt = null;
-        return it;
-      })
+      .then(
+        (it) => {
+          running = it;
+          failedAt = null;
+          // Nobody may be left to ask it anything.
+          rest();
+          return it;
+        },
+        (err) => {
+          failed(err);
+          throw err;
+        },
+      )
       .finally(() => {
         starting = null;
       });
+    starting.catch(() => {});
     return starting;
   };
   const ask = async (commands: string[], until: number): Promise<(Named | null)[]> => {
@@ -218,9 +243,8 @@ export function workerActivity(
       let it: Running;
       try {
         it = await within(ready(), until);
-      } catch (err) {
-        // Out of time while it loads: it goes on loading. Anything else is a start that failed.
-        if (!(err instanceof Late)) failed(err);
+      } catch {
+        // Out of time while it loads: it goes on loading. Or the start failed, which `ready` noted.
         break;
       }
       // The upload's time, or the command's own, whichever ends first.
@@ -248,10 +272,7 @@ export function workerActivity(
         answers[i] = { labels: null, confidence: 0, model };
       }
     }
-    if (running) {
-      idle = setTimeout(stop, idleMs);
-      idle.unref();
-    }
+    rest();
     return answers;
   };
   return {
@@ -271,6 +292,17 @@ const isNamed = (a: unknown): a is Named =>
   typeof a === "object" && a !== null && typeof (a as Named).model === "string" && typeof (a as Named).confidence === "number";
 
 /** True for an upload that brings whole commands, or is of a session in the cloud: one whose kept answers are worth reading first. */
+/**
+ * True for an upload of a cloud session that has fewer prompts than the
+ * server keeps of it (`prompts`): a later sandbox of a session that outlived
+ * its first, which `storeUpload` does not store. Its commands are not read
+ * either: nothing would be kept of what the model said.
+ */
+export function wontBeStored(upload: Upload, kept: { runtime: string | null; prompts: number } | undefined): boolean {
+  const s = upload.session;
+  return kept?.runtime === "cloud" && s?.runtime?.kind === "cloud" && (s.counts?.prompts ?? 0) < Number(kept.prompts);
+}
+
 export function mayNeedNaming(upload: Upload): boolean {
   const s = upload.session;
   return s?.runtime?.kind === "cloud" || (s?.tool_calls ?? []).some((call) => typeof call?.command === "string");

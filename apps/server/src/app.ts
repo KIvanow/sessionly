@@ -13,7 +13,7 @@ import {
   type Role,
 } from "./auth.ts";
 import type { Db, OrgDb } from "./db.ts";
-import { keptActivities, mayNeedNaming, named, type Activity, type Named } from "./activity.ts";
+import { keptActivities, mayNeedNaming, named, wontBeStored, type Activity, type Named } from "./activity.ts";
 import { attention } from "./attention.ts";
 import { compare, COMPARE_BY, type Age } from "./compare/index.ts";
 import { exportLines } from "./export.ts";
@@ -476,17 +476,21 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     // organisation's uploads while it runs. What was said of the session's
     // commands before is read first, in a transaction of its own.
     let kept = new Map<string, Named>();
+    let read = options.activity ?? null;
     if (mayNeedNaming(upload)) {
-      kept = await ownerDb.asOrg(c.get("principal").orgId, async (db) => {
-        const [row] = await db.query<{ calls: unknown }>(
-          `SELECT payload #> '{session,tool_calls}' AS calls FROM sessions
+      const row = await ownerDb.asOrg(c.get("principal").orgId, async (db) => {
+        const [row] = await db.query<{ calls: unknown; runtime: string | null; prompts: number }>(
+          `SELECT payload #> '{session,tool_calls}' AS calls, runtime, prompts FROM sessions
            WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
           [db.orgId, machine, source, session],
         );
-        return keptActivities(row?.calls);
+        return row;
       });
+      kept = keptActivities(row?.calls);
+      // An upload that will not be stored has its commands taken out unread.
+      if (wontBeStored(upload, row)) read = null;
     }
-    c.set("upload", await named(upload, kept, options.activity ?? null));
+    c.set("upload", await named(upload, kept, read));
     await next();
   });
   api.put("/prs", async (c, next) => {

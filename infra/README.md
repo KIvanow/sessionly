@@ -339,18 +339,22 @@ can name [what each shell command was doing](../docs-site/command-activity.md) f
 sessions that send their commands (`SESSIONLY_COMMANDS=on` in the cloud environment). It
 keeps the names and never the command.
 
-1. Put the model's folder on the machine, for example `/opt/sessionly/activity`, with
+1. Put the model's folder on the machine, outside this checkout, for example
+   `/opt/sessionly-activity`, with
    `model.onnx`, `tokenizer.json`, `policy.json` and `libonnxruntime.so` in it (about 200 MB),
    readable by everyone: the server runs as a user of its own (`chmod -R a+rX`).
-2. Set `SESSIONLY_ACTIVITY_DIR=/opt/sessionly/activity` in `.env`, and run `./update.sh`.
+2. Set `SESSIONLY_ACTIVITY_DIR=/opt/sessionly-activity` in `.env`, and run `./update.sh`.
    The server's log then says `What shell commands were doing is named here`, and a ping
    answers with `activity`.
 
 The worker that runs the model is in the image. Each copy of the server starts its own when
 an upload first brings a command, and stops it ten minutes after the last: about 350 MB a
 copy while it runs, inside the copy's 768 MB, and two processor threads. Reading takes about
-a tenth of a second a command, and an upload waits at most 15 seconds for it; what is left is
-read when the session is uploaded next, which a cloud session is at each turn's end. A new
+a tenth of a second for a short command and up to a few seconds for a long one. An upload
+waits at most 15 seconds for the model; what is left is read when the session is uploaded
+next, which a cloud session is at each turn's end. A single command that takes more than 10
+seconds is left without an answer for good. When the worker fails (the log says why), the
+server stops asking for commands for five minutes, and then tries again. A new
 model goes in a new folder, named in `.env` in the old one's place: `./update.sh` starts new
 copies only when a setting or the image changes, not when a folder's files do. To stop:
 empty the setting and run `./update.sh`. What was named stays.

@@ -22,6 +22,10 @@ pub struct Report {
     /// Codex or Grok subagent's thread, or an OpenCode child session.
     pub removed: u64,
     pub failed: Vec<(PathBuf, String)>,
+    /// Why the model that names what shell commands were doing stopped being
+    /// asked, if it failed (see `activity`). The sessions are synced all the
+    /// same, their commands unnamed.
+    pub activity_failed: Option<String>,
 }
 
 /// Identifies the code, price table and machine id a record was built with:
@@ -86,10 +90,13 @@ pub fn sync_all(
     // Whole commands are kept for a server only in a cloud session's sandbox.
     let keep = config.upload_commands && crate::runtime::in_cloud();
     let mut namer = crate::activity::Namer::new(&data_dir, keep, force, outcomes_for.waited);
-    let report = run_with(&sources, ledger, &config.machine_id, force, &mut namer)?;
+    let mut report = run_with(&sources, ledger, &config.machine_id, force, &mut namer)?;
     if let Some(why) = namer.failed() {
         crate::capture::log_error(&data_dir.join("raw"), &format!("activity: {why}"));
+        report.activity_failed = Some(why.to_string());
     }
+    // Its worker stops here, before anything else is started or printed.
+    drop(namer);
     let now = chrono::Utc::now();
     let rewrite = crate::rewrite::measure(ledger, now)?;
     if config.outcomes {

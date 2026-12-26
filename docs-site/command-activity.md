@@ -45,6 +45,10 @@ like a cost or a line count.
 - **One source.** Every test command came from one public collection of agent sessions.
   Commands of your own projects may read differently.
 
+- **Very long commands are not read.** A command of more than about 1,900 tokens (roughly
+  4,000 to 8,000 characters, a large heredoc for instance) is left without an activity: the model was
+  never tried on one that long.
+
 `confidence` is how sure the model was of exactly that set. It is on the model's own scale:
 an answer is given from about 0.35 up, and the surest are near 0.6.
 

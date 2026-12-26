@@ -18,9 +18,11 @@ use serde_json::json;
 use sessionly_activity::{Answer, Policy};
 use tokenizers::{Tokenizer, TruncationParams};
 
-/// A command read in more pieces than this is left without an answer: each
-/// piece takes as long as a whole command of its own.
-const MOST_PIECES: usize = 16;
+/// A command read in more pieces than this is left without an answer. Each
+/// piece takes as long as a whole command of its own (about half a second),
+/// and the model was never tried on a command of more: of 1,000 test
+/// commands, 41 took more than one piece and none more than four.
+const MOST_PIECES: usize = 4;
 
 /// What the ONNX Runtime library is called on this system.
 const LIBRARY: &str = if cfg!(target_os = "macos") {
@@ -58,7 +60,11 @@ impl Worker {
                 ..Default::default()
             }))
             .map_err(|err| anyhow!("tokenizer.json: {err}"))?;
-        let library = std::env::var_os("SESSIONLY_ONNXRUNTIME")
+        // Named as whoever starts the worker reads it: one that is empty names none.
+        let library = std::env::var("SESSIONLY_ONNXRUNTIME")
+            .ok()
+            .map(|named| named.trim().to_string())
+            .filter(|named| !named.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| dir.join(LIBRARY));
         ensure!(library.is_file(), "{} is not there", library.display());

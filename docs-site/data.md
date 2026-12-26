@@ -19,7 +19,11 @@ There are three forms of a session, each made from the one before:
    one. Paths are made relative, and by default all text is left out: no prompts, commands,
    patterns, errors or titles.
 
-Two switches decide what an upload has beyond that, both off by default:
+What a shell command was doing, where [a model on the machine](command-activity.md) said, is
+sent too: the names of its activities, never the command.
+
+Two switches decide what an upload has beyond that, both off by default (a third,
+`SESSIONLY_COMMANDS`, is for [cloud sessions](command-activity.md#in-a-cloud-session) only):
 
 - `sessionly settings --content previews` sends the previews too.
 - `sessionly settings --line-hashes on` sends a hash of each line an agent added, which

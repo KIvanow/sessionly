@@ -140,6 +140,20 @@ test("an upload that waited for the model keeps what another stored of the sessi
   assert.deepEqual((await stored("raced")).calls[0].activity, { labels: ["git"], confidence: 0.9, model: "m1" });
 });
 
+test("a later sandbox's upload that will not be stored has its commands taken out unread", async () => {
+  const model = firstWord();
+  const app = createApp(db, { activity: model });
+  const whole = upload("resumed", [{ id: "t1", command: "git status" }]);
+  whole.session.counts.prompts = 3;
+  assert.equal((await put(app, whole)).status, 200);
+  model.asked.length = 0;
+  // The next sandbox has seen one prompt only: the server keeps what it has.
+  const part = upload("resumed", [{ id: "t9", command: "cargo test # SECRET" }]);
+  assert.deepEqual((await put(app, part)).body, { stored: false });
+  assert.deepEqual(model.asked, []);
+  assert.deepEqual((await stored("resumed")).calls.map((c) => c.tool_use_id), ["t1"]);
+});
+
 test("a server without a model says so, reads nothing and still keeps no command", async () => {
   const app = createApp(db, {});
   assert.equal((await call(app, "GET", "/ping")).body.activity, undefined);
@@ -250,6 +264,28 @@ test("a model that is slow to load is left loading by an upload that cannot wait
     assert.ok(loading.reads());
   } finally {
     loading.stop();
+  }
+  // One that became ready after everyone gave up is still stopped for having nothing to do.
+  const pid = join(dir, "pid");
+  const idling = workerActivity("m1", fakeWorker(`import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pid)}, String(process.pid));\nawait new Promise((done) => setTimeout(done, 600));\n${ANSWERING}`), dir, {
+    idleMs: 300,
+  });
+  assert.deepEqual(await idling.name(["git"], Date.now() + 100), [null]);
+  await new Promise((done) => setTimeout(done, 2_500));
+  assert.throws(() => process.kill(Number(readFileSync(pid, "utf8")), 0), "the worker was left running");
+  // One whose start fails after its upload gave up is given up on all the same, and said.
+  const logged: unknown[][] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => logged.push(args);
+  try {
+    const late = workerActivity("m1", fakeWorker(`await new Promise((done) => setTimeout(done, 30_000));`), dir, { loadMs: 600 });
+    assert.deepEqual(await late.name(["git"], Date.now() + 100), [null]);
+    assert.ok(late.reads());
+    await new Promise((done) => setTimeout(done, 1_200));
+    assert.ok(!late.reads());
+    assert.ok(logged.some((line) => String(line[1]).includes("was not loaded")), JSON.stringify(logged));
+  } finally {
+    console.error = error;
   }
   // One that never becomes ready is given up on, and commands are not asked for meanwhile.
   const never = workerActivity("m1", fakeWorker(`await new Promise((done) => setTimeout(done, 30_000));`), dir, { loadMs: 300 });

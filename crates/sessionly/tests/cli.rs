@@ -2982,14 +2982,21 @@ fn a_worker_that_goes_away_leaves_commands_unnamed_and_the_sync_whole() {
     let home = tempfile::tempdir().unwrap();
     // It answers once and is gone: the next question is written to nobody,
     // which must not end the sync (a closed pipe ends a process that lets it).
+    // It stops reading before it answers, so that the next question is
+    // surely written to a closed pipe, and waits before it leaves.
     scripted_model(
         home.path(),
-        "echo '{\"model\":\"m1\"}'\nread -r line\necho '{\"labels\":[\"git\"],\"confidence\":0.5}'\nexit 0",
+        "echo '{\"model\":\"m1\"}'\nread -r line\nexec 0<&-\necho '{\"labels\":[\"git\"],\"confidence\":0.5}'\nsleep 1",
     );
     capture_commands(home.path(), "s1", &["git status", "sleep 1", "git log"]);
     capture_commands(home.path(), "s2", &["ls"]);
-    let out = run(home.path(), &["sync"]);
+    let out = run(home.path(), &["sync", "--force"]);
     assert!(out.status.success(), "{:?} {}", out.status, stderr(&out));
+    assert!(
+        stderr(&out).contains("was not named: the worker stopped"),
+        "{}",
+        stderr(&out)
+    );
     assert_eq!(
         labels_of(home.path(), "s1"),
         [json!(["git"]), json!(null), json!(null)]

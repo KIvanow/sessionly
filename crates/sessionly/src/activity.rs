@@ -92,25 +92,20 @@ enum Stop {
 struct Worker {
     child: Child,
     /// What it is asked, written on a thread of its own: a worker that has
-    /// stopped reading must not hold the sync up, and one that is gone must
-    /// not end it (see `write_to`).
-    ask: Sender<String>,
+    /// stopped reading must not hold the sync up. None once it is being
+    /// dropped.
+    ask: Option<Sender<String>>,
+    /// Closed when that thread has ended.
+    wrote: Receiver<()>,
+    /// What it said of the last command it could not read.
+    could_not_read: Option<String>,
     /// Its lines, read on a thread of their own so that waiting for one can end.
     said: Receiver<String>,
 }
 
 /// Write each line asked to the worker, until there are no more or it takes
-/// none. Writing to a worker that is gone raises SIGPIPE, which `main` leaves
-/// to end the process (so that `sessionly list | head` ends quietly): this
-/// thread has it blocked, and the write fails instead.
+/// none.
 fn write_to(mut input: ChildStdin, asked: Receiver<String>) {
-    #[cfg(unix)]
-    unsafe {
-        let mut pipe: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut pipe);
-        libc::sigaddset(&mut pipe, libc::SIGPIPE);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &pipe, std::ptr::null_mut());
-    }
     for line in asked {
         if writeln!(input, "{line}")
             .and_then(|()| input.flush())
@@ -119,6 +114,35 @@ fn write_to(mut input: ChildStdin, asked: Receiver<String>) {
             break;
         }
     }
+}
+
+/// Writing to a worker that is gone raises SIGPIPE, which `main` leaves to
+/// end the process (so that `sessionly list | head` ends quietly). While a
+/// worker is there the signal is ignored instead, and the write fails; once
+/// the last worker is dropped it is as it was before the first. For the
+/// whole process, since some systems give the signal to any thread that
+/// takes it.
+fn pipe_signal(ignored: bool) {
+    #[cfg(unix)]
+    {
+        /// How many workers there are, and what the signal did before the first.
+        static WORKERS: std::sync::Mutex<(usize, libc::sighandler_t)> =
+            std::sync::Mutex::new((0, libc::SIG_DFL));
+        let mut workers = WORKERS.lock().unwrap_or_else(|held| held.into_inner());
+        if ignored {
+            if workers.0 == 0 {
+                workers.1 = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+            }
+            workers.0 += 1;
+        } else if workers.0 > 0 {
+            workers.0 -= 1;
+            if workers.0 == 0 {
+                unsafe { libc::signal(libc::SIGPIPE, workers.1) };
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = ignored;
 }
 
 impl Worker {
@@ -142,7 +166,12 @@ impl Worker {
             .take()
             .ok_or_else(|| failed("the worker takes no input"))?;
         let (ask, asked) = std::sync::mpsc::channel();
-        std::thread::spawn(move || write_to(input, asked));
+        let (writing, wrote) = std::sync::mpsc::channel::<()>();
+        pipe_signal(true);
+        std::thread::spawn(move || {
+            write_to(input, asked);
+            drop(writing);
+        });
         let out = child
             .stdout
             .take()
@@ -157,15 +186,21 @@ impl Worker {
         });
         // What it writes of what went wrong, read on a thread as well: a
         // process it started may hold that open long after it is gone.
-        let (wrote, written) = std::sync::mpsc::channel();
+        let (noted, written) = std::sync::mpsc::channel();
         if let Some(mut stderr) = child.stderr.take() {
             std::thread::spawn(move || {
                 let mut why = String::new();
                 let _ = std::io::Read::read_to_string(&mut stderr, &mut why);
-                let _ = wrote.send(why);
+                let _ = noted.send(why);
             });
         }
-        let mut worker = Worker { child, ask, said };
+        let mut worker = Worker {
+            child,
+            ask: Some(ask),
+            wrote,
+            said,
+            could_not_read: None,
+        };
         // Its first line, once the model is loaded.
         match worker.line(wait) {
             Ok(_) => Ok(worker),
@@ -203,10 +238,12 @@ impl Worker {
         wait: Duration,
     ) -> Result<Option<Activity>, Stop> {
         self.ask
-            .send(Value::from(command).to_string())
-            .map_err(|_| Stop::Failed("the worker stopped".into()))?;
+            .as_ref()
+            .and_then(|ask| ask.send(Value::from(command).to_string()).ok())
+            .ok_or_else(|| Stop::Failed("the worker stopped".into()))?;
         let said = self.line(wait)?;
-        if said["error"].is_string() {
+        if let Some(why) = said["error"].as_str() {
+            self.could_not_read = Some(why.to_string());
             return Ok(None);
         }
         let labels = match &said["labels"] {
@@ -230,6 +267,12 @@ impl Drop for Worker {
         // It ends when its input does; this is for one that does not.
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // The thread that writes to it may be in the middle of a write, which
+        // fails now that nobody reads. It is waited for, briefly, so that the
+        // write does not raise the signal after it is let through again.
+        self.ask = None;
+        let _ = self.wrote.recv_timeout(Duration::from_millis(500));
+        pipe_signal(false);
     }
 }
 
@@ -245,8 +288,8 @@ pub struct Local {
     /// `STALLED` is given up on.
     until: Option<Instant>,
     /// What it said of each command in this run: the same command is run
-    /// many times over.
-    answers: HashMap<String, Activity>,
+    /// many times over. None for one it could not read.
+    answers: HashMap<String, Option<Activity>>,
 }
 
 impl Local {
@@ -274,7 +317,7 @@ impl Local {
 
     fn answer(&mut self, command: &str) -> Option<Activity> {
         if let Some(known) = self.answers.get(command) {
-            return Some(known.clone());
+            return known.clone();
         }
         if self.failed.is_some() || self.left().is_zero() {
             return None;
@@ -290,11 +333,10 @@ impl Local {
         }
         let wait = self.left();
         match self.worker.as_mut()?.answer(command, &self.model, wait) {
-            Ok(Some(answer)) => {
+            Ok(answer) => {
                 self.answers.insert(command.to_string(), answer.clone());
-                Some(answer)
+                answer
             }
-            Ok(None) => None,
             Err(stop) => {
                 self.stopped(stop);
                 None
@@ -463,6 +505,9 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
         };
         let mut worker = Worker::start(&new, STALLED).map_err(why)?;
         let said = worker.answer("git status", &model, STALLED).map_err(why)?;
+        if let Some(why) = &worker.could_not_read {
+            anyhow::bail!("the model could not read `git status`: {why}");
+        }
         ensure!(
             said.and_then(|said| said.labels)
                 .is_some_and(|labels| labels == ["git"]),
@@ -661,6 +706,8 @@ done"#;
         assert_eq!(local.answer("an odd one"), None);
         assert!(local.answer("git status").is_some());
         assert_eq!(local.failed, None);
+        // Not asked again in this run.
+        assert_eq!(local.answers.get("an odd one"), Some(&None));
     }
 
     #[cfg(unix)]

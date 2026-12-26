@@ -14,6 +14,7 @@
 //   SESSIONLY_ACTIVITY_DIR a folder with the model that names what shell commands were doing, for
 //                          sessions in the cloud (activity.ts); none: commands are not asked for
 //   SESSIONLY_ACTIVITY_WORKER  the worker that runs the model, if it is not in that folder
+//   SESSIONLY_ONNXRUNTIME  the ONNX Runtime library, if it is not in that folder
 //   SESSIONLY_TELEMETRY    "off" for the dashboard not to count which of its pages are opened
 //                          (also off when DO_NOT_TRACK is set)
 // A service many organisations share (SESSIONLY_HOSTED=true) is the ee server's:

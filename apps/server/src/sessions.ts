@@ -374,6 +374,7 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   }
   // A cloud session can outlive its sandbox. The next sandbox has seen only
   // what happened since it started: what it sends must not replace more.
+  // The same rule as `wontBeStored` (activity.ts), which keeps such an upload's commands from being read.
   if (existing?.runtime === "cloud" && cloud && (counts.prompts ?? 0) < Number(existing.prompts)) {
     return { stored: false };
   }

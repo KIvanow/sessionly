@@ -975,6 +975,10 @@ fn sync_ledger_for(
     for (path, err) in &report.failed {
         eprintln!("warning: could not sync {}: {err}", path.display());
     }
+    // Said where someone asked for the commands to be named; any other command only notes it.
+    if let (Some(why), true) = (&report.activity_failed, force) {
+        eprintln!("warning: what shell commands were doing was not named: {why}");
+    }
     Ok((report, rewrite))
 }
 
