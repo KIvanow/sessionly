@@ -18,6 +18,7 @@ Files and folders there are created readable only by you (0600 and 0700).
 | `transcript-facts/<tool>/<session>.json` | Cost, usage, models and branch kept from a transcript, which the agent may delete. |
 | `worktrees/<tool>/<session>.jsonl` | The other worktrees of its repository a session's files were in, and the repository, noted while they were there. See [What an upload contains](upload-contents.md). |
 | `agent-versions/<tool>/<session>` | The version of the agent a session started on, where only the hooks could note it: [Grok](cursor-and-grok.md)'s. |
+| `activity/` | The model that names what shell commands were doing, where `sessionly model install` put one. See [What commands were doing](command-activity.md). |
 | `ledger.db` | The ledger (SQLite): one record a session. See [The session record](session-record.md). |
 | `snapshots/<session>/` | The comparison of the working tree around shell commands, while a session runs. See [Shell edits](shell-edits.md). |
 | `auto.log`, `auto.log.old` | A line for each [automatic sync](cli.md#automatic-sync). |

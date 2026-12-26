@@ -35,6 +35,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # The worker that names what shell commands were doing is built by name: no release of the collector has it.
+      - run: cargo fmt --check -p sessionly-activity
+      - run: cargo clippy --locked -p sessionly-activity --all-targets -- -D warnings
+      - run: cargo test --locked -p sessionly-activity
       # What a release publishes to crates.io builds on its own.
       - run: cargo package --locked -p sessionly
       - name: What the hooks noted, if two of them each downloaded the binary

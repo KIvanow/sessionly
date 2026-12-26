@@ -399,6 +399,9 @@ pub fn session(
             c.prompts, c.tool_calls, c.tool_failures, c.subagents, c.permission_requests
         ),
     );
+    if let Some(named) = commands_named(s) {
+        field(&mut out, "Commands", named);
+    }
     field(
         &mut out,
         "Files",
@@ -1027,8 +1030,83 @@ pub fn license(server: &str, state: &serde_json::Value) -> String {
     out
 }
 
+/// What the session's shell commands were doing, as a model named it: how
+/// many commands each activity was in (one command can be in several), most
+/// first. None where no command was looked at.
+fn commands_named(s: &Session) -> Option<String> {
+    let shell: Vec<_> = s
+        .tool_calls
+        .iter()
+        .filter(|c| crate::activity::SHELL.contains(&c.tool.as_str()))
+        .collect();
+    if shell.iter().all(|call| call.activity.is_none()) {
+        return None;
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    let mut unnamed = 0;
+    for call in &shell {
+        match call.activity.as_ref().and_then(|a| a.labels.as_ref()) {
+            Some(labels) => {
+                for label in labels {
+                    match counts.iter_mut().find(|(name, _)| name == label) {
+                        Some((_, n)) => *n += 1,
+                        None => counts.push((label, 1)),
+                    }
+                }
+            }
+            None => unnamed += 1,
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut parts: Vec<String> = counts
+        .iter()
+        .map(|(name, n)| format!("{name} {n}"))
+        .collect();
+    if unnamed > 0 {
+        parts.push(format!("not named {unnamed}"));
+    }
+    Some(format!(
+        "{} shell: {} (a model's reading)",
+        shell.len(),
+        parts.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_commands_are_counted_by_what_a_model_said_they_did() {
+        use super::{commands_named, Session};
+        use crate::session::{Activity, ToolCall};
+        let call = |tool: &str, labels: Option<Option<&[&str]>>| ToolCall {
+            tool: tool.into(),
+            activity: labels.map(|labels| Activity {
+                labels: labels.map(|l| l.iter().map(|l| l.to_string()).collect()),
+                confidence: 0.9,
+                model: "m".into(),
+            }),
+            ..Default::default()
+        };
+        let of = |tool_calls| Session {
+            tool_calls,
+            ..Default::default()
+        };
+        let s = of(vec![call("Bash", None), call("Read", None)]);
+        assert_eq!(commands_named(&s), None);
+        let s = of(vec![
+            call("Bash", Some(Some(&["git"]))),
+            call("Bash", Some(Some(&["test", "git"]))),
+            call("Bash", Some(Some(&["explore"]))),
+            call("Bash", Some(None)),
+            call("Bash", None),
+            call("Read", None),
+        ]);
+        assert_eq!(
+            commands_named(&s).unwrap(),
+            "5 shell: git 2, explore 1, test 1, not named 2 (a model's reading)"
+        );
+    }
+
     #[test]
     fn checkpoints_are_shown_with_or_without_a_latest_measurement() {
         use super::{session, RewriteCheckpoint, RewriteRow, Session};

@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/sessionly"]
+members = ["crates/sessionly", "crates/sessionly-activity"]
+# The collector alone, as it is released. The activity worker is built by name
+# (`-p sessionly-activity`): it loads a library when it starts, which the
+# collector's static Linux builds cannot.
+default-members = ["crates/sessionly"]
 resolver = "2"
 
 [profile.release]

@@ -48,6 +48,8 @@ services:
       SESSIONLY_DEMO_REPO: ${SESSIONLY_DEMO_REPO:-}
       SESSIONLY_DEMO_ORG: ${SESSIONLY_DEMO_ORG:-}
       SESSIONLY_DEMO_HIDE: ${SESSIONLY_DEMO_HIDE:-}
+      # What shell commands were doing is named for cloud sessions when a folder with the model is given.
+      SESSIONLY_ACTIVITY_DIR: ${SESSIONLY_ACTIVITY_DIR:+/etc/sessionly/activity}
       SESSIONLY_SIGNUP: ${SESSIONLY_SIGNUP:-open}
       SESSIONLY_SIGNUP_CODE: ${SESSIONLY_SIGNUP_CODE:-}
       SESSIONLY_RATE_PER_MINUTE: ${SESSIONLY_RATE_PER_MINUTE:-600}
@@ -56,6 +58,8 @@ services:
     volumes:
       # The certificate authority of the managed database, if DATABASE_URL names it.
       - ${DATABASE_CA_FILE:-/dev/null}:/etc/sessionly/db-ca.crt:ro
+      # The model that names what shell commands were doing, if SESSIONLY_ACTIVITY_DIR names its folder.
+      - ${SESSIONLY_ACTIVITY_DIR:-/dev/null}:/etc/sessionly/activity:ro
     deploy:
       replicas: ${SESSIONLY_REPLICAS:-2}
       resources:

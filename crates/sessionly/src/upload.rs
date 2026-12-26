@@ -309,6 +309,10 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
     }
     let mut s = session.clone();
     s.content = content;
+    // A whole command goes only to a server that reads commands (`run`).
+    for call in &mut s.tool_calls {
+        call.command = None;
+    }
 
     // Only the repository's files: one elsewhere (a scratch file in `/tmp`,
     // a note in the home directory) is no work on it, and its path may say
@@ -608,6 +612,19 @@ pub fn build(
     })
 }
 
+/// Put the whole shell commands of `session` into what is sent of it: for a
+/// server that names their activity and does not keep them (see `activity`).
+fn with_commands(payload: &mut Upload, session: &Session) {
+    let whole: HashMap<&str, &String> = session
+        .tool_calls
+        .iter()
+        .filter_map(|call| Some((call.tool_use_id.as_str(), call.command.as_ref()?)))
+        .collect();
+    for call in &mut payload.session.tool_calls {
+        call.command = whole.get(call.tool_use_id.as_str()).map(|c| (*c).clone());
+    }
+}
+
 /// What is sent of a session, and the hashes of it the server is known to
 /// have it as. With outcomes switched off they are not sent, and a server
 /// keeps what it has of them: a session that was sent with them, and is
@@ -863,6 +880,45 @@ mod tests {
             (record.machine_id.as_str(), record.counts.prompts),
             ("m1", 1)
         );
+    }
+
+    #[test]
+    fn a_whole_command_is_sent_only_when_it_is_put_back_and_its_activity_always() {
+        let mut s = local_record();
+        s.tool_calls[0].command = Some("cargo test --all # SECRET".into());
+        s.tool_calls[0].activity = Some(Activity {
+            labels: Some(vec!["test".into()]),
+            confidence: 0.93,
+            model: "command-activity-1".into(),
+        });
+        for content in [Content::Metadata, Content::Previews] {
+            let sent = redact_at_home(&s, content);
+            assert_eq!(sent.tool_calls[0].command, None);
+            assert_eq!(sent.tool_calls[0].activity, s.tool_calls[0].activity);
+        }
+        // As records were before: neither is written where there is none.
+        let plain =
+            serde_json::to_value(redact_at_home(&local_record(), Content::Metadata)).unwrap();
+        assert!(plain["tool_calls"][0].get("command").is_none());
+        assert!(plain["tool_calls"][0].get("activity").is_none());
+
+        let mut upload = Upload {
+            schema_version: SCHEMA_VERSION,
+            session: redact_at_home(&s, Content::Metadata),
+            rewrite: None,
+            lines: None,
+            checkpoints: Vec::new(),
+            outcomes: Vec::new(),
+        };
+        with_commands(&mut upload, &s);
+        let whole: Vec<_> = upload
+            .session
+            .tool_calls
+            .iter()
+            .map(|call| call.command.as_deref())
+            .collect();
+        assert_eq!(whole[0], Some("cargo test --all # SECRET"));
+        assert!(whole[1..].iter().all(Option::is_none));
     }
 
     #[test]
@@ -1567,6 +1623,17 @@ impl Client {
         self.get("/api/v1/ping").map(|_| ())
     }
 
+    /// Whether the server names the activity of shell commands sent to it
+    /// whole, and does not keep them. One that does not say so is never
+    /// sent one: a server from before this would keep it.
+    pub fn reads_commands(&self) -> bool {
+        self.get("/api/v1/ping").is_ok_and(|said| {
+            said["activity"]
+                .as_str()
+                .is_some_and(|model| !model.is_empty())
+        })
+    }
+
     pub fn get(&self, path: &str) -> Result<serde_json::Value, SendError> {
         Self::check(
             self.agent
@@ -1872,20 +1939,29 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
     let home = crate::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
     // The sessions the server has as they are now.
     let mut there: HashSet<String> = HashSet::new();
+    // Whether the server reads whole commands: asked when the first session
+    // that kept some comes up.
+    let mut reads_commands = None;
     for id in ledger.session_ids()? {
         let Some(session) = ledger.get(&id)? else {
             continue;
         };
-        let (payload, hash, current) = to_send(
-            build(
-                ledger,
-                &session,
-                config.upload_content,
-                config.upload_line_hashes,
-                true,
-            )?,
-            config.outcomes,
-        );
+        let mut built = build(
+            ledger,
+            &session,
+            config.upload_content,
+            config.upload_line_hashes,
+            true,
+        )?;
+        let kept_commands = session.tool_calls.iter().any(|call| call.command.is_some());
+        if kept_commands
+            && config.upload_commands
+            && !dry_run
+            && *reads_commands.get_or_insert_with(|| client.reads_commands())
+        {
+            with_commands(&mut built, &session);
+        }
+        let (payload, hash, current) = to_send(built, config.outcomes);
         let ran_in = session
             .cwd
             .as_deref()

@@ -332,6 +332,27 @@ The second line keeps Caddy's certificate; without it Caddy asks for a new one a
 Compose then warns that it did not make that volume itself, and uses it all the same.
 `docker volume rm infra_caddy-data infra_caddy-config` afterwards removes what is left.
 
+## What shell commands were doing
+
+Optional. A cloud session's sandbox is too short-lived to fetch a model into, so the server
+can name [what each shell command was doing](../docs-site/command-activity.md) for the
+sessions that send their commands (`SESSIONLY_COMMANDS=on` in the cloud environment). It
+keeps the names and never the command.
+
+1. Put the model's folder on the machine, for example `/opt/sessionly/activity`, with
+   `model.onnx`, `tokenizer.json`, `policy.json` and `libonnxruntime.so` in it (about 200 MB),
+   readable by everyone: the server runs as a user of its own (`chmod -R a+rX`).
+2. Set `SESSIONLY_ACTIVITY_DIR=/opt/sessionly/activity` in `.env`, and run `./update.sh`.
+   The server's log then says `What shell commands were doing is named here`, and a ping
+   answers with `activity`.
+
+The worker that runs the model is in the image. Each copy of the server starts its own when
+an upload first brings a command, and stops it ten minutes after the last: about 350 MB a
+copy while it runs, inside the copy's 768 MB, and two processor threads. Reading takes about
+a tenth of a second a command, and an upload waits at most 15 seconds for it; what is left is
+read when the session is uploaded next, which a cloud session is at each turn's end. To stop:
+empty the setting and run `./update.sh`. What was named stays.
+
 ## What is kept where
 
 - **Everything of value is in Postgres.** Use the provider's backups and point-in-time

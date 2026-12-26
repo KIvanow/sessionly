@@ -33,6 +33,9 @@ The record holds metadata and short previews, not full content:
   and a one-line summary (the shell command, search pattern or URL, cut to 200 characters).
   A failed call also keeps the first 200 characters of its error, which for a shell command is
   the start of its output (for a command of Codex's, the end of it).
+  A shell command may also have an `activity`: what a model said it was doing (`labels`, null
+  when it was not sure enough to say), how sure it was (`confidence`) and which model it was.
+  See [What commands were doing](command-activity.md).
 - **Files:** absolute path, read and write counts, lines added and removed.
 - **Skills:** a `Skill` call keeps the skill's name (`code-review`, `plugin:name`), not its
   arguments. The agent writes that field: what is in it is kept only when it has the shape

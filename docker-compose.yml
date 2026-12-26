@@ -24,6 +24,11 @@ services:
       # The dashboard counts which of its pages are opened (docs-site/dashboard.md); "off" stops it.
       SESSIONLY_TELEMETRY: ${SESSIONLY_TELEMETRY:-}
       DO_NOT_TRACK: ${DO_NOT_TRACK:-}
+      # Optional: a folder with the model that names what shell commands were doing, for
+      # cloud sessions (docs-site/command-activity.md). Named, it is mounted below.
+      SESSIONLY_ACTIVITY_DIR: ${SESSIONLY_ACTIVITY_DIR:+/etc/sessionly/activity}
+    volumes:
+      - ${SESSIONLY_ACTIVITY_DIR:-/dev/null}:/etc/sessionly/activity:ro
     depends_on:
       db:
         condition: service_healthy

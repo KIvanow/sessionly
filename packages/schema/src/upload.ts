@@ -422,6 +422,40 @@ export interface ToolCall {
   error?: string | null;
   lines_added?: number;
   lines_removed?: number;
+  /**
+   * What a shell command was doing, as a model read it. Left out where
+   * no model looked at the command. It says nothing of the command but
+   * the names of its activities, so it is kept in every content mode.
+   */
+  activity?: Activity | null;
+  /**
+   * The whole shell command, for a server to name its activity. Kept only
+   * for a session in the cloud whose environment asks for that
+   * (`SESSIONLY_COMMANDS=on`), and sent only to a server that says it
+   * reads commands. The server does not keep it.
+   */
+  command?: string | null;
+}
+/**
+ * What a shell command was doing: an answer a model gave, which can be
+ * wrong. Nothing here is measured.
+ */
+export interface Activity {
+  /**
+   * The activities, one at least: of `explore`, `edit`, `test`, `build`,
+   * `install`, `git`, `hosting`, `run`, `filesystem` and `lint` for the
+   * first model. Null when the model was not sure enough to say.
+   */
+  labels?: string[] | null;
+  /**
+   * How sure the model was of exactly this set, on its own scale: the
+   * first model answers from about 0.35 up, and is near 0.6 at its surest.
+   */
+  confidence?: number;
+  /**
+   * The model that answered, and the rule its answers are given by.
+   */
+  model?: string;
 }
 export interface FileTouched {
   path?: string;

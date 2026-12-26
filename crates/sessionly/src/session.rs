@@ -358,6 +358,33 @@ pub struct ToolCall {
     pub error: Option<String>,
     pub lines_added: u64,
     pub lines_removed: u64,
+    /// What a shell command was doing, as a model read it. Left out where
+    /// no model looked at the command. It says nothing of the command but
+    /// the names of its activities, so it is kept in every content mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
+    /// The whole shell command, for a server to name its activity. Kept only
+    /// for a session in the cloud whose environment asks for that
+    /// (`SESSIONLY_COMMANDS=on`), and sent only to a server that says it
+    /// reads commands. The server does not keep it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// What a shell command was doing: an answer a model gave, which can be
+/// wrong. Nothing here is measured.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Activity {
+    /// The activities, one at least: of `explore`, `edit`, `test`, `build`,
+    /// `install`, `git`, `hosting`, `run`, `filesystem` and `lint` for the
+    /// first model. Null when the model was not sure enough to say.
+    pub labels: Option<Vec<String>>,
+    /// How sure the model was of exactly this set, on its own scale: the
+    /// first model answers from about 0.35 up, and is near 0.6 at its surest.
+    pub confidence: f64,
+    /// The model that answered, and the rule its answers are given by.
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -58,6 +58,11 @@ pub struct Config {
     /// The words that make a commit subject a fix, in place of the defaults.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcomes_fix_words: Option<Vec<String>>,
+    /// For a session in the cloud, send each shell command whole to a server
+    /// that names its activity (see `activity`). The server does not keep
+    /// the command. Off unless switched on; a session on a person's own
+    /// machine never sends them.
+    pub upload_commands: bool,
 }
 
 /// How much of what changes in a repository while an agent's shell command
@@ -108,6 +113,7 @@ impl Default for Config {
             update_check: true,
             outcomes: true,
             outcomes_fix_words: None,
+            upload_commands: false,
         }
     }
 }
@@ -141,8 +147,8 @@ impl Config {
     /// - `SESSIONLY_URL` and `SESSIONLY_TOKEN` name the server, unless one is
     ///   already saved;
     /// - `SESSIONLY_CONTENT` (`metadata` or `previews`) and
-    ///   `SESSIONLY_LINE_HASHES` and `SESSIONLY_OUTCOMES` (`on` or `off`)
-    ///   override what is saved.
+    ///   `SESSIONLY_LINE_HASHES`, `SESSIONLY_OUTCOMES` and
+    ///   `SESSIONLY_COMMANDS` (`on` or `off`) override what is saved.
     ///
     /// The result is for use, not for saving: a token from the environment
     /// is never written to disk.
@@ -177,6 +183,11 @@ impl Config {
         match var("SESSIONLY_OUTCOMES").as_deref() {
             Some("on" | "true" | "1") => self.outcomes = true,
             Some("off" | "false" | "0") => self.outcomes = false,
+            _ => {}
+        }
+        match var("SESSIONLY_COMMANDS").as_deref() {
+            Some("on" | "true" | "1") => self.upload_commands = true,
+            Some("off" | "false" | "0") => self.upload_commands = false,
             _ => {}
         }
         self
@@ -268,7 +279,10 @@ mod tests {
             ("SESSIONLY_TOKEN", "sly_abc\n"),
             ("SESSIONLY_CONTENT", "previews"),
             ("SESSIONLY_LINE_HASHES", "on"),
+            ("SESSIONLY_COMMANDS", "on"),
         ]));
+        assert!(!base.upload_commands);
+        assert!(set.upload_commands);
         let server = Server {
             url: "https://sessionly.example.com".into(),
             token: "sly_abc".into(),

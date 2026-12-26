@@ -31,6 +31,7 @@ binary itself, and `sessionly --version` the version.
 | `sessionly transcript <session>` | Tokens and cost per model, read from Claude Code's transcript. Takes a session or a path to a transcript file; `--json`. See [Cost and transcripts](cost.md). |
 | `sessionly watch` | Print hook events as they arrive. |
 | `sessionly sync` | Bring the ledger up to date. `--force` rebuilds every session, not only those that changed. See [The session record](session-record.md). |
+| `sessionly model`, `sessionly model install --from FOLDER`, `sessionly model remove` | The model that names what each shell command was doing, on this machine. See [What commands were doing](command-activity.md). |
 | `sessionly import [SESSION…]` | Bring in sessions the agents still have files for: all of them, or those whose id starts with what is given. `--tool TOOL` (`claude-code`, `cursor`, `grok`, `codex` or `opencode`; may be given more than once) keeps to an agent. See [Past sessions](past-sessions.md). |
 
 The filters of `list` and `summary`: `--repo`, `--user`, `--model`, `--tool`, `--file`,
@@ -84,6 +85,7 @@ These are run by the agents, not by you:
 | `SESSIONLY_CONTENT` | `metadata` or `previews`: what uploads contain, in place of the saved setting. |
 | `SESSIONLY_LINE_HASHES` | `on` or `off`: whether uploads have line hashes, in place of the saved setting. |
 | `SESSIONLY_OUTCOMES` | `on` or `off`: whether history is read for later reverts and fixes, and the counts uploaded, in place of the saved setting. |
+| `SESSIONLY_COMMANDS` | `on` or `off`: in a cloud session, whether each shell command is sent whole to a server that names what it was doing and does not keep it. Off by default, and never on a person's own machine. See [What commands were doing](command-activity.md#in-a-cloud-session). |
 | `SESSIONLY_NO_AUTO` | Set to anything, the hooks start no automatic sync. |
 | `SESSIONLY_RELEASE_BASE` | Where `update` and `install --repo` download releases from, in place of this project's GitHub releases. |
 | `SESSIONLY_RELEASE_LATEST` | Where `update`, and the daily check, ask for the newest version. |

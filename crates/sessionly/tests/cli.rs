@@ -2778,3 +2778,81 @@ fn a_background_upload_notes_a_newer_release_once_a_day() {
     assert!(!quiet.contains("99.0.0"), "{quiet}");
     assert!(quiet.contains("Update:     off"), "{quiet}");
 }
+
+#[test]
+fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads_them() {
+    use serde_json::json;
+    let whole = format!("echo {} && cargo test # END-OF-COMMAND", "x".repeat(300));
+    // One session with one long shell command, uploaded: what the server was
+    // sent of the command. `cloud`: in a sandbox. `asks`: SESSIONLY_COMMANDS=on.
+    // `reads`: the server says it names activities.
+    let sent = |cloud: bool, asks: bool, reads: bool| -> (String, usize) {
+        let home = tempfile::tempdir().unwrap();
+        let server = StubServer::start();
+        if reads {
+            let ping = json!({ "ok": true, "activity": "command-activity-1" });
+            server.answer_route("GET", "/api/v1/ping", 200, &ping.to_string());
+        }
+        let with_env = |mut cmd: Command| {
+            cmd.env("SESSIONLY_URL", &server.url)
+                .env("SESSIONLY_TOKEN", "environment-token");
+            if cloud {
+                cmd.env("CLAUDE_CODE_REMOTE", "true")
+                    .env("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01probe");
+            }
+            if asks {
+                cmd.env("SESSIONLY_COMMANDS", "on");
+            }
+            cmd
+        };
+        let event =
+            |hook: &str| json!({ "session_id": "s1", "hook_event_name": hook, "prompt_id": "p1" });
+        let mut prompt = event("UserPromptSubmit");
+        prompt["prompt"] = json!("run the tests");
+        let mut ran = event("PostToolUse");
+        ran["tool_use_id"] = json!("t1");
+        ran["tool_name"] = json!("Bash");
+        ran["tool_input"] = json!({ "command": whole });
+        ran["tool_response"] = json!({ "stdout": "ok" });
+        for payload in [prompt, ran, event("Stop")] {
+            let mut cmd = with_env(sessionly(home.path()));
+            cmd.arg("capture");
+            assert_silent_success(
+                &run_with_stdin(cmd, payload.to_string().as_bytes()),
+                "capture",
+            );
+        }
+        let mut upload = with_env(sessionly(home.path()));
+        let out = upload.arg("upload").output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        let puts = server.puts();
+        assert_eq!(puts.len(), 1, "{}", stdout(out));
+        let pings = server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/api/v1/ping")
+            .count();
+        (puts[0].body.clone(), pings)
+    };
+
+    let (body, pings) = sent(true, true, true);
+    assert!(
+        body.contains("END-OF-COMMAND"),
+        "the whole command was not sent"
+    );
+    assert_eq!(pings, 1);
+    // A server that does not say it reads commands is asked, and sent none:
+    // one from before this would keep them.
+    let (body, pings) = sent(true, true, false);
+    assert!(!body.contains("END-OF-COMMAND") && !body.contains("\"command\":\"echo"));
+    assert_eq!(pings, 1);
+    // Not asked for, or on a person's own machine: none is kept, so no server is asked.
+    for (cloud, asks) in [(true, false), (false, true)] {
+        let (body, pings) = sent(cloud, asks, true);
+        assert!(
+            !body.contains("END-OF-COMMAND"),
+            "cloud {cloud}, asks {asks}"
+        );
+        assert_eq!(pings, 0, "cloud {cloud}, asks {asks}");
+    }
+}

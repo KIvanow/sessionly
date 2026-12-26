@@ -373,6 +373,44 @@ export function toolRows(
   return [...rows.values()].sort((a, b) => b.calls - a.calls);
 }
 
+/**
+ * What a session's shell commands were doing, as a model named it
+ * (`activity` on a call): how many commands each activity was in, most
+ * first, with those that failed and the time they took. A command can be in
+ * several, so the rows add up to more than `named`. `unnamed` are the shell
+ * commands with no answer: the model was not sure, or none looked. None where
+ * no command of the session was looked at.
+ */
+export function activityRows(
+  calls: readonly Pick<ToolCall, "tool" | "status" | "duration_ms" | "activity">[] | null | undefined,
+): { rows: { activity: string; commands: number; failed: number; ms: number }[]; named: number; unnamed: number; models: string[] } | null {
+  // Every agent's shell tool as the record names it, and Cursor's own where its hooks saw the call.
+  const shell = (calls ?? []).filter((call) => call.tool === "Bash" || call.tool === "Shell");
+  if (!shell.some((call) => call.activity)) return null;
+  const rows = new Map<string, { activity: string; commands: number; failed: number; ms: number }>();
+  const models = new Set<string>();
+  let named = 0;
+  for (const call of shell) {
+    const labels = call.activity?.labels;
+    if (!labels?.length) continue;
+    named += 1;
+    if (call.activity?.model) models.add(call.activity.model);
+    for (const activity of new Set(labels)) {
+      const row = rows.get(activity) ?? { activity, commands: 0, failed: 0, ms: 0 };
+      row.commands += 1;
+      if (call.status === "failed") row.failed += 1;
+      row.ms += call.duration_ms ?? 0;
+      rows.set(activity, row);
+    }
+  }
+  return {
+    rows: [...rows.values()].sort((a, b) => b.commands - a.commands || a.activity.localeCompare(b.activity)),
+    named,
+    unnamed: shell.length - named,
+    models: [...models].sort(),
+  };
+}
+
 /** "github.com/acme/web" -> "acme/web"; "~/src/thing" -> "src/thing" */
 export function repoName(repo: string | null): string {
   if (!repo) return "–";

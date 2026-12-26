@@ -13,6 +13,7 @@ import {
   type Role,
 } from "./auth.ts";
 import type { Db, OrgDb } from "./db.ts";
+import { keptActivities, mayNeedNaming, named, type Activity, type Named } from "./activity.ts";
 import { attention } from "./attention.ts";
 import { compare, COMPARE_BY, type Age } from "./compare/index.ts";
 import { exportLines } from "./export.ts";
@@ -336,6 +337,8 @@ interface CommonOptions {
   telemetry?: Telemetry | null;
   /** What the committers kept of a pull request are hashed with (SESSIONLY_HASH_KEY); none: a plain hash. */
   hashKey?: string;
+  /** What names what shell commands were doing, for sessions in the cloud (activity.ts); none: commands are not asked for, and not read. */
+  activity?: Activity | null;
   /** In place of `CHARGE_RETRIES_MS`: tests do not wait that long. */
   chargeRetriesMs?: number[];
   /** Handed what goes on after an upload was answered (its pull requests matched and charged again): tests wait for it, and so does a server that is stopping. */
@@ -468,7 +471,22 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (s.content === "local") {
       return c.json({ error: "local records are not for upload; send previews or metadata" }, 422);
     }
-    c.set("upload", upload);
+    // A whole shell command is never stored: the model is asked what it was
+    // doing, here and not in the transaction below, which holds the
+    // organisation's uploads while it runs. What was said of the session's
+    // commands before is read first, in a transaction of its own.
+    let kept = new Map<string, Named>();
+    if (mayNeedNaming(upload)) {
+      kept = await ownerDb.asOrg(c.get("principal").orgId, async (db) => {
+        const [row] = await db.query<{ calls: unknown }>(
+          `SELECT payload #> '{session,tool_calls}' AS calls FROM sessions
+           WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
+          [db.orgId, machine, source, session],
+        );
+        return keptActivities(typeof row?.calls === "string" ? JSON.parse(row.calls) : row?.calls);
+      });
+    }
+    c.set("upload", await named(upload, kept, options.activity ?? null));
     await next();
   });
   api.put("/prs", async (c, next) => {
@@ -680,7 +698,8 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   });
 
   const whoami = (p: Principal) => ({ ok: true, org: p.orgId, email: p.email, name: p.name, role: p.role });
-  api.get("/ping", (c) => c.json(whoami(c.get("principal"))));
+  // `activity`: this server names what shell commands were doing, and a collector in the cloud may send them whole.
+  api.get("/ping", (c) => c.json({ ...whoami(c.get("principal")), ...(options.activity ? { activity: options.activity.model } : {}) }));
   api.get("/me", async (c) => {
     const p = c.get("principal");
     return c.json({
