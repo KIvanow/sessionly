@@ -12,6 +12,7 @@
 import { createHash, createHmac } from "node:crypto";
 import {
   parseRepo,
+  type Activity,
   type AddedLines,
   type Cost,
   type Counts,
@@ -267,6 +268,22 @@ const subagentOf = (a: Subagent): Subagent => ({
 
 const linesOf = (l: AddedLines, rules: Rules): AddedLines => ({ path: pathShown(l.path, rules), model: l.model, hashes: (l.hashes ?? []).map(String) });
 
+/** The activities the first model names a shell command by (`docs-site/command-activity.md`). */
+const ACTIVITIES = new Set(["explore", "edit", "test", "build", "install", "git", "hosting", "run", "filesystem", "lint"]);
+
+/**
+ * What a model said a shell command was doing: of its names, the known ones
+ * only, so nothing a record was sent with in their place is shown. Not the
+ * command, which neither organisation holds.
+ */
+function activityOf(a: Activity | null | undefined): Activity | undefined {
+  if (!a || typeof a !== "object" || typeof a.model !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(a.model)) return undefined;
+  if (typeof a.confidence !== "number" || !Number.isFinite(a.confidence)) return undefined;
+  if (a.labels == null) return { labels: null, confidence: a.confidence, model: a.model };
+  if (!Array.isArray(a.labels) || !a.labels.length || !a.labels.every((l) => ACTIVITIES.has(l))) return undefined;
+  return { labels: [...a.labels], confidence: a.confidence, model: a.model };
+}
+
 // Keep relationships across imports without exposing configured names.
 // A deployment without a hash key retains the older opaque label.
 function toolOf(tool: string | undefined, key?: string): string | undefined {
@@ -338,7 +355,7 @@ export function shown(upload: Upload, rules: Rules, key?: string): Upload {
       counts: countsOf(s.counts),
       // When, and how each ended. Of what was typed, not its length even: nor a hash, which a short one is found by.
       prompts: (s.prompts ?? []).map((p) => ({ prompt_id: p.prompt_id, at: p.at, ended_at: p.ended_at, outcome: p.outcome })),
-      // Which tool, when, and how it went: not what it was given, nor what it said went wrong.
+      // Which tool, when, and how it went, and what a model said a shell command was doing: not what it was given, nor what it said went wrong.
       tool_calls: (s.tool_calls ?? []).map((t) => ({
         tool_use_id: t.tool_use_id,
         prompt_id: t.prompt_id,
@@ -354,6 +371,7 @@ export function shown(upload: Upload, rules: Rules, key?: string): Upload {
         output_bytes: t.output_bytes,
         lines_added: t.lines_added,
         lines_removed: t.lines_removed,
+        activity: activityOf(t.activity),
       })),
       files: (s.files ?? []).filter((f) => showable(f.path, rules)).map((f) => fileOf(f, rules)),
       subagents: (s.subagents ?? []).map(subagentOf),

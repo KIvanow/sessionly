@@ -105,7 +105,8 @@ nothing else:
 
 - **Kept:** who ran the session and under whose address it is filed, when, for how long, the
   agent and its models, token counts and cost, how each prompt and tool call ended and the
-  name of the tool, whether it ran in the cloud and, for one that did, on which branch, the files it read or
+  name of the tool, what a model said each shell command was doing (the
+  [activities' names](command-activity.md), never the command), whether it ran in the cloud and, for one that did, on which branch, the files it read or
   changed that are known to be in the repository (see below), and the hashes of the lines it
   added to them.
 - **Left out:** every prompt (its text, its length and its hash), the title, what a tool was

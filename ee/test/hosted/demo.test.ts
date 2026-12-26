@@ -76,7 +76,7 @@ function session(id: string, remote: string, lines: number[] = [1, 2, 3]) {
       ],
       tool_calls: [
         { tool_use_id: "t1", prompt_id: "p1", tool: "Edit", model: "claude-opus-5-5", status: "ok", file_path: "src/a.ts", input_sha256: "b".repeat(64), input_summary: "SECRET what it was given", lines_added: 3 },
-        { tool_use_id: "t2", prompt_id: "p1", tool: "Bash", status: "failed", file_path: "/home/ann/SECRET-client/.env", input_summary: "SECRET cat .env", error: "SECRET output" },
+        { tool_use_id: "t2", prompt_id: "p1", tool: "Bash", status: "failed", file_path: "/home/ann/SECRET-client/.env", input_summary: "SECRET cat .env", error: "SECRET output", activity: { labels: ["explore", "filesystem"], confidence: 0.5, model: "command-activity-1" }, command: "SECRET cat .env" },
         { tool_use_id: "t3", prompt_id: "p1", tool: "Skill", skill: "acme:code-review", status: "ok" },
         { tool_use_id: "t4", prompt_id: "p1", tool: "Skill", skill: "SECRET-team-skill", status: "ok" },
       ],
@@ -177,6 +177,14 @@ test("a session as it is shown holds nothing that was typed or run, and nothing 
   assert.deepEqual(s.prompts, [{ prompt_id: "p1", at: "2026-11-10T09:00:00Z", ended_at: "2026-11-10T09:30:00Z", outcome: "completed" }]);
   assert.deepEqual(s.tool_calls!.map((t: any) => [t.tool, t.status, t.file_path]), [["Edit", "ok", "src/a.ts"], ["Bash", "failed", null], ["Skill", "ok", null], ["Skill", "ok", null]]);
   assert.deepEqual(s.files!.map((f: any) => f.path), ["src/a.ts"]);
+  // what a model said the command was doing, and not the command
+  assert.deepEqual(s.tool_calls!.map((t: any) => t.activity ?? null), [null, { labels: ["explore", "filesystem"], confidence: 0.5, model: "command-activity-1" }, null, null]);
+  // an answer with a name that is not an activity's, or a model's name that is not one, is not shown at all
+  const odd = session("s1", REPO);
+  odd.session.tool_calls[1]!.activity = { labels: ["explore", "SECRET-name"], confidence: 0.5, model: "command-activity-1" };
+  odd.session.tool_calls[0]!.activity = { labels: null as never, confidence: 0.2, model: "SECRET model's name" };
+  odd.session.tool_calls[2]!.activity = { labels: null as never, confidence: 0.2, model: "command-activity-1" };
+  assert.deepEqual(shown(odd as never, KNOWN).session!.tool_calls!.map((t) => t.activity ?? null), [null, null, { labels: null, confidence: 0.2, model: "command-activity-1" }, null]);
   // a subagent's type may be the name of one the person made
   assert.deepEqual(s.subagents, [{ agent_id: "a1", agent_type: null, description: null, tool_calls: 4 }]);
   assert.deepEqual(s.instruction_files, ["CLAUDE.md"]);
