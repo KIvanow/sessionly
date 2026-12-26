@@ -409,9 +409,11 @@ impl Namer {
             .iter_mut()
             .filter(|c| SHELL.contains(&c.tool.as_str()))
         {
+            // One an importer cut short (OpenCode's, past 500 bytes) is not
+            // the whole command: what it ends with is what would be missed.
             let command = commands
                 .get(&call.tool_use_id)
-                .filter(|command| !command.trim().is_empty());
+                .filter(|command| !command.trim().is_empty() && !command.ends_with('…'));
             let was = kept.get(call.tool_use_id.as_str()).copied();
             match self {
                 Namer::Off => call.activity = was.cloned(),
@@ -487,17 +489,18 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
     let _ = std::fs::remove_dir_all(&new);
     // Readable only by whoever this is, as everything else kept here.
     crate::paths::create_private_dir(&new)?;
-    for file in FILES {
-        std::fs::copy(from.join(file), new.join(file))
-            .with_context(|| format!("{file} could not be copied"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if file == WORKER { 0o700 } else { 0o600 };
-            std::fs::set_permissions(new.join(file), std::fs::Permissions::from_mode(mode))?;
-        }
-    }
+    // Whatever fails from here on, nothing half made is left behind.
     let checked = (|| -> Result<String> {
+        for file in FILES {
+            std::fs::copy(from.join(file), new.join(file))
+                .with_context(|| format!("{file} could not be copied"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = if file == WORKER { 0o700 } else { 0o600 };
+                std::fs::set_permissions(new.join(file), std::fs::Permissions::from_mode(mode))?;
+            }
+        }
         let model = installed(&new).context("policy.json names no model")?;
         let why = |stop: Stop| match stop {
             Stop::Late => anyhow!("the worker did not answer in two minutes"),
@@ -595,13 +598,15 @@ mod tests {
     fn commands_are_kept_whole_only_for_a_session_in_the_cloud() {
         let commands = HashMap::from([
             ("t1".to_string(), "cargo test".to_string()),
+            // Empty, or cut short by an importer: neither is a whole command.
             ("t2".to_string(), "  ".to_string()),
+            ("t4".to_string(), "echo a long one…".to_string()),
             ("t3".to_string(), "not a shell call".to_string()),
         ]);
         let calls = || {
             let mut other = shell("t3");
             other.tool = "Read".into();
-            vec![shell("t1"), shell("t2"), other]
+            vec![shell("t1"), shell("t2"), other, shell("t4")]
         };
         let mut local = of(calls());
         Namer::Keep.name(&mut local, &commands, None);
@@ -617,7 +622,7 @@ mod tests {
             .iter()
             .map(|c| c.command.as_deref())
             .collect();
-        assert_eq!(kept, [Some("cargo test"), None, None]);
+        assert_eq!(kept, [Some("cargo test"), None, None, None]);
     }
 
     #[test]

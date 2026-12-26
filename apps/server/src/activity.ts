@@ -146,6 +146,7 @@ export function workerActivity(
   let starting: Promise<Running> | null = null;
   let failedAt: number | null = null;
   let idle: NodeJS.Timeout | null = null;
+  let asking = false;
   // One upload's commands at a time: the worker answers in the order it was asked.
   let last: Promise<unknown> = Promise.resolve();
 
@@ -162,7 +163,8 @@ export function workerActivity(
   const rest = () => {
     if (idle) clearTimeout(idle);
     idle = null;
-    if (!running) return;
+    // Not while it is being asked: a start that ends in the middle of an upload's commands must not set it going.
+    if (!running || asking) return;
     idle = setTimeout(stop, idleMs);
     idle.unref();
   };
@@ -236,6 +238,7 @@ export function workerActivity(
   };
   const ask = async (commands: string[], until: number): Promise<(Named | null)[]> => {
     const answers: (Named | null)[] = commands.map(() => null);
+    asking = true;
     if (idle) clearTimeout(idle);
     for (const [i, command] of commands.entries()) {
       if (Date.now() >= until) break;
@@ -272,6 +275,7 @@ export function workerActivity(
         answers[i] = { labels: null, confidence: 0, model };
       }
     }
+    asking = false;
     rest();
     return answers;
   };
@@ -292,20 +296,24 @@ const isNamed = (a: unknown): a is Named =>
   typeof a === "object" && a !== null && typeof (a as Named).model === "string" && typeof (a as Named).confidence === "number";
 
 /** True for an upload that brings whole commands, or is of a session in the cloud: one whose kept answers are worth reading first. */
-/**
- * True for an upload of a cloud session that has fewer prompts than the
- * server keeps of it (`prompts`): a later sandbox of a session that outlived
- * its first, which `storeUpload` does not store. Its commands are not read
- * either: nothing would be kept of what the model said.
- */
-export function wontBeStored(upload: Upload, kept: { runtime: string | null; prompts: number } | undefined): boolean {
-  const s = upload.session;
-  return kept?.runtime === "cloud" && s?.runtime?.kind === "cloud" && (s.counts?.prompts ?? 0) < Number(kept.prompts);
-}
-
 export function mayNeedNaming(upload: Upload): boolean {
   const s = upload.session;
   return s?.runtime?.kind === "cloud" || (s?.tool_calls ?? []).some((call) => typeof call?.command === "string");
+}
+
+/**
+ * An upload without its whole commands. Whatever stores an upload stores
+ * this (`storeUpload`), so that no way in keeps one.
+ */
+export function withoutCommands(upload: Upload): Upload {
+  const calls = upload.session?.tool_calls;
+  if (!Array.isArray(calls) || !calls.some((call) => call != null && typeof call === "object" && "command" in call)) return upload;
+  const stripped = calls.map((call) => {
+    if (call == null || typeof call !== "object" || !("command" in call)) return call;
+    const { command: _, ...rest } = call;
+    return rest;
+  });
+  return { ...upload, session: { ...upload.session, tool_calls: stripped } };
 }
 
 /**

@@ -446,6 +446,8 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
+      // An upload waiting for the model is answered now, its commands unnamed, and stored: the server is not kept up for it.
+      activity?.stop();
       server.close(async () => {
         // What goes on after an upload was answered (its pull requests charged and matched
         // again) is waited for: nothing would do it later for one left undone.

@@ -1957,6 +1957,7 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
         // Asked on a dry run too: what is counted is what would be sent.
         if kept_commands
             && config.upload_commands
+            && config.machine_id == crate::runtime::CLOUD_MACHINE_ID
             && *reads_commands.get_or_insert_with(|| client.reads_commands())
         {
             with_commands(&mut built, &session);

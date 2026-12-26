@@ -29,7 +29,8 @@ Two switches decide what an upload has beyond that, both off by default (a third
 - `sessionly settings --line-hashes on` sends a hash of each line an agent added, which
   [pull request](pull-requests.md) figures need.
 
-`sessionly export <session>` prints what would be sent for a session, connected or not.
+`sessionly export <session>` prints what would be sent for a session, connected or not (but
+for the whole commands of a cloud session that sends them, which it never shows).
 
 What a server does with it:
 

@@ -102,7 +102,13 @@ The server asks its model what each command was doing, keeps the answer, and **d
 the command**: it is taken out of the upload before anything is stored, at every content
 level. A command is text to the model and is never run.
 
-A session on a person's own machine never sends whole commands, whatever is set.
+**A whole command can contain anything that was run**: the contents of a file written with a
+heredoc, a token passed on the command line. With this switch on, that text is sent to the
+server and read there, though not kept. Leave it off where that must not leave the sandbox. A
+session in a repository its person stopped is not read.
+
+A session on a person's own machine never sends whole commands, whatever is set: only an
+installation that began in a cloud sandbox keeps them.
 
 [Codex's cloud tasks](codex-cloud-tasks.md) record no tool calls, so they have no commands to
 name.

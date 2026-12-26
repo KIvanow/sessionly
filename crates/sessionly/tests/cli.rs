@@ -2856,6 +2856,48 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
         );
         assert_eq!(pings, 0, "cloud {cloud}, asks {asks}");
     }
+
+    // A person's machine that looks like a cloud for a while (the platform's
+    // variable left set in a terminal) is still a person's machine: it began
+    // as one, and keeps and sends no whole command.
+    let home = tempfile::tempdir().unwrap();
+    let server = StubServer::start();
+    let ping = json!({ "ok": true, "activity": "command-activity-1" });
+    server.answer_route("GET", "/api/v1/ping", 200, &ping.to_string());
+    assert!(run(home.path(), &["settings"]).status.success());
+    let as_cloud = |mut cmd: Command| {
+        cmd.env("SESSIONLY_URL", &server.url)
+            .env("SESSIONLY_TOKEN", "a-token")
+            .env("CLAUDE_CODE_REMOTE", "true")
+            .env("SESSIONLY_COMMANDS", "on");
+        cmd
+    };
+    let mut ran = json!({ "session_id": "s1", "hook_event_name": "PostToolUse", "prompt_id": "p1",
+                          "tool_use_id": "t1", "tool_name": "Bash" });
+    ran["tool_input"] = json!({ "command": whole });
+    let mut prompt =
+        json!({ "session_id": "s1", "hook_event_name": "UserPromptSubmit", "prompt_id": "p1" });
+    prompt["prompt"] = json!("go");
+    for payload in [prompt, ran] {
+        let mut cmd = as_cloud(sessionly(home.path()));
+        cmd.arg("capture");
+        run_with_stdin(cmd, payload.to_string().as_bytes());
+    }
+    let shown = as_cloud(sessionly(home.path()))
+        .args(["show", "s1", "--json"])
+        .output()
+        .unwrap();
+    assert!(!stdout(shown).contains("END-OF-COMMAND"));
+    let out = as_cloud(sessionly(home.path()))
+        .arg("upload")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!server.puts().is_empty());
+    assert!(server
+        .puts()
+        .iter()
+        .all(|put| !put.body.contains("END-OF-COMMAND")));
 }
 
 /// Put a model in `home`'s data folder whose worker is a shell script: what

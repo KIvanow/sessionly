@@ -87,8 +87,13 @@ pub fn sync_all(
         .iter()
         .map(|source| SourceDirs::in_data_dir(&data_dir, source))
         .collect();
-    // Whole commands are kept for a server only in a cloud session's sandbox.
-    let keep = config.upload_commands && crate::runtime::in_cloud();
+    // Whole commands are kept for a server only in a cloud session's sandbox:
+    // where the platform says this is one, and this installation began as
+    // one. A person's machine that only looks like a cloud for a moment (a
+    // variable left set in a terminal) keeps none.
+    let keep = config.upload_commands
+        && crate::runtime::in_cloud()
+        && config.machine_id == crate::runtime::CLOUD_MACHINE_ID;
     let mut namer = crate::activity::Namer::new(&data_dir, keep, force, outcomes_for.waited);
     let mut report = run_with(&sources, ledger, &config.machine_id, force, &mut namer)?;
     if let Some(why) = namer.failed() {

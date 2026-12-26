@@ -111,7 +111,7 @@ sure the model was and which model it was. Nothing of the command itself.
 **Whole shell commands are a separate switch, off by default, and only for cloud sessions.**
 With `SESSIONLY_COMMANDS=on` in a cloud environment, each shell command of a session there is
 sent whole, at either level, to a server that says it names activities. The server does not
-keep it. See [What commands were doing](command-activity.md#in-a-cloud-session).
+keep it. A whole command can contain anything that was run, including file contents and secrets. See [What commands were doing](command-activity.md#in-a-cloud-session).
 
 **Line hashes are a separate switch, off by default.** `sessionly settings --line-hashes on`
 adds, per changed file and model, a hash of every line the agent added (the first 8 bytes of

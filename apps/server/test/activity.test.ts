@@ -9,6 +9,7 @@ import type { Hono } from "hono";
 import { activityFrom, workerActivity, type Activity } from "../src/activity.ts";
 import { createApp, type Env } from "../src/app.ts";
 import { DEFAULT_ORG } from "../src/auth.ts";
+import { storeUpload } from "../src/sessions.ts";
 import type { Db } from "../src/db.ts";
 import { testDb, tokenFor } from "./helpers.ts";
 
@@ -154,6 +155,46 @@ test("a later sandbox's upload that will not be stored has its commands taken ou
   assert.deepEqual((await stored("resumed")).calls.map((c) => c.tool_use_id), ["t1"]);
 });
 
+test("a repository its person stopped has its commands taken out unread, and so has someone else's session", async () => {
+  const model = firstWord();
+  const app = createApp(db, { activity: model });
+  // The person the platform names stopped the repository, from a machine of theirs.
+  const dee = await tokenFor(db, { email: "dee@example.com", role: "member" });
+  const stop = await app.request("/api/v1/repos/excluded", {
+    method: "PUT",
+    headers: { authorization: `Bearer ${dee}`, "content-type": "application/json" },
+    body: JSON.stringify({ repo: "github.com/acme/secret" }),
+  });
+  assert.equal(stop.status, 200);
+  const stopped = upload("stopped", [{ id: "t1", command: "git push # SECRET" }]);
+  (stopped.session as any).user = { name: null, email: "dee@example.com" };
+  stopped.session.repo.remote = "github.com/acme/secret";
+  for (const _ of [1, 2]) {
+    assert.deepEqual((await put(app, stopped)).body, { stored: false, excluded: true });
+  }
+  assert.deepEqual(model.asked, []);
+
+  // A session another person's machine uploaded: refused, and not read first.
+  const theirs = upload("theirs", [{ id: "t1", command: "git status" }]);
+  (theirs.session as any).user = { name: null, email: "eve@example.com" };
+  assert.equal((await put(app, theirs)).status, 200);
+  model.asked.length = 0;
+  const again = upload("theirs", [{ id: "t1", command: "git status" }, { id: "t2", command: "cargo test" }]);
+  (again.session as any).user = { name: null, email: "dee@example.com" };
+  again.session.repo.remote = "github.com/acme/web";
+  assert.equal((await put(app, again)).status, 409);
+  assert.deepEqual(model.asked, []);
+});
+
+test("whatever stores an upload stores no whole command", async () => {
+  const sent = upload("direct", [{ id: "t1", command: "git push # SECRET" }]);
+  await db.asOrg(DEFAULT_ORG, (scoped) =>
+    storeUpload(scoped, sent as never, { orgId: DEFAULT_ORG, email: "cloud@example.com", name: null, role: "env", tokenId: null, userId: null, owner: false } as never),
+  );
+  const kept = await stored("direct");
+  assert.ok(!kept.text.includes("SECRET") && !kept.text.includes('"command"'));
+});
+
 test("a server without a model says so, reads nothing and still keeps no command", async () => {
   const app = createApp(db, {});
   assert.equal((await call(app, "GET", "/ping")).body.activity, undefined);
@@ -272,7 +313,16 @@ test("a model that is slow to load is left loading by an upload that cannot wait
   });
   assert.deepEqual(await idling.name(["git"], Date.now() + 100), [null]);
   await new Promise((done) => setTimeout(done, 2_500));
-  assert.throws(() => process.kill(Number(readFileSync(pid, "utf8")), 0), "the worker was left running");
+  const started = Number(readFileSync(pid, "utf8"));
+  assert.ok(started > 0);
+  assert.throws(() => process.kill(started, 0), "the worker was left running");
+  // A start that ends in the middle of an upload's commands does not set the idle timer going: the worker is not stopped under them.
+  const busy = workerActivity("m1", fakeWorker(`await new Promise((done) => setTimeout(done, 400));\n${ANSWERING.replace("console.log(JSON.stringify(command ===", "await new Promise((done) => setTimeout(done, 250));\n  console.log(JSON.stringify(command ===")}`), dir, {
+    idleMs: 300,
+  });
+  assert.deepEqual((await busy.name(["git", "test", "lint", "edit"], soon())).map((x) => x?.labels), [["git"], ["test"], ["lint"], ["edit"]]);
+  assert.ok(busy.reads());
+  busy.stop();
   // One whose start fails after its upload gave up is given up on all the same, and said.
   const logged: unknown[][] = [];
   const error = console.error;
