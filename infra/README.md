@@ -358,8 +358,10 @@ copy while it runs, inside the copy's 1 GB, and two processor threads. Reading t
 a tenth of a second for a short command and up to a few seconds for a long one. An upload
 waits at most 15 seconds for the model; what is left is read when the session is uploaded
 next, which a cloud session is at each turn's end. A single command that takes more than 10
-seconds is left without an answer for good (an earlier model's answer for it stays), and
-three of those in a row count as the worker failing. When the worker fails (the log says why), the
+seconds is left without an answer and asked once more at the next upload, in case it was the
+worker that was slow (an earlier model's answer for it stays), and three of those in a row
+count as the worker failing. A worker given up on in the middle of a command is killed, and
+started again when next needed. When the worker fails (the log says why), the
 server stops asking for commands for five minutes, and then tries again. A new
 model goes in a new folder, named in `.env` in the old one's place: `./update.sh` starts new
 copies only when a setting or the image changes, not when a folder's files do. To stop:

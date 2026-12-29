@@ -1102,14 +1102,20 @@ fn include_repository(repo: &str) -> Result<()> {
 }
 
 fn print_settings(config: &config::Config) {
+    let from_environment = config.clone().with_environment();
     // Switched on only in the environment, and only where it is followed.
-    let whole_commands = config.clone().with_environment().upload_commands
+    let whole_commands = from_environment.upload_commands
         && config.machine_id == runtime::CLOUD_MACHINE_ID
         && runtime::in_cloud();
     println!("Machine id: {}", config.machine_id);
-    match &config.server {
-        Some(server) => println!("Server:     {}", server.url),
-        None => println!("Server:     not connected (nothing is uploaded)"),
+    // A cloud environment names its server in SESSIONLY_URL and SESSIONLY_TOKEN, and uploads go there.
+    match (&config.server, &from_environment.server) {
+        (Some(server), _) => println!("Server:     {}", server.url),
+        (None, Some(server)) => println!(
+            "Server:     {} (from SESSIONLY_URL and SESSIONLY_TOKEN)",
+            server.url
+        ),
+        (None, None) => println!("Server:     not connected (nothing is uploaded)"),
     }
     println!(
         "Uploads:    {} ({})",

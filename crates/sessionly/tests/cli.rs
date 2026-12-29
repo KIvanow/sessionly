@@ -2912,6 +2912,12 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
     );
     assert!(settings.contains("Commands:   on"), "{settings}");
     assert!(settings.contains("shell commands are, whole"), "{settings}");
+    // The server it uploads to is the environment's, and is named.
+    assert!(
+        settings
+            .contains("Server:     http://127.0.0.1:9 (from SESSIONLY_URL and SESSIONLY_TOKEN)"),
+        "{settings}"
+    );
 
     // A person's machine that looks like a cloud for a while (the platform's
     // variable left set in a terminal) is still a person's machine: it began

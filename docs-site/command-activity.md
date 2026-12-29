@@ -49,7 +49,7 @@ like a cost or a line count.
   4,000 to 8,000 characters, a large heredoc for instance) is not read, and has an activity with
   no labels and a confidence of 0: the model was never tried on one that long. One of more than
   64 KiB is not asked about at all, and has no activity; a cloud sandbox does not send it. A command the server's worker takes more than 10
-  seconds over is kept the same way.
+  seconds over is kept the same way, and asked about once more when its session is uploaded next.
 
 `confidence` is how sure the model was of exactly that set. It is on the model's own scale:
 an answer is given from about 0.35 up, and the surest are near 0.6. With no labels it is how

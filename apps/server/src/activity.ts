@@ -153,16 +153,22 @@ interface Timing {
 /** What an activity's name looks like, for a model whose policy does not list them. */
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
-/** Answers given for a command that took longer than one may: none, kept so that it is not asked again, and never in place of an answer given before. */
+/** Answers given for a command that took longer than one may: none, kept so that the command is asked only once more, and never in place of an answer given before. */
 const LATE = new WeakSet<Named>();
 
 /**
- * The calls a model took too long over that keep an earlier model's answer,
- * while this server runs: not asked again by that model. By a hash of the
- * session, the call and the model, and never the command.
+ * The calls not asked again by a model while this server runs: one it took
+ * too long over that keeps an earlier model's answer, and one asked once more
+ * after an answer of its own without labels or confidence (it did not read
+ * the command, or not in time). By a hash of the session, the call and the
+ * model, and never the command.
  */
-const TOO_SLOW = new Set<string>();
-const tooSlowKey = (upload: Upload, toolUseId: string, model: string) => {
+const NOT_AGAIN = new Set<string>();
+const notAgain = (key: string) => {
+  if (NOT_AGAIN.size >= 10_000) NOT_AGAIN.clear();
+  NOT_AGAIN.add(key);
+};
+const callKey = (upload: Upload, toolUseId: string, model: string) => {
   const s = upload.session;
   return createHash("sha256")
     .update(JSON.stringify([s?.machine_id, s?.source, s?.session_id, toolUseId, model]))
@@ -200,8 +206,9 @@ export function workerActivity(
   // One upload's commands at a time: the worker answers in the order it was asked.
   let last: Promise<unknown> = Promise.resolve();
 
-  const end = (it: Running | null) => {
-    it?.child.kill();
+  // SIGKILL for a worker given up on while it was asked: one that hangs may not heed a request to stop, and would keep its memory beside the next.
+  const end = (it: Running | null, signal: NodeJS.Signals = "SIGTERM") => {
+    it?.child.kill(signal);
     if (running === it) running = null;
   };
   const sleep = () => {
@@ -269,7 +276,7 @@ export function workerActivity(
       // The folder's files are read anew at each start; the name was read once. Answers kept under one model's name must be that model's.
       if (loaded !== model) throw new Error(`the worker is not ${model}: its first line was ${first.value.slice(0, 200)}`);
     } catch (err) {
-      child.kill();
+      child.kill("SIGKILL");
       throw err instanceof Late ? new Error(`the model was not loaded in ${Math.round(loadMs / 1000)} seconds`) : err;
     } finally {
       if (loading === child) loading = null;
@@ -351,14 +358,14 @@ export function workerActivity(
         answers[i] = { labels, confidence, model };
       } catch (err) {
         // Whatever it says from here on would be taken for the next command's answer: it is stopped, and started again when next asked.
-        end(it);
+        end(it, "SIGKILL");
         if (!(err instanceof Late)) {
           failed(err);
           break;
         }
         // The upload's time is up: the command is asked again with the next upload.
         if (own > until) break;
-        // The command's own time is up: it has no answer, and is not asked again.
+        // The command's own time is up: it has no answer, and is asked once more with the session's next upload (`named`).
         answers[i] = late();
         // One worker too slow for every command (a server short of processor time) is not asked again for a while, and is said.
         if (++slow >= SLOW_IN_A_ROW) {
@@ -387,6 +394,8 @@ export function workerActivity(
 type Call = NonNullable<NonNullable<Upload["session"]>["tool_calls"]>[number];
 const isNamed = (a: unknown): a is Named =>
   typeof a === "object" && a !== null && typeof (a as Named).model === "string" && typeof (a as Named).confidence === "number";
+/** The answer stored for a command the model took too long over: no labels, and a confidence of 0. */
+const unread = (a: Named | undefined) => a !== undefined && a.labels === null && a.confidence === 0;
 
 /** True for an upload that brings whole commands, or is of a session in the cloud: one whose kept answers are worth reading first. */
 export function mayNeedNaming(upload: Upload): boolean {
@@ -423,15 +432,18 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
   if (!Array.isArray(calls)) return upload;
   // Only a cloud session's commands are read: one from a person's own machine has none to send, and one that does all the same is not kept either.
   const reads = activity !== null && upload.session?.runtime?.kind === "cloud";
-  const asked: { at: number; command: string }[] = [];
+  const asked: { at: number; command: string; again: boolean }[] = [];
   const out: Call[] = calls.map((call, at) => {
     if (call == null || typeof call !== "object") return call;
     const { command, ...rest } = call;
     const was = typeof call.tool_use_id === "string" ? kept.get(call.tool_use_id) : undefined;
     // What the collector's own model said is what it sent.
     if (isNamed(call.activity)) return rest;
-    const tried = reads && was && TOO_SLOW.has(tooSlowKey(upload, call.tool_use_id!, activity.model));
-    if (reads && !tried && typeof command === "string" && command.trim() && was?.model !== activity.model) asked.push({ at, command });
+    const tried = reads && was && NOT_AGAIN.has(callKey(upload, call.tool_use_id!, activity.model));
+    // An answer of this model stands, but for one without labels or confidence, which is asked once more: it may not have been read in time
+    // because of the worker, and not the command.
+    const stands = was?.model === activity?.model && !unread(was);
+    if (reads && !tried && typeof command === "string" && command.trim() && !stands) asked.push({ at, command, again: unread(was) });
     return was ? { ...rest, activity: was } : rest;
   });
   if (activity && asked.length) {
@@ -439,14 +451,16 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
     const distinct = [...new Set(asked.map((a) => a.command))];
     const answers = await activity.name(distinct, until);
     const said = new Map(distinct.map((command, i) => [command, answers[i] ?? null]));
-    for (const { at, command } of asked) {
+    for (const { at, command, again } of asked) {
       const answer = said.get(command);
+      // Not reached in the upload's time: asked with the next.
       if (!answer) continue;
-      // A command that took too long has no answer to put in place of one given before, and is not asked again meanwhile.
       const call = out[at] as Call;
+      // Asked once more, and answered: not again.
+      if (again) notAgain(callKey(upload, call.tool_use_id!, answer.model));
+      // A command that took too long has no answer to put in place of one given before, and is not asked again meanwhile.
       if (LATE.has(answer) && isNamed(call.activity)) {
-        if (TOO_SLOW.size >= 10_000) TOO_SLOW.clear();
-        TOO_SLOW.add(tooSlowKey(upload, call.tool_use_id!, answer.model));
+        notAgain(callKey(upload, call.tool_use_id!, answer.model));
         continue;
       }
       out[at] = { ...call, activity: answer };

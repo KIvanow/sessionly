@@ -215,9 +215,13 @@ test("a command too slow for a new model keeps what an earlier model said of it"
     assert.deepEqual(calls[0].activity, { labels: ["hang"], confidence: 0.9, model: "m0" });
     // One with nothing said of it before is kept as asked, without an answer.
     assert.deepEqual(calls[1].activity, { labels: null, confidence: 0, model: "m1" });
-    // Not asked again: the next upload does not wait for it.
+    // The one without an answer is asked once more, and is slow again; then neither is asked: the third upload does not wait for them.
+    // (A command answered between them: three slow ones in a row would be the worker failing.)
+    const again = [{ id: "t1", command: "hang on" }, { id: "t3", command: "git" }, { id: "t2", command: "hang up" }];
+    assert.equal((await put(createApp(db, { activity: slow }), upload("slow", again))).status, 200);
+    assert.deepEqual((await stored("slow")).calls[2].activity, { labels: null, confidence: 0, model: "m1" });
     const started = Date.now();
-    assert.equal((await put(createApp(db, { activity: slow }), upload("slow", [{ id: "t1", command: "hang on" }, { id: "t2", command: "hang up" }]))).status, 200);
+    assert.equal((await put(createApp(db, { activity: slow }), upload("slow", again))).status, 200);
     assert.ok(Date.now() - started < 300, `${Date.now() - started} ms`);
     assert.deepEqual((await stored("slow")).calls[0].activity.model, "m0");
     assert.ok(slow.reads());
@@ -314,7 +318,7 @@ test("the worker is asked one command a line, and a failure leaves commands unna
   } finally {
     hanging.stop();
   }
-  // A command that takes longer than any one command may has no answer, for good; the rest are still asked.
+  // A command that takes longer than any one command may has no answer; the rest are still asked.
   const slow = workerActivity("m1", fakeWorker(HANGING), dir, { commandMs: 300 });
   try {
     assert.deepEqual(await slow.name(["git", "hang", "test"], soon()), [
@@ -354,6 +358,56 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(calls[1].activity, undefined);
     assert.equal(calls[2].activity, undefined);
     assert.ok(!(await stored("slow-b")).text.includes("SECRET"));
+    // The session that had it slow is asked again with its next upload: the worker was slow then, and not the command.
+    assert.equal((await put(app, upload("slow-a", [{ id: "t1", command: "git status" }]))).status, 200);
+    assert.deepEqual((await stored("slow-a")).calls[0].activity, { labels: ["git"], confidence: 0.5, model: "m1" });
+  } finally {
+    model.stop();
+  }
+});
+
+test("a command the model would not read is asked once more, and not with every upload", async () => {
+  const asked: string[] = [];
+  // Too long to read: no labels, and a confidence of 0, at once.
+  const declining: Activity = {
+    model: "m1",
+    reads: () => true,
+    async name(commands) {
+      asked.push(...commands);
+      return commands.map(() => ({ labels: null, confidence: 0, model: "m1" }));
+    },
+    stop() {},
+  };
+  const app = createApp(db, { activity: declining });
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await put(app, upload("declined", [{ id: "t1", command: "a very long heredoc" }]))).status, 200);
+    assert.deepEqual((await stored("declined")).calls[0].activity, { labels: null, confidence: 0, model: "m1" });
+  }
+  assert.equal(asked.length, 2);
+});
+
+test("a command too slow twice is not asked a third time, and a worker that will not stop is killed", async () => {
+  const asked = join(dir, "asked-slow");
+  const pids = join(dir, "pids-slow");
+  writeFileSync(asked, "");
+  writeFileSync(pids, "");
+  // Heeds no request to stop, as a worker that hangs may not.
+  const stubborn = fakeWorker(`import { appendFileSync } from "node:fs";
+process.on("SIGTERM", () => {});
+appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n");
+${ANSWERING.replace('if (command === "die") process.exit(1);', `appendFileSync(${JSON.stringify(asked)}, "x"); if (command === "hang") await new Promise(() => setInterval(() => {}, 1000));`)}`);
+  const model = workerActivity("m1", stubborn, dir, { commandMs: 300 });
+  try {
+    const app = createApp(db, { activity: model });
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await put(app, upload("slow-twice", [{ id: "t1", command: "hang" }]))).status, 200);
+      assert.deepEqual((await stored("slow-twice")).calls[0].activity, { labels: null, confidence: 0, model: "m1" });
+    }
+    assert.equal(readFileSync(asked, "utf8"), "xx");
+    await new Promise((done) => setTimeout(done, 300));
+    for (const pid of readFileSync(pids, "utf8").trim().split("\n").map(Number)) {
+      assert.throws(() => process.kill(pid, 0), `the worker ${pid} given up on was left running`);
+    }
   } finally {
     model.stop();
   }
