@@ -79,6 +79,13 @@
                 and <code>sessionly export</code> prints exactly what would be sent.
               </li>
               <li>
+                <strong>Whole shell commands, from cloud sandboxes only</strong>
+                (<code>SESSIONLY_COMMANDS=on</code>): the server reads each command to name what it
+                was doing (such as <code>test</code> or <code>git</code>), keeps the name and
+                discards the command. It is not stored, logged or shown. A command can contain
+                anything typed on a command line, including file contents or a secret.
+              </li>
+              <li>
                 The capture hook only observes. It cannot block or change an agent's session, and
                 it never opens the sign-in files of Cursor, Grok, Codex or OpenCode.
               </li>

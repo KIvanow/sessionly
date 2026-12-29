@@ -69,7 +69,9 @@ since.
 - **A ledger, not marks in your repo.** Nothing is written into your commits: no notes, no
   trailers. Pull requests are matched to sessions by hashes of the lines, on your server.
 - **Private by default.** Capture, parsing and redaction happen locally. Uploads are opt-in, the
-  default upload has no text from prompts, commands or files, and source code is never sent.
+  default upload has no text from prompts, commands or files, and source code is never sent from
+  your machine. One switch, for cloud sandboxes only and off by default, sends whole shell
+  commands for the server to read and discard.
 
 ## Install
 

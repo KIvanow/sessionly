@@ -64,7 +64,9 @@ services:
       replicas: ${SESSIONLY_REPLICAS:-2}
       resources:
         limits:
-          memory: 768M
+          # The model's worker, when it runs, is about 350 MB of this, beside
+          # Node's heap (about 400 MB at most here).
+          memory: 1G
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 10s

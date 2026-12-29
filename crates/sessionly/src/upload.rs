@@ -612,6 +612,44 @@ pub fn build(
     })
 }
 
+/// Whether whole shell commands of `session` are sent to a server that
+/// reads them: kept in a cloud sandbox that asked for that (see `activity`).
+fn may_send_commands(config: &Config, session: &Session) -> bool {
+    config.upload_commands
+        && config.machine_id == crate::runtime::CLOUD_MACHINE_ID
+        && session.tool_calls.iter().any(|call| call.command.is_some())
+}
+
+/// What `export` prints of a session, by the saved settings: what an upload
+/// would send, whole commands and all. Those are asked for only in the
+/// environment (`SESSIONLY_COMMANDS`), so whether they are sent is read
+/// there, and they are shown when the server named is one that reads them,
+/// or when none is named: they would be sent to one that does.
+pub fn exported(
+    ledger: &Ledger,
+    session: &Session,
+    config: &Config,
+    content: Content,
+) -> Result<Upload> {
+    let sending = config.clone().with_environment();
+    let mut payload = build(
+        ledger,
+        session,
+        content,
+        config.upload_line_hashes,
+        config.outcomes,
+    )?;
+    if may_send_commands(&sending, session)
+        && sending
+            .server
+            .as_ref()
+            .is_none_or(|server| Client::new(server).reads_commands())
+    {
+        with_commands(&mut payload, session);
+    }
+    Ok(payload)
+}
+
 /// Put the whole shell commands of `session` into what is sent of it: for a
 /// server that names their activity and does not keep them (see `activity`).
 fn with_commands(payload: &mut Upload, session: &Session) {
@@ -1953,11 +1991,8 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
             config.upload_line_hashes,
             true,
         )?;
-        let kept_commands = session.tool_calls.iter().any(|call| call.command.is_some());
         // Asked on a dry run too: what is counted is what would be sent.
-        if kept_commands
-            && config.upload_commands
-            && config.machine_id == crate::runtime::CLOUD_MACHINE_ID
+        if may_send_commands(config, &session)
             && *reads_commands.get_or_insert_with(|| client.reads_commands())
         {
             with_commands(&mut built, &session);

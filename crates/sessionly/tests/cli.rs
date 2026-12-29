@@ -2833,6 +2833,15 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
             .iter()
             .filter(|r| r.path == "/api/v1/ping")
             .count();
+        // `export` prints what was sent: the whole command exactly when it was.
+        let mut export = with_env(sessionly(home.path()));
+        let shown = export.args(["export", "s1"]).output().unwrap();
+        assert!(shown.status.success(), "{}", stderr(&shown));
+        assert_eq!(
+            stdout(shown).contains("END-OF-COMMAND"),
+            puts[0].body.contains("END-OF-COMMAND"),
+            "cloud {cloud}, asks {asks}, reads {reads}"
+        );
         (puts[0].body.clone(), pings)
     };
 

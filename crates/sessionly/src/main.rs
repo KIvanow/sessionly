@@ -911,12 +911,11 @@ fn run(command: Command) -> Result<()> {
             let record = ledger
                 .get(&session)?
                 .with_context(|| format!("no session matching \"{session}\" in the ledger"))?;
-            let payload = upload::build(
+            let payload = upload::exported(
                 &ledger,
                 &record,
+                &config,
                 content.unwrap_or(config.upload_content),
-                config.upload_line_hashes,
-                config.outcomes,
             )?;
             println!("{}", serde_json::to_string_pretty(&payload)?);
         }

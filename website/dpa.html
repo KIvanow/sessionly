@@ -90,8 +90,9 @@
                 runs the published code, at DigitalOcean in Frankfurt, Germany (Annex III).
               </li>
               <li>
-                Full prompts, file contents, command output and source code are never uploaded.
-                What is stored is a record of each session, by default without any text, with the
+                Full prompts, file contents, command output and source code are never stored.
+                Whole shell commands are uploaded only from cloud sandboxes that switch it on, and
+                are read and not kept. What is stored is a record of each session, by default without any text, with the
                 security measures in Annex II.
               </li>
               <li>
@@ -235,7 +236,8 @@
             their commits as states and counts; the
             Hosted Service stores both, matches them, and shows totals and individual sessions to
             the people in your org whose tokens allow it. Full prompts, file contents, command
-            output and source code are never uploaded.
+            output and source code are never stored. Whole shell commands are uploaded only from
+            cloud sandboxes that switch it on, and are read and not kept.
           </p>
 
           <h2 id="s4">4. My obligations as processor</h2>
@@ -628,9 +630,14 @@
           <h3>Categories of personal data</h3>
           <ul>
             <li>
-              <strong>Never uploaded:</strong> full prompts, the agent's replies, file contents,
-              the output of commands, source code, and absolute paths under a home directory. They
-              stay on the engineer's machine.
+              <strong>Never uploaded:</strong> full prompts, the agent's replies, the output of
+              commands, and absolute paths under a home directory. They stay on the engineer's
+              machine.
+            </li>
+            <li>
+              <strong>Read and not kept:</strong> whole shell commands, only from a cloud sandbox
+              whose environment switches this on. They may contain any personal data typed on a
+              command line, including file contents or source code.
             </li>
             <li>
               <strong>Session records (always):</strong> a random machine identifier; the agent,
@@ -761,6 +768,10 @@
               <code>metadata</code>, removes all text from prompts, commands, search patterns,
               URLs, errors and titles, and all content hashes. Previews and line hashes are each a
               separate, deliberate switch on the machine.
+            </li>
+            <li>
+              Whole shell commands are accepted only from cloud sandboxes, are removed from the
+              record before it is stored, and are never written to logs.
             </li>
             <li>
               <code>sessionly export</code> prints the exact payload for any session, so an

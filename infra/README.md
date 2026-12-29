@@ -349,7 +349,7 @@ keeps the names and never the command.
 
 The worker that runs the model is in the image. Each copy of the server starts its own when
 an upload first brings a command, and stops it ten minutes after the last: about 350 MB a
-copy while it runs, inside the copy's 768 MB, and two processor threads. Reading takes about
+copy while it runs, inside the copy's 1 GB, and two processor threads. Reading takes about
 a tenth of a second for a short command and up to a few seconds for a long one. An upload
 waits at most 15 seconds for the model; what is left is read when the session is uploaded
 next, which a cloud session is at each turn's end. A single command that takes more than 10
