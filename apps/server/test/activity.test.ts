@@ -328,6 +328,37 @@ test("the worker is asked one command a line, and a failure leaves commands unna
   }
 });
 
+test("a command too slow once is still asked in other sessions, and a worker's labels must be the model's activities", async () => {
+  const marker = join(dir, "slow-once");
+  // Slow the first time it is started only, and calls each command by its first word.
+  const once = fakeWorker(`import { existsSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const first = !existsSync(${JSON.stringify(marker)});
+writeFileSync(${JSON.stringify(marker)}, "x");
+console.log(JSON.stringify({ model: "m1" }));
+for await (const line of createInterface({ input: process.stdin })) {
+  const command = JSON.parse(line);
+  if (first) await new Promise((done) => setTimeout(done, 2000));
+  const word = command.split(" ")[0];
+  console.log(JSON.stringify({ labels: word === "say" ? [command] : [word], confidence: 0.5 }));
+}`);
+  const model = workerActivity("m1", once, dir, { commandMs: 300, names: ["git", "test"] });
+  try {
+    const app = createApp(db, { activity: model });
+    assert.equal((await put(app, upload("slow-a", [{ id: "t1", command: "git status" }]))).status, 200);
+    assert.deepEqual((await stored("slow-a")).calls[0].activity, { labels: null, confidence: 0, model: "m1" });
+    assert.equal((await put(app, upload("slow-b", [{ id: "t1", command: "git status" }, { id: "t2", command: "say SECRET" }, { id: "t3", command: "ls -la" }]))).status, 200);
+    const calls = (await stored("slow-b")).calls;
+    assert.deepEqual(calls[0].activity, { labels: ["git"], confidence: 0.5, model: "m1" });
+    // What the worker said back of a command, and a name the model does not have, are no answer.
+    assert.equal(calls[1].activity, undefined);
+    assert.equal(calls[2].activity, undefined);
+    assert.ok(!(await stored("slow-b")).text.includes("SECRET"));
+  } finally {
+    model.stop();
+  }
+});
+
 test("a worker too slow for every command is taken for failed, and said", async () => {
   const logged: unknown[][] = [];
   const error = console.error;
@@ -377,7 +408,7 @@ test("a worker is given only PATH of the server's environment, and what it write
   const worker = fakeWorker(
     ANSWERING.replace(
       "console.log(JSON.stringify(command ===",
-      'if (command === "env") { console.log(JSON.stringify({ labels: [process.env.SESSIONLY_TEST_SECRET ?? "none"], confidence: 0.9 })); continue; }\n  if (command.startsWith("curl")) { process.stderr.write(`panicked at ${command}`); process.exit(3); }\n  if (command.startsWith("echo")) { console.log(command); continue; }\n  console.log(JSON.stringify(command ===',
+      'if (command === "env") { const allowed = ["PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SystemRoot", "SESSIONLY_ONNXRUNTIME"]; console.log(JSON.stringify({ labels: [Object.keys(process.env).every((k) => allowed.includes(k)) ? "none" : "more"], confidence: 0.9 })); continue; }\n  if (command.startsWith("curl")) { process.stderr.write(`panicked at ${command}`); process.exit(3); }\n  if (command.startsWith("echo")) { console.log(command); continue; }\n  console.log(JSON.stringify(command ===',
     ),
   );
   const telling = activityFrom({ ...process.env, SESSIONLY_TEST_SECRET: "the database's address", SESSIONLY_ACTIVITY_DIR: folder, SESSIONLY_ACTIVITY_WORKER: worker })!;

@@ -781,8 +781,9 @@
               separate, deliberate switch on the machine.
             </li>
             <li>
-              Whole shell commands are accepted only from cloud sandboxes, are removed from the
-              record before it is stored, and are never written to logs.
+              Whole shell commands are sent only from cloud sandboxes, are read only for sessions
+              that ran in one, are removed from the record before it is stored, and are never
+              written to logs.
             </li>
             <li>
               <code>sessionly export</code> prints the exact payload for any session, so an

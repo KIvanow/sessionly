@@ -377,6 +377,23 @@ const OUTCOME_TOTALS: &str = "
             max(checkpoint = '30d' AND revert_commits > 0 AND NOT relanded) AS o_reverted_30d
      FROM outcome_checkpoints GROUP BY session_id) o";
 
+/// Give the shell calls of `session` that have no answer the one `other`
+/// has for the same call.
+fn keep_answers(session: &mut Session, other: &Session) {
+    let kept: std::collections::HashMap<&str, &crate::session::Activity> = other
+        .tool_calls
+        .iter()
+        .filter_map(|call| Some((call.tool_use_id.as_str(), call.activity.as_ref()?)))
+        .collect();
+    for call in session
+        .tool_calls
+        .iter_mut()
+        .filter(|c| c.activity.is_none())
+    {
+        call.activity = kept.get(call.tool_use_id.as_str()).map(|a| (*a).clone());
+    }
+}
+
 /// A session as it is kept, and when it was: what a sync rebuilding it
 /// starts from (`Ledger::kept`).
 pub struct Kept {
@@ -761,9 +778,10 @@ impl Ledger {
     }
 
     /// `upsert_with`, unless the session was stored again since it was read
-    /// as `read` (None: it was not there). Another sync built it meanwhile,
-    /// while this one waited for the model: what it stored is left, and is
-    /// as new as this or is rebuilt at the next sync. False when left.
+    /// as `read` (None: it was not there) from as much of its capture as
+    /// this or more: another sync built it meanwhile, while this one waited
+    /// for the model, and what it stored is left. One built from less is
+    /// replaced, keeping what it was told of its commands. False when left.
     pub fn upsert_unless_changed(
         &mut self,
         s: &Session,
@@ -793,16 +811,39 @@ impl Ledger {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let merged;
+        let mut s = s;
         if let Some(since) = unless_changed_since {
-            let now: Option<String> = tx
+            let now: Option<(String, u64, u64, String)> = tx
                 .query_row(
-                    "SELECT synced_at FROM sessions WHERE session_id = ?1",
+                    "SELECT synced_at, raw_bytes, transcript_bytes, record FROM sessions
+                     WHERE session_id = ?1",
                     [&s.session_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            if now.as_deref() != since {
-                return Ok(false);
+            match now {
+                Some((at, ..)) if Some(at.as_str()) == since => {}
+                // Not there when read, and not there now.
+                None if since.is_none() => {}
+                // Taken away meanwhile: it stays away.
+                None => return Ok(false),
+                // Stored again meanwhile. The build from more of what was
+                // captured is the newer: this one only if it is, and with what
+                // the other was told of its commands.
+                Some((_, raw, transcript, record)) => {
+                    let newer =
+                        built_from.raw_bytes > raw || built_from.transcript_bytes > transcript;
+                    if !newer {
+                        return Ok(false);
+                    }
+                    let mut own = s.clone();
+                    if let Ok(other) = serde_json::from_str::<Session>(&record) {
+                        keep_answers(&mut own, &other);
+                    }
+                    merged = own;
+                    s = &merged;
+                }
             }
         }
         tx.execute(
@@ -1917,6 +1958,12 @@ mod tests {
         let (_dir, mut ledger) = open();
         let fp = fingerprint(1);
         let none = BTreeSet::new();
+        // Not there when read, nor when written: written.
+        let read = ledger.kept("new").unwrap();
+        assert!(ledger
+            .upsert_unless_changed(&session("new"), &fp, &[], &none, read.as_ref())
+            .unwrap());
+        assert!(ledger.kept("new").unwrap().is_some());
         // Not there when read, and there when written: another sync stored it.
         let read = ledger.kept("s1").unwrap();
         ledger.upsert(&session("s1"), &fingerprint(2), &[]).unwrap();
@@ -1941,12 +1988,50 @@ mod tests {
                 .as_deref(),
             Some("rebuilt")
         );
-        // Written since: left.
+        // Written since, from as much: left.
         let stale = ledger.kept("s1").unwrap();
         ledger.upsert(&session("s1"), &fp, &[]).unwrap();
         assert!(!ledger
             .upsert_unless_changed(&newer, &fp, &[], &none, stale.as_ref())
             .unwrap());
+        // Written since from less of the capture: this, the newer, replaces
+        // it, with what that one was told of a command.
+        let read = ledger.kept("s1").unwrap();
+        let mut older = session("s1");
+        older.tool_calls = vec![crate::session::ToolCall {
+            tool_use_id: "t1".into(),
+            tool: "Bash".into(),
+            activity: Some(crate::session::Activity {
+                labels: Some(vec!["git".into()]),
+                confidence: 0.5,
+                model: "m1".into(),
+            }),
+            ..Default::default()
+        }];
+        ledger.upsert(&older, &fingerprint(1), &[]).unwrap();
+        let mut grown = session("s1");
+        grown.title = Some("grown".into());
+        grown.tool_calls = vec![
+            crate::session::ToolCall {
+                tool_use_id: "t1".into(),
+                tool: "Bash".into(),
+                ..Default::default()
+            },
+            crate::session::ToolCall {
+                tool_use_id: "t2".into(),
+                tool: "Bash".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(ledger
+            .upsert_unless_changed(&grown, &fingerprint(5), &[], &none, read.as_ref())
+            .unwrap());
+        let now = ledger.kept("s1").unwrap().unwrap().session.unwrap();
+        assert_eq!(now.title.as_deref(), Some("grown"));
+        assert_eq!(
+            now.tool_calls[0].activity.as_ref().unwrap().labels,
+            Some(vec!["git".to_string()])
+        );
     }
 
     #[test]

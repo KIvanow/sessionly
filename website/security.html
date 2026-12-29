@@ -144,7 +144,8 @@
             </li>
             <li>
               <strong>The ledger</strong>: one record per session in a local SQLite file, also
-              0600. A record holds metadata and short previews, not content: for a prompt, its
+              0600. A record holds metadata and short previews, not content (but for a cloud
+              sandbox that sends whole shell commands, which keeps them in its ledger): for a prompt, its
               length, SHA-256 and first 200 characters; for a tool call, its tool, status,
               duration, file path, a hash of its input, the size of its output and a one-line
               summary.
@@ -202,7 +203,9 @@
             session; GitHub sees the address it comes from.
             <code>sessionly settings --update-check off</code> stops it, and the capture hooks
             never ask. It sends no telemetry. The other commands that reach
-            the network are <code>sessionly update</code>, which downloads a release from GitHub,
+            the network are <code>sessionly export</code>, which asks the server named whether it
+            reads whole shell commands when <code>SESSIONLY_COMMANDS=on</code> and there are any,
+            <code>sessionly update</code>, which downloads a release from GitHub,
             and <code>sessionly install --repo</code>, which reads a release's checksums from
             GitHub unless you give it a file; both work without a connection too. Once connected, before a record is uploaded:
           </p>
@@ -493,6 +496,13 @@
               <strong>A preview can contain a secret.</strong> The first 200 characters of a
               prompt or a shell command are whatever was typed. They are kept in the local ledger,
               and uploaded if previews are on. Sessionly does not scan for secrets.
+            </li>
+            <li>
+              <strong>A whole shell command can contain anything.</strong> With
+              <code>SESSIONLY_COMMANDS=on</code> in a cloud sandbox, each command is sent as it was
+              run, heredocs and tokens on the command line included. The server reads it and does
+              not keep it, but it does see it. Leave the switch off where that must not leave the
+              sandbox.
             </li>
             <li>
               <strong>Paths and hashes still say something.</strong> A relative path names files

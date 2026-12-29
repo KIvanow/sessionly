@@ -16,6 +16,7 @@
 // An answer is a model's and can be wrong. Sessions from a person's own
 // machine arrive with theirs already, from the same model there.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, constants, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -90,12 +91,15 @@ export function activityFrom(env: NodeJS.ProcessEnv, say: (line: string) => void
     return null;
   };
   let model: unknown;
+  let activities: unknown;
   try {
-    model = JSON.parse(readFileSync(join(dir, "policy.json"), "utf8")).model;
+    ({ model, activities } = JSON.parse(readFileSync(join(dir, "policy.json"), "utf8")));
   } catch {
     return not("policy.json cannot be read");
   }
   if (typeof model !== "string" || !model) return not("policy.json names no model");
+  // What the model may say a command was doing: nothing else a worker writes is kept.
+  const names = Array.isArray(activities) ? activities.map((a) => a?.name).filter((n): n is string => typeof n === "string" && n !== "") : [];
   // Each as the worker will need it: there, and readable by whoever the server runs as.
   for (const file of [join(dir, "model.onnx"), join(dir, "tokenizer.json"), library]) {
     try {
@@ -117,7 +121,7 @@ export function activityFrom(env: NodeJS.ProcessEnv, say: (line: string) => void
   const workerEnv: NodeJS.ProcessEnv = { PATH: env.PATH ?? "" };
   for (const name of ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SystemRoot"]) if (env[name]) workerEnv[name] = env[name];
   if (env.SESSIONLY_ONNXRUNTIME?.trim()) workerEnv.SESSIONLY_ONNXRUNTIME = library;
-  return workerActivity(model, worker, dir, { env: workerEnv });
+  return workerActivity(model, worker, dir, { env: workerEnv, ...(names.length ? { names } : {}) });
 }
 
 /** That the time there was ran out while the worker was waited for. */
@@ -142,18 +146,38 @@ interface Timing {
   leastMs?: number;
   /** The worker's environment: by default only PATH. */
   env?: NodeJS.ProcessEnv;
+  /** The activities the model names (its policy's): an answer with any other is none. Without, any short lowercase word. */
+  names?: readonly string[];
 }
+
+/** What an activity's name looks like, for a model whose policy does not list them. */
+const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /** Answers given for a command that took longer than one may: none, kept so that it is not asked again, and never in place of an answer given before. */
 const LATE = new WeakSet<Named>();
+
+/**
+ * The calls a model took too long over that keep an earlier model's answer,
+ * while this server runs: not asked again by that model. By a hash of the
+ * session, the call and the model, and never the command.
+ */
+const TOO_SLOW = new Set<string>();
+const tooSlowKey = (upload: Upload, toolUseId: string, model: string) => {
+  const s = upload.session;
+  return createHash("sha256")
+    .update(JSON.stringify([s?.machine_id, s?.source, s?.session_id, toolUseId, model]))
+    .digest("base64url");
+};
 
 /** The model as a worker process: one line in, one line out, one command at a time. */
 export function workerActivity(
   model: string,
   worker: string,
   dir: string,
-  { idleMs = IDLE_MS, againMs = AGAIN_MS, loadMs = LOAD_MS, commandMs = COMMAND_MS, leastMs = LEAST_MS, env = { PATH: process.env.PATH ?? "" } }: Timing = {},
+  { idleMs = IDLE_MS, againMs = AGAIN_MS, loadMs = LOAD_MS, commandMs = COMMAND_MS, leastMs = LEAST_MS, env = { PATH: process.env.PATH ?? "" }, names }: Timing = {},
 ): Activity {
+  const known = names ? new Set(names) : null;
+  const isName = (label: unknown): label is string => typeof label === "string" && (known ? known.has(label) : NAME.test(label));
   interface Running {
     child: ChildProcessWithoutNullStreams;
     lines: AsyncIterator<string>;
@@ -173,8 +197,6 @@ export function workerActivity(
   let loading: ChildProcessWithoutNullStreams | null = null;
   // Commands in a row that each took longer than one may.
   let slow = 0;
-  // The commands that took longer than one may, while this server runs: not asked again, though an earlier model's answer for one is kept.
-  const tooSlow = new Set<string>();
   // One upload's commands at a time: the worker answers in the order it was asked.
   let last: Promise<unknown> = Promise.resolve();
 
@@ -295,10 +317,6 @@ export function workerActivity(
     asking = true;
     if (idle) clearTimeout(idle);
     for (const [i, command] of commands.entries()) {
-      if (tooSlow.has(command)) {
-        answers[i] = late();
-        continue;
-      }
       if (stopped || Date.now() >= until) break;
       if (!running && !starting && failedAt !== null && Date.now() - failedAt < againMs) break;
       let it: Running;
@@ -322,12 +340,15 @@ export function workerActivity(
           // Not what the line was: it may be the command.
           throw new Error("the worker wrote a line that is not JSON");
         }
+        // It answered: whatever it says, it is not too slow.
+        slow = 0;
         // One command it could not read is left without an answer; the rest are still asked.
         if (answer.error !== undefined) continue;
-        const labels = Array.isArray(answer.labels) && answer.labels.every((l) => typeof l === "string") ? (answer.labels as string[]) : null;
+        // Labels that are not the model's activities (a worker that says back what it was given) are no answer.
+        if (answer.labels != null && !(Array.isArray(answer.labels) && answer.labels.length > 0 && answer.labels.every(isName))) continue;
+        const labels = answer.labels == null ? null : (answer.labels as string[]);
         const confidence = typeof answer.confidence === "number" ? Math.round(answer.confidence * 1e4) / 1e4 : 0;
         answers[i] = { labels, confidence, model };
-        slow = 0;
       } catch (err) {
         // Whatever it says from here on would be taken for the next command's answer: it is stopped, and started again when next asked.
         end(it);
@@ -338,8 +359,6 @@ export function workerActivity(
         // The upload's time is up: the command is asked again with the next upload.
         if (own > until) break;
         // The command's own time is up: it has no answer, and is not asked again.
-        if (tooSlow.size >= 10_000) tooSlow.clear();
-        tooSlow.add(command);
         answers[i] = late();
         // One worker too slow for every command (a server short of processor time) is not asked again for a while, and is said.
         if (++slow >= SLOW_IN_A_ROW) {
@@ -411,7 +430,8 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
     const was = typeof call.tool_use_id === "string" ? kept.get(call.tool_use_id) : undefined;
     // What the collector's own model said is what it sent.
     if (isNamed(call.activity)) return rest;
-    if (reads && typeof command === "string" && command.trim() && was?.model !== activity.model) asked.push({ at, command });
+    const tried = reads && was && TOO_SLOW.has(tooSlowKey(upload, call.tool_use_id!, activity.model));
+    if (reads && !tried && typeof command === "string" && command.trim() && was?.model !== activity.model) asked.push({ at, command });
     return was ? { ...rest, activity: was } : rest;
   });
   if (activity && asked.length) {
@@ -421,9 +441,15 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
     const said = new Map(distinct.map((command, i) => [command, answers[i] ?? null]));
     for (const { at, command } of asked) {
       const answer = said.get(command);
-      // A command that took too long has no answer to put in place of one given before.
-      if (!answer || (LATE.has(answer) && isNamed((out[at] as Call | undefined)?.activity))) continue;
-      out[at] = { ...out[at]!, activity: answer };
+      if (!answer) continue;
+      // A command that took too long has no answer to put in place of one given before, and is not asked again meanwhile.
+      const call = out[at] as Call;
+      if (LATE.has(answer) && isNamed(call.activity)) {
+        if (TOO_SLOW.size >= 10_000) TOO_SLOW.clear();
+        TOO_SLOW.add(tooSlowKey(upload, call.tool_use_id!, answer.model));
+        continue;
+      }
+      out[at] = { ...call, activity: answer };
     }
   }
   return { ...upload, session: { ...upload.session, tool_calls: out } };

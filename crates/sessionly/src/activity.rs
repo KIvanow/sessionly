@@ -738,6 +738,28 @@ done"#;
 
     #[cfg(unix)]
     #[test]
+    fn a_command_longer_than_the_worker_reads_is_not_asked_on_a_machine_either() {
+        let (_dir, local) = scripted(
+            "echo '{\"model\":\"m1\"}'\nwhile read -r line; do echo '{\"labels\":[\"git\"],\"confidence\":0.5}'; done",
+            None,
+        );
+        let mut namer = Namer::Local(Box::new(local));
+        let commands = HashMap::from([
+            ("t1".to_string(), "x".repeat(MOST_BYTES + 1)),
+            ("t2".to_string(), "git status".to_string()),
+        ]);
+        let mut session = of(vec![shell("t1"), shell("t2")]);
+        namer.name(&mut session, &commands, None);
+        assert_eq!(session.tool_calls[0].activity, None);
+        assert!(session.tool_calls[1].activity.is_some());
+        let Namer::Local(local) = &namer else {
+            unreachable!()
+        };
+        assert_eq!(local.answers.len(), 1, "the long one was asked");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_command_the_worker_cannot_read_leaves_the_next_to_be_asked() {
         let picky = r#"echo '{"model":"m1"}'
 while read -r line; do

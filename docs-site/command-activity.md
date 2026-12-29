@@ -48,7 +48,7 @@ like a cost or a line count.
 - **Very long commands are not read.** A command of more than about 1,900 tokens (roughly
   4,000 to 8,000 characters, a large heredoc for instance) is not read, and has an activity with
   no labels and a confidence of 0: the model was never tried on one that long. One of more than
-  64 KiB is not even sent from a cloud sandbox. A command the server's worker takes more than 10
+  64 KiB is not asked about at all, and has no activity; a cloud sandbox does not send it. A command the server's worker takes more than 10
   seconds over is kept the same way.
 
 `confidence` is how sure the model was of exactly that set. It is on the model's own scale:

@@ -50,10 +50,8 @@ docker compose up -d
 ```
 
 It listens on port 8080 of the machine; `SESSIONLY_PORT` names another. The compose file hands
-the container the admin's address and token, the two page-count settings, the four
-`SESSIONLY_DEMO_*` settings (see
-[Server configuration](server-configuration.md#showing-a-repository-in-another-organisation))
-and, mounted read-only, the folder `SESSIONLY_ACTIVITY_DIR` names (see
+the container the admin's address and token, the two page-count settings and, mounted
+read-only, the folder `SESSIONLY_ACTIVITY_DIR` names (see
 [Server configuration](server-configuration.md#settings); it has to be readable by everyone,
 since the server runs as a user of its own),
 from the environment or from a `.env` file beside it. Other

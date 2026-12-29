@@ -348,7 +348,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
             What each shell command was doing, as a model read it ({activities.models.join(", ") || "none answered"}): a reading, which can be
             wrong, and not a measurement. A command can be in several rows. {count(activities.named)} of{" "}
             {counted(activities.named + activities.unnamed, "command")} named
-            {activities.unnamed > 0 && `; the other ${count(activities.unnamed)} have no answer: the model was not sure of them, or was not asked`}.
+            {activities.unnamed > 0 && `; the other ${count(activities.unnamed)} have no answer: the model was not sure of them, did not read them, or was not asked`}.
           </p>
           {activities.rows.length > 0 && (
             <div className="scroll">

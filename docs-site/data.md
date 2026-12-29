@@ -21,7 +21,8 @@ There are three forms of a session, each made from the one before:
    patterns, errors or titles.
 
 What a shell command was doing, where [a model on the machine](command-activity.md) said, is
-sent too: the names of its activities, never the command.
+sent too: what it said (the names of the activities, how sure it was and the model's name), never
+the command.
 
 Two switches decide what an upload has beyond that, both off by default. A third,
 `SESSIONLY_COMMANDS`, is for [cloud sessions](command-activity.md#in-a-cloud-session) only, and
