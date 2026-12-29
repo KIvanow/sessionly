@@ -15,7 +15,9 @@ is no admin of everything.
 ## What you need
 
 - **A machine with Docker**, reachable on ports 80 and 443. 2 vCPU and 4 GB is plenty to
-  start with; the server is two small Node processes.
+  start with; the server is two small Node processes (each with a model of about 350 MB beside
+  it while it names [what shell commands were doing](#what-shell-commands-were-doing), if you
+  set that up).
 - **A domain name** pointing at it, for example `app.example.com`. Caddy gets its certificate
   from Let's Encrypt on the first start, which needs the DNS to be right already.
 - **A managed Postgres**, version 16 or later, in the same region, with a database and a user
@@ -353,7 +355,8 @@ copy while it runs, inside the copy's 1 GB, and two processor threads. Reading t
 a tenth of a second for a short command and up to a few seconds for a long one. An upload
 waits at most 15 seconds for the model; what is left is read when the session is uploaded
 next, which a cloud session is at each turn's end. A single command that takes more than 10
-seconds is left without an answer for good. When the worker fails (the log says why), the
+seconds is left without an answer for good (an earlier model's answer for it stays), and
+three of those in a row count as the worker failing. When the worker fails (the log says why), the
 server stops asking for commands for five minutes, and then tries again. A new
 model goes in a new folder, named in `.env` in the old one's place: `./update.sh` starts new
 copies only when a setting or the image changes, not when a folder's files do. To stop:

@@ -2866,6 +2866,34 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
         assert_eq!(pings, 0, "cloud {cloud}, asks {asks}");
     }
 
+    // A server that cannot be asked: `export` says that the commands are left out.
+    let home = tempfile::tempdir().unwrap();
+    let mut ran = json!({ "session_id": "s1", "hook_event_name": "PostToolUse", "prompt_id": "p1",
+                          "tool_use_id": "t1", "tool_name": "Bash" });
+    ran["tool_input"] = json!({ "command": whole });
+    let away = |mut cmd: Command| {
+        cmd.env("SESSIONLY_URL", "http://127.0.0.1:9")
+            .env("SESSIONLY_TOKEN", "a-token")
+            .env("CLAUDE_CODE_REMOTE", "true")
+            .env("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01away")
+            .env("SESSIONLY_COMMANDS", "on");
+        cmd
+    };
+    let mut cmd = away(sessionly(home.path()));
+    cmd.arg("capture");
+    run_with_stdin(cmd, ran.to_string().as_bytes());
+    let shown = away(sessionly(home.path()))
+        .args(["export", "s1"])
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    assert!(!stdout(shown.clone()).contains("END-OF-COMMAND"));
+    assert!(
+        stderr(&shown).contains("could not be asked whether it reads whole shell commands"),
+        "{}",
+        stderr(&shown)
+    );
+
     // A person's machine that looks like a cloud for a while (the platform's
     // variable left set in a terminal) is still a person's machine: it began
     // as one, and keeps and sends no whole command.

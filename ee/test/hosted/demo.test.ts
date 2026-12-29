@@ -184,6 +184,7 @@ test("a session as it is shown holds nothing that was typed or run, and nothing 
   odd.session.tool_calls[1]!.activity = { labels: ["explore", "SECRET-name"], confidence: 0.5, model: "command-activity-1" };
   odd.session.tool_calls[0]!.activity = { labels: null as never, confidence: 0.2, model: "SECRET model's name" };
   odd.session.tool_calls[2]!.activity = { labels: null as never, confidence: 0.2, model: "command-activity-1" };
+  odd.session.tool_calls[3]!.activity = { labels: ["git"], confidence: 0.4, model: "acme-merger-commands" };
   assert.deepEqual(shown(odd as never, KNOWN).session!.tool_calls!.map((t) => t.activity ?? null), [null, null, { labels: null, confidence: 0.2, model: "command-activity-1" }, null]);
   // a subagent's type may be the name of one the person made
   assert.deepEqual(s.subagents, [{ agent_id: "a1", agent_type: null, description: null, tool_calls: 4 }]);

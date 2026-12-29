@@ -624,13 +624,15 @@ fn may_send_commands(config: &Config, session: &Session) -> bool {
 /// would send, whole commands and all. Those are asked for only in the
 /// environment (`SESSIONLY_COMMANDS`), so whether they are sent is read
 /// there, and they are shown when the server named is one that reads them,
-/// or when none is named: they would be sent to one that does.
+/// or when none is named: they would be sent to one that does. With it, a
+/// warning when the server could not be asked: they are left out, and an
+/// upload sends them once it says it reads them.
 pub fn exported(
     ledger: &Ledger,
     session: &Session,
     config: &Config,
     content: Content,
-) -> Result<Upload> {
+) -> Result<(Upload, Option<String>)> {
     let sending = config.clone().with_environment();
     let mut payload = build(
         ledger,
@@ -639,15 +641,26 @@ pub fn exported(
         config.upload_line_hashes,
         config.outcomes,
     )?;
-    if may_send_commands(&sending, session)
-        && sending
-            .server
-            .as_ref()
-            .is_none_or(|server| Client::new(server).reads_commands())
-    {
-        with_commands(&mut payload, session);
+    let mut warning = None;
+    if may_send_commands(&sending, session) {
+        let reads = match &sending.server {
+            None => true,
+            Some(server) => Client::new(server)
+                .says_it_reads_commands()
+                .unwrap_or_else(|err| {
+                    warning = Some(format!(
+                        "{} could not be asked whether it reads whole shell commands ({}): \
+                         they are left out here, and an upload sends them once it says it does",
+                        server.url, err
+                    ));
+                    false
+                }),
+        };
+        if reads {
+            with_commands(&mut payload, session);
+        }
     }
-    Ok(payload)
+    Ok((payload, warning))
 }
 
 /// Put the whole shell commands of `session` into what is sent of it: for a
@@ -957,6 +970,28 @@ mod tests {
             .collect();
         assert_eq!(whole[0], Some("cargo test --all # SECRET"));
         assert!(whole[1..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn whole_commands_are_sent_only_from_a_cloud_installation_that_asked() {
+        let mut session = local_record();
+        session.tool_calls[0].command = Some("cargo test".into());
+        let mut config = Config {
+            upload_commands: true,
+            machine_id: crate::runtime::CLOUD_MACHINE_ID.into(),
+            ..Config::default()
+        };
+        assert!(may_send_commands(&config, &session));
+        // A person's machine, though the record holds one.
+        config.machine_id = "laptop-1".into();
+        assert!(!may_send_commands(&config, &session));
+        config.machine_id = crate::runtime::CLOUD_MACHINE_ID.into();
+        config.upload_commands = false;
+        assert!(!may_send_commands(&config, &session));
+        // Nothing to send.
+        config.upload_commands = true;
+        session.tool_calls[0].command = None;
+        assert!(!may_send_commands(&config, &session));
     }
 
     #[test]
@@ -1665,7 +1700,12 @@ impl Client {
     /// whole, and does not keep them. One that does not say so is never
     /// sent one: a server from before this would keep it.
     pub fn reads_commands(&self) -> bool {
-        self.get("/api/v1/ping").is_ok_and(|said| {
+        self.says_it_reads_commands().unwrap_or(false)
+    }
+
+    /// `reads_commands`, or why the server could not be asked.
+    pub fn says_it_reads_commands(&self) -> Result<bool, SendError> {
+        self.get("/api/v1/ping").map(|said| {
             said["activity"]
                 .as_str()
                 .is_some_and(|model| !model.is_empty())

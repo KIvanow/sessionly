@@ -15,7 +15,7 @@ sessionly export <session> --content previews  # the same, with previews kept
 sessionly schema upload                        # its JSON Schema
 ```
 
-`export` goes by the saved settings. Where `SESSIONLY_CONTENT`, `SESSIONLY_LINE_HASHES` or
+`export` goes by the saved settings (whole commands aside: below). Where `SESSIONLY_CONTENT`, `SESSIONLY_LINE_HASHES` or
 `SESSIONLY_OUTCOMES` is set in the environment, as in a [cloud sandbox](cloud-sessions.md), an upload follows those
 instead, and `export --content` shows that level. `SESSIONLY_OUTCOMES` also decides whether a
 command reads the history at all. With `SESSIONLY_COMMANDS=on` in a cloud sandbox an upload also

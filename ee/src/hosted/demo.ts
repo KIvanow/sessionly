@@ -273,11 +273,12 @@ const ACTIVITIES = new Set(["explore", "edit", "test", "build", "install", "git"
 
 /**
  * What a model said a shell command was doing: of its names, the known ones
- * only, so nothing a record was sent with in their place is shown. Not the
- * command, which neither organisation holds.
+ * only, so nothing a record was sent with in their place is shown; and of
+ * models, the published ones (`command-activity-1`), as a team's own may be
+ * named for what it is for. Not the command, which neither organisation holds.
  */
 function activityOf(a: Activity | null | undefined): Activity | undefined {
-  if (!a || typeof a !== "object" || typeof a.model !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(a.model)) return undefined;
+  if (!a || typeof a !== "object" || typeof a.model !== "string" || !/^command-activity-\d{1,4}$/.test(a.model)) return undefined;
   if (typeof a.confidence !== "number" || !Number.isFinite(a.confidence)) return undefined;
   if (a.labels == null) return { labels: null, confidence: a.confidence, model: a.model };
   if (!Array.isArray(a.labels) || !a.labels.length || !a.labels.every((l) => ACTIVITIES.has(l))) return undefined;

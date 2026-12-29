@@ -481,6 +481,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (mayNeedNaming(upload)) {
       const row = await ownerDb.asOrg(c.get("principal").orgId, async (db) => {
         // An upload that will not be stored has its commands taken out unread: a repository its person stopped, above all.
+        // Stopped by now, that is: one stopped while its commands are being read is refused when it is stored, the commands already read.
         if (await wouldRefuse(db, upload, c.get("principal"))) return null;
         const [row] = await db.query<{ calls: unknown }>(
           `SELECT payload #> '{session,tool_calls}' AS calls FROM sessions
@@ -581,11 +582,13 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     const stored = c.get("stored");
     const spent = c.get("spent");
     if (c.res.status !== 200 || (!spent && !stored)) return;
+    // Not `c`, which holds the body as it was sent, whole commands and all, for as long as this goes on (tries again included).
+    const orgId = c.get("principal").orgId;
     // What fails (a report held the organisation's lines for too long) is tried again, later each
     // time: a session's last upload is followed by no other that would charge it.
     const charging = async (key: NonNullable<typeof spent>, tries: number[]): Promise<void> => {
       try {
-        await ownerDb.asOrg(c.get("principal").orgId, (db) => chargeSession(db, key));
+        await ownerDb.asOrg(orgId, (db) => chargeSession(db, key));
       } catch (err) {
         failed(err);
         const [wait, ...rest] = tries;
@@ -598,9 +601,9 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
       if (spent) await charging(spent, options.chargeRetriesMs ?? CHARGE_RETRIES_MS);
       if (!stored) return;
       try {
-        for (const { repo, number } of await ownerDb.asOrg(c.get("principal").orgId, (db) => pullsAddedTo(db, stored, options.hashKey))) {
+        for (const { repo, number } of await ownerDb.asOrg(orgId, (db) => pullsAddedTo(db, stored, options.hashKey))) {
           try {
-            await ownerDb.asOrg(c.get("principal").orgId, (db) => rematchPull(db, repo, number, options.hashKey, { uploaded: true }));
+            await ownerDb.asOrg(orgId, (db) => rematchPull(db, repo, number, options.hashKey, { uploaded: true }));
           } catch (err) {
             failed(err);
           }

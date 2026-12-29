@@ -184,6 +184,40 @@ test("a repository its person stopped has its commands taken out unread, and so 
   again.session.repo.remote = "github.com/acme/web";
   assert.equal((await put(app, again)).status, 409);
   assert.deepEqual(model.asked, []);
+
+  // The person the platform names was removed from the organisation.
+  await db.asOrg(DEFAULT_ORG, (tx) =>
+    tx.query(`INSERT INTO users (id, org_id, email, role, removed_at) VALUES ('u_fay', $1, 'fay@example.com', 'member', now())`, [tx.orgId]),
+  );
+  const gone = upload("gone", [{ id: "t1", command: "git push # SECRET" }]);
+  (gone.session as any).user = { name: null, email: "fay@example.com" };
+  const refused = await put(app, gone);
+  assert.ok(refused.status >= 400 && refused.status < 500, JSON.stringify(refused));
+  assert.deepEqual(model.asked, []);
+});
+
+test("the same command run twice in an upload is asked about once, and both have the answer", async () => {
+  const model = firstWord();
+  const app = createApp(db, { activity: model });
+  const twice = upload("twice", [{ id: "t1", command: "npm test" }, { id: "t2", command: "npm test" }, { id: "t3", command: "git status" }]);
+  assert.equal((await put(app, twice)).status, 200);
+  assert.deepEqual(model.asked, ["npm test", "git status"]);
+  assert.deepEqual((await stored("twice")).calls.map((c) => c.activity?.labels ?? null), [["npm"], ["npm"], ["git"]]);
+});
+
+test("a command too slow for a new model keeps what an earlier model said of it", async () => {
+  const earlier = firstWord("m0");
+  assert.equal((await put(createApp(db, { activity: earlier }), upload("slow", [{ id: "t1", command: "hang on" }]))).status, 200);
+  const slow = workerActivity("m1", fakeWorker(HANGING.replace('if (command === "hang")', 'if (command.startsWith("hang"))')), dir, { commandMs: 300 });
+  try {
+    assert.equal((await put(createApp(db, { activity: slow }), upload("slow", [{ id: "t1", command: "hang on" }, { id: "t2", command: "hang up" }]))).status, 200);
+    const calls = (await stored("slow")).calls;
+    assert.deepEqual(calls[0].activity, { labels: ["hang"], confidence: 0.9, model: "m0" });
+    // One with nothing said of it before is kept as asked, without an answer.
+    assert.deepEqual(calls[1].activity, { labels: null, confidence: 0, model: "m1" });
+  } finally {
+    slow.stop();
+  }
 });
 
 test("whatever stores an upload stores no whole command", async () => {
@@ -285,6 +319,60 @@ test("the worker is asked one command a line, and a failure leaves commands unna
     assert.ok(slow.reads());
   } finally {
     slow.stop();
+  }
+});
+
+test("a worker too slow for every command is taken for failed, and said", async () => {
+  const logged: unknown[][] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => logged.push(args);
+  const slow = workerActivity("m1", fakeWorker(HANGING.replace('if (command === "hang")', 'if (command.startsWith("hang"))')), dir, { commandMs: 200 });
+  try {
+    const answers = await slow.name(["hang 1", "hang 2", "hang 3", "git"], Date.now() + 10_000);
+    assert.deepEqual(answers.map((a) => a && a.confidence), [0, 0, 0, null]);
+    assert.ok(!slow.reads());
+    assert.ok(logged.some((line) => String(line[1]).includes("3 commands in a row")), JSON.stringify(logged));
+  } finally {
+    console.error = error;
+    slow.stop();
+  }
+});
+
+test("stopping stops a worker that is still loading, lets the upload waiting for it go, and starts none after", async () => {
+  const pid = join(dir, "loading-pid");
+  const starts = join(dir, "loading-starts");
+  const loading = workerActivity(
+    "m1",
+    fakeWorker(`import { appendFileSync, writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pid)}, String(process.pid));\nappendFileSync(${JSON.stringify(starts)}, "x");\nawait new Promise((done) => setTimeout(done, 3000));\n${ANSWERING}`),
+    dir,
+  );
+  const started = Date.now();
+  const waiting = loading.name(["git"], Date.now() + 10_000);
+  await new Promise((done) => setTimeout(done, 300));
+  loading.stop();
+  assert.deepEqual(await waiting, [null]);
+  assert.ok(Date.now() - started < 2_500, "the upload waited for the model all the same");
+  await new Promise((done) => setTimeout(done, 300));
+  assert.throws(() => process.kill(Number(readFileSync(pid, "utf8")), 0), "the loading worker was left running");
+  assert.deepEqual(await loading.name(["git"], Date.now() + 10_000), [null]);
+  assert.equal(readFileSync(starts, "utf8"), "x");
+});
+
+test("a worker is given only PATH of the server's environment, and what it writes once asked is not logged", async () => {
+  process.env.SESSIONLY_TEST_SECRET = "the database's address";
+  const logged: unknown[][] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => logged.push(args);
+  const telling = workerActivity("m1", fakeWorker(ANSWERING.replace("console.log(JSON.stringify(command ===", 'if (command === "env") { console.log(JSON.stringify({ labels: [process.env.SESSIONLY_TEST_SECRET ?? "none"], confidence: 0.9 })); continue; }\n  if (command.startsWith("curl")) { process.stderr.write(`panicked at ${command}`); process.exit(3); }\n  console.log(JSON.stringify(command ===')), dir);
+  try {
+    assert.deepEqual((await telling.name(["env"], Date.now() + 10_000))[0]?.labels, ["none"]);
+    assert.deepEqual(await telling.name(["curl -H 'Authorization: Bearer SECRET'"], Date.now() + 10_000), [null]);
+    assert.ok(!JSON.stringify(logged).includes("SECRET"), JSON.stringify(logged));
+    assert.ok(logged.some((line) => String(line[1]).includes("exit code 3")), JSON.stringify(logged));
+  } finally {
+    console.error = error;
+    delete process.env.SESSIONLY_TEST_SECRET;
+    telling.stop();
   }
 });
 

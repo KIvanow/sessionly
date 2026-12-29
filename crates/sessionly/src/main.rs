@@ -911,12 +911,15 @@ fn run(command: Command) -> Result<()> {
             let record = ledger
                 .get(&session)?
                 .with_context(|| format!("no session matching \"{session}\" in the ledger"))?;
-            let payload = upload::exported(
+            let (payload, warning) = upload::exported(
                 &ledger,
                 &record,
                 &config,
                 content.unwrap_or(config.upload_content),
             )?;
+            if let Some(warning) = warning {
+                eprintln!("warning: {warning}");
+            }
             println!("{}", serde_json::to_string_pretty(&payload)?);
         }
         Command::Schema { which } => print!(
@@ -1099,6 +1102,9 @@ fn include_repository(repo: &str) -> Result<()> {
 }
 
 fn print_settings(config: &config::Config) {
+    // Switched on only in the environment, and only where it is followed.
+    let whole_commands = config.clone().with_environment().upload_commands
+        && config.machine_id == runtime::CLOUD_MACHINE_ID;
     println!("Machine id: {}", config.machine_id);
     match &config.server {
         Some(server) => println!("Server:     {}", server.url),
@@ -1110,6 +1116,8 @@ fn print_settings(config: &config::Config) {
         match config.upload_content {
             session::Content::Previews =>
                 "200-character previews of prompts, commands and errors are sent",
+            _ if whole_commands =>
+                "no text from prompts or output is sent; shell commands are, whole (below)",
             _ => "no text from prompts, commands or output is sent",
         }
     );
@@ -1121,7 +1129,7 @@ fn print_settings(config: &config::Config) {
             "off"
         }
     );
-    if config.upload_commands {
+    if whole_commands {
         println!(
             "Commands:   on (in a cloud session, shell commands go whole to a server that names \
              what each was doing and does not keep them)"

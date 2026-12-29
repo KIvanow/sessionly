@@ -99,6 +99,8 @@ These are run by the agents, not by you:
 
 The six that name a server and what is sent to it are meant for a
 [cloud environment](cloud-sessions.md), and are followed by `upload`, `exclude`, `include` and
-the automatic sync. `export`, `status` and `settings` show the saved settings.
+the automatic sync. `export`, `status` and `settings` show the saved settings, but for
+`SESSIONLY_COMMANDS`, which is only ever set in the environment: they show that it is on, and
+`export` shows the whole commands it would send (asking the server named, as an upload does).
 `SESSIONLY_OUTCOMES` also decides whether the history is read, by every command that brings the
 ledger up to date first (`sync`, `list`, `show`, `export`, …).

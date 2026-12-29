@@ -377,6 +377,14 @@ const OUTCOME_TOTALS: &str = "
             max(checkpoint = '30d' AND revert_commits > 0 AND NOT relanded) AS o_reverted_30d
      FROM outcome_checkpoints GROUP BY session_id) o";
 
+/// A session as it is kept, and when it was: what a sync rebuilding it
+/// starts from (`Ledger::kept`).
+pub struct Kept {
+    /// None for a record that cannot be read.
+    pub session: Option<Session>,
+    pub synced_at: String,
+}
+
 /// What a stored session was built from, used to skip unchanged sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fingerprint {
@@ -740,6 +748,7 @@ impl Ledger {
 
     /// `upsert`, with the other worktrees of its repository its paths are
     /// in (see `worktrees`).
+    #[cfg(test)]
     pub fn upsert_with(
         &mut self,
         s: &Session,
@@ -747,7 +756,55 @@ impl Ledger {
         added_lines: &[FileLines],
         worktrees: &BTreeSet<crate::worktrees::Top>,
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        self.write(s, built_from, added_lines, worktrees, None)
+            .map(|_| ())
+    }
+
+    /// `upsert_with`, unless the session was stored again since it was read
+    /// as `read` (None: it was not there). Another sync built it meanwhile,
+    /// while this one waited for the model: what it stored is left, and is
+    /// as new as this or is rebuilt at the next sync. False when left.
+    pub fn upsert_unless_changed(
+        &mut self,
+        s: &Session,
+        built_from: &Fingerprint,
+        added_lines: &[FileLines],
+        worktrees: &BTreeSet<crate::worktrees::Top>,
+        read: Option<&Kept>,
+    ) -> Result<bool> {
+        self.write(
+            s,
+            built_from,
+            added_lines,
+            worktrees,
+            Some(read.map(|kept| kept.synced_at.as_str())),
+        )
+    }
+
+    fn write(
+        &mut self,
+        s: &Session,
+        built_from: &Fingerprint,
+        added_lines: &[FileLines],
+        worktrees: &BTreeSet<crate::worktrees::Top>,
+        unless_changed_since: Option<Option<&str>>,
+    ) -> Result<bool> {
+        // Taken for writing at once: what is checked below is still so when it is written.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(since) = unless_changed_since {
+            let now: Option<String> = tx
+                .query_row(
+                    "SELECT synced_at FROM sessions WHERE session_id = ?1",
+                    [&s.session_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if now.as_deref() != since {
+                return Ok(false);
+            }
+        }
         tx.execute(
             "DELETE FROM sessions WHERE session_id = ?1",
             [&s.session_id],
@@ -873,24 +930,26 @@ impl Ledger {
             params![s.session_id, s.ended_at.map(|t| t.to_rfc3339())],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// The session with exactly this id, as a sync looks for the one it is
-    /// rebuilding: an id that others begin with is no reason to fail.
-    pub fn exact(&self, session_id: &str) -> Result<Option<Session>> {
-        let record: Option<String> = self
+    /// rebuilding: an id that others begin with is no reason to fail. A
+    /// record that cannot be read is none (the rebuild replaces it); a
+    /// ledger that cannot be read is an error.
+    pub fn kept(&self, session_id: &str) -> Result<Option<Kept>> {
+        let row: Option<(String, String)> = self
             .conn
             .query_row(
-                "SELECT record FROM sessions WHERE session_id = ?1",
+                "SELECT record, synced_at FROM sessions WHERE session_id = ?1",
                 [session_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(match record {
-            Some(record) => Some(serde_json::from_str(&record)?),
-            None => None,
-        })
+        Ok(row.map(|(record, synced_at)| Kept {
+            session: serde_json::from_str(&record).ok(),
+            synced_at,
+        }))
     }
 
     /// Look a session up by id or unique id prefix.
@@ -1847,9 +1906,47 @@ mod tests {
             ledger.upsert(&session(id), &fingerprint(1), &[]).unwrap();
         }
         // A prefix of several is no session, and no failure, to a sync: only to someone who typed it.
-        assert_eq!(ledger.exact("a").unwrap(), None);
+        assert!(ledger.kept("a").unwrap().is_none());
         assert!(ledger.get("a").is_err());
-        assert_eq!(ledger.exact("a1").unwrap().unwrap().session_id, "a1");
+        let kept = ledger.kept("a1").unwrap().unwrap();
+        assert_eq!(kept.session.unwrap().session_id, "a1");
+    }
+
+    #[test]
+    fn a_session_stored_again_while_it_was_rebuilt_is_left_as_it_is() {
+        let (_dir, mut ledger) = open();
+        let fp = fingerprint(1);
+        let none = BTreeSet::new();
+        // Not there when read, and there when written: another sync stored it.
+        let read = ledger.kept("s1").unwrap();
+        ledger.upsert(&session("s1"), &fingerprint(2), &[]).unwrap();
+        assert!(!ledger
+            .upsert_unless_changed(&session("s1"), &fp, &[], &none, read.as_ref())
+            .unwrap());
+        // As it was read: written.
+        let read = ledger.kept("s1").unwrap();
+        let mut newer = session("s1");
+        newer.title = Some("rebuilt".into());
+        assert!(ledger
+            .upsert_unless_changed(&newer, &fp, &[], &none, read.as_ref())
+            .unwrap());
+        assert_eq!(
+            ledger
+                .kept("s1")
+                .unwrap()
+                .unwrap()
+                .session
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("rebuilt")
+        );
+        // Written since: left.
+        let stale = ledger.kept("s1").unwrap();
+        ledger.upsert(&session("s1"), &fp, &[]).unwrap();
+        assert!(!ledger
+            .upsert_unless_changed(&newer, &fp, &[], &none, stale.as_ref())
+            .unwrap());
     }
 
     #[test]

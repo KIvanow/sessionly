@@ -147,7 +147,8 @@ fn pipe_signal(ignored: bool) {
 
 impl Worker {
     /// Start it, and wait no longer than `wait` for the model to be loaded.
-    fn start(dir: &Path, wait: Duration) -> Result<Worker, Stop> {
+    /// It must be `model`: answers are kept under that name.
+    fn start(dir: &Path, model: &str, wait: Duration) -> Result<Worker, Stop> {
         let failed = |what: &str| Stop::Failed(what.to_string());
         let mut child = Command::new(dir.join(WORKER))
             .arg(dir)
@@ -201,9 +202,18 @@ impl Worker {
             said,
             could_not_read: None,
         };
-        // Its first line, once the model is loaded.
-        match worker.line(wait) {
-            Ok(_) => Ok(worker),
+        // Its first line, once the model is loaded: which model it is. The
+        // folder may have been replaced since its name was read.
+        match worker
+            .line(wait)
+            .and_then(|first| match first["model"].as_str() {
+                Some(loaded) if loaded == model => Ok(()),
+                _ => Err(Stop::Failed(format!(
+                    "the worker is not {model}: its first line was {}",
+                    first.to_string().chars().take(200).collect::<String>()
+                ))),
+            }) {
+            Ok(()) => Ok(worker),
             Err(Stop::Late) => Err(Stop::Late),
             Err(Stop::Failed(what)) => {
                 // Gone, and it said why as it went; or still there and saying
@@ -323,7 +333,7 @@ impl Local {
             return None;
         }
         if self.worker.is_none() {
-            match Worker::start(&self.dir, self.left()) {
+            match Worker::start(&self.dir, &self.model, self.left()) {
                 Ok(worker) => self.worker = Some(worker),
                 Err(stop) => {
                     self.stopped(stop);
@@ -438,24 +448,6 @@ impl Namer {
     }
 }
 
-/// Give the shell commands of `session` that have no answer the one kept
-/// meanwhile (`now`, the session as it is in the ledger): another sync may
-/// have stored answers while this one waited for the model.
-pub fn keep_answers(session: &mut Session, now: &Session) {
-    let kept: HashMap<&str, &Activity> = now
-        .tool_calls
-        .iter()
-        .filter_map(|call| Some((call.tool_use_id.as_str(), call.activity.as_ref()?)))
-        .collect();
-    for call in session
-        .tool_calls
-        .iter_mut()
-        .filter(|c| c.activity.is_none())
-    {
-        call.activity = kept.get(call.tool_use_id.as_str()).map(|a| (*a).clone());
-    }
-}
-
 /// The whole command of each shell call in a capture's events, by tool call.
 pub fn commands(events: &[Value]) -> HashMap<String, String> {
     let mut found = HashMap::new();
@@ -506,7 +498,7 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
             Stop::Late => anyhow!("the worker did not answer in two minutes"),
             Stop::Failed(why) => anyhow!(why),
         };
-        let mut worker = Worker::start(&new, STALLED).map_err(why)?;
+        let mut worker = Worker::start(&new, &model, STALLED).map_err(why)?;
         let said = worker.answer("git status", &model, STALLED).map_err(why)?;
         if let Some(why) = &worker.could_not_read {
             anyhow::bail!("the model could not read `git status`: {why}");
@@ -525,8 +517,33 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
             return Err(err);
         }
     };
-    let _ = std::fs::remove_dir_all(&to);
-    std::fs::rename(&new, &to)?;
+    // The model there is moved aside, not deleted, until the new one is in
+    // its place: one that cannot be moved (a sync's worker holds it open, on
+    // Windows) is left as it was, and so is it when the new one cannot be.
+    let old = to.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    let had = to.exists();
+    if had {
+        if let Err(err) = std::fs::rename(&to, &old) {
+            let _ = std::fs::remove_dir_all(&new);
+            return Err(anyhow!(
+                "the model there could not be replaced, and is as it was: {err}"
+            ));
+        }
+    }
+    if let Err(err) = std::fs::rename(&new, &to) {
+        let _ = std::fs::remove_dir_all(&new);
+        if had {
+            std::fs::rename(&old, &to).with_context(|| {
+                format!(
+                    "the model could not be put back; it is in {}",
+                    old.display()
+                )
+            })?;
+        }
+        return Err(anyhow!("the model could not be put in place: {err}"));
+    }
+    let _ = std::fs::remove_dir_all(&old);
     Ok(model)
 }
 
@@ -741,30 +758,6 @@ echo '{"labels":["git"],"confidence":0.5}'"#;
         assert_eq!(local.answer("git status"), None);
         assert!(local.failed.is_some());
         assert!(started.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn an_answer_stored_meanwhile_is_kept_for_a_command_left_without_one() {
-        let mut built = of(vec![shell("t1"), shell("t2"), shell("t3")]);
-        built.tool_calls[0].activity = Some(said(&["test"], "m1"));
-        let mut now = of(vec![shell("t1"), shell("t2")]);
-        now.tool_calls[0].activity = Some(said(&["git"], "m1"));
-        now.tool_calls[1].activity = Some(said(&["git"], "m1"));
-        keep_answers(&mut built, &now);
-        let labels: Vec<_> = built
-            .tool_calls
-            .iter()
-            .map(|call| call.activity.as_ref().and_then(|a| a.labels.clone()))
-            .collect();
-        // Its own answer stands; the one it lacks is taken; none is made up.
-        assert_eq!(
-            labels,
-            [
-                Some(vec!["test".to_string()]),
-                Some(vec!["git".to_string()]),
-                None
-            ]
-        );
     }
 
     #[cfg(unix)]

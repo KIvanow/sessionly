@@ -514,21 +514,29 @@ impl Pass<'_> {
                 };
                 let worktrees = self.worktrees(stem, subagent_raw, &built.session);
                 // What a model said of a command before stands: it is asked once.
-                // One that cannot be read is none: this rebuild replaces it.
-                let id = built.session.session_id.clone();
-                let kept = |ledger: &Ledger| ledger.exact(&id).ok().flatten();
-                let before = kept(ledger);
-                let asked = std::time::Instant::now();
-                self.namer
-                    .borrow_mut()
-                    .name(&mut built.session, &built.commands, before.as_ref());
-                // Another sync may have stored answers while the model was waited for.
-                if asked.elapsed() > std::time::Duration::from_millis(200) {
-                    if let Some(now) = kept(ledger) {
-                        crate::activity::keep_answers(&mut built.session, &now);
+                // A record that cannot be read is none: this rebuild replaces it.
+                // A ledger that cannot be read leaves the session as it is, answers and all.
+                let before = match ledger.kept(&built.session.session_id) {
+                    Ok(before) => before,
+                    Err(err) => {
+                        let reason = format!("the ledger could not be read: {err:#}");
+                        return Ok(Outcome::Failed(source, reason));
                     }
-                }
-                ledger.upsert_with(&built.session, &fingerprint, &built.added_lines, &worktrees)?;
+                };
+                self.namer.borrow_mut().name(
+                    &mut built.session,
+                    &built.commands,
+                    before.as_ref().and_then(|kept| kept.session.as_ref()),
+                );
+                // Another sync may have stored the session while this one waited
+                // for the model: what it stored stands, with its answers.
+                ledger.upsert_unless_changed(
+                    &built.session,
+                    &fingerprint,
+                    &built.added_lines,
+                    &worktrees,
+                    before.as_ref(),
+                )?;
                 Outcome::Synced(built.session.session_id, stem.to_string())
             }
             Ok(None) => Outcome::Empty,

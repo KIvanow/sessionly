@@ -17,7 +17,7 @@
 // machine arrive with theirs already, from the same model there.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { Upload } from "@sessionly/schema";
 
@@ -43,7 +43,7 @@ export interface Activity {
    * could not be started.
    */
   name(commands: string[], until: number): Promise<(Named | null)[]>;
-  /** Stop the worker, if it runs. */
+  /** Stop the worker, if it runs or is starting, for good: the server is stopping. */
   stop(): void;
 }
 
@@ -55,6 +55,14 @@ const IDLE_MS = 10 * 60_000;
 const AGAIN_MS = 5 * 60_000;
 /** How long the model may take to load. */
 const LOAD_MS = 60_000;
+/**
+ * A command is not written to the worker with less time than this left: the
+ * upload would give up on it half answered, and the worker would have to be
+ * stopped for it.
+ */
+const LEAST_MS = 1_000;
+/** This many commands in a row that each take longer than one may, and the worker is taken for failed. */
+const SLOW_IN_A_ROW = 3;
 /**
  * How long one command may take. One that takes longer is left without an
  * answer for good, so that it does not hold up every upload of its session.
@@ -74,7 +82,8 @@ const LIBRARY = process.platform === "darwin" ? "libonnxruntime.dylib" : process
 export function activityFrom(env: NodeJS.ProcessEnv, say: (line: string) => void = console.warn): Activity | null {
   const dir = env.SESSIONLY_ACTIVITY_DIR?.trim();
   if (!dir) return null;
-  const worker = env.SESSIONLY_ACTIVITY_WORKER?.trim() || join(dir, "sessionly-activity");
+  // From the folder, as it is named: `.` is a folder too, not a name to look for in PATH.
+  const worker = env.SESSIONLY_ACTIVITY_WORKER?.trim() || resolve(dir, "sessionly-activity");
   const library = env.SESSIONLY_ONNXRUNTIME?.trim() || join(dir, LIBRARY);
   const not = (why: string) => {
     say(`SESSIONLY_ACTIVITY_DIR (${dir}) is not a model the server can use (${why}): what shell commands were doing is not named here.`);
@@ -103,7 +112,10 @@ export function activityFrom(env: NodeJS.ProcessEnv, say: (line: string) => void
       return not(`${worker} is not there, or cannot be run`);
     }
   }
-  return workerActivity(model, worker, dir);
+  // The worker is given what it needs of the environment and nothing else: not the database's address, nor the server's keys.
+  const workerEnv: NodeJS.ProcessEnv = { PATH: env.PATH ?? "" };
+  if (env.SESSIONLY_ONNXRUNTIME?.trim()) workerEnv.SESSIONLY_ONNXRUNTIME = library;
+  return workerActivity(model, worker, dir, { env: workerEnv });
 }
 
 /** That the time there was ran out while the worker was waited for. */
@@ -125,20 +137,26 @@ interface Timing {
   againMs?: number;
   loadMs?: number;
   commandMs?: number;
+  leastMs?: number;
+  /** The worker's environment: by default only PATH. */
+  env?: NodeJS.ProcessEnv;
 }
+
+/** Answers given for a command that took longer than one may: none, kept so that it is not asked again, and never in place of an answer given before. */
+const LATE = new WeakSet<Named>();
 
 /** The model as a worker process: one line in, one line out, one command at a time. */
 export function workerActivity(
   model: string,
   worker: string,
   dir: string,
-  { idleMs = IDLE_MS, againMs = AGAIN_MS, loadMs = LOAD_MS, commandMs = COMMAND_MS }: Timing = {},
+  { idleMs = IDLE_MS, againMs = AGAIN_MS, loadMs = LOAD_MS, commandMs = COMMAND_MS, leastMs = LEAST_MS, env = { PATH: process.env.PATH ?? "" } }: Timing = {},
 ): Activity {
   interface Running {
     child: ChildProcessWithoutNullStreams;
     lines: AsyncIterator<string>;
-    /** What it wrote of what went wrong, once it has gone. */
-    why(): Promise<string>;
+    /** How it ended, once it has: its exit code or signal. Never what it wrote, which may quote a command. */
+    how(): Promise<string>;
   }
   let running: Running | null = null;
   // One start at a time, shared by every upload that waits for it: an upload
@@ -147,6 +165,12 @@ export function workerActivity(
   let failedAt: number | null = null;
   let idle: NodeJS.Timeout | null = null;
   let asking = false;
+  // Stopped for good: the server is stopping.
+  let stopped = false;
+  // The worker being started, until it is ready or given up on.
+  let loading: ChildProcessWithoutNullStreams | null = null;
+  // Commands in a row that each took longer than one may.
+  let slow = 0;
   // One upload's commands at a time: the worker answers in the order it was asked.
   let last: Promise<unknown> = Promise.resolve();
 
@@ -154,10 +178,15 @@ export function workerActivity(
     it?.child.kill();
     if (running === it) running = null;
   };
-  const stop = () => {
+  const sleep = () => {
     if (idle) clearTimeout(idle);
     idle = null;
     end(running);
+  };
+  const stop = () => {
+    stopped = true;
+    loading?.kill();
+    sleep();
   };
   /** Stop it once nothing has been asked for a while. Set whenever it is left running with nothing to do. */
   const rest = () => {
@@ -165,15 +194,18 @@ export function workerActivity(
     idle = null;
     // Not while it is being asked: a start that ends in the middle of an upload's commands must not set it going.
     if (!running || asking) return;
-    idle = setTimeout(stop, idleMs);
+    idle = setTimeout(sleep, idleMs);
     idle.unref();
   };
   const failed = (err: unknown) => {
+    if (stopped) return;
     console.error("naming what shell commands were doing failed:", err instanceof Error ? err.message : err);
     failedAt = Date.now();
   };
   const start = async (): Promise<Running> => {
-    const child = spawn(worker, [dir], { stdio: ["pipe", "pipe", "pipe"] });
+    if (stopped) throw new Error("the server is stopping");
+    const child = spawn(worker, [dir], { stdio: ["pipe", "pipe", "pipe"], env });
+    loading = child;
     // First of all: a worker that could not be started at all (no such file, no more files to open) has none of the rest, and says so here.
     const unstarted = new Promise<never>((_, reject) => child.once("error", reject));
     unstarted.catch(() => {});
@@ -185,10 +217,16 @@ export function workerActivity(
     // A worker that is gone: writing to it must not end the server.
     child.stdin.on("error", () => {});
     const gone = new Promise<void>((done) => child.once("close", () => done()));
-    // What it wrote arrives after its output ends: waited for, but not for long.
+    const wait = () => Promise.race([gone, new Promise((done) => setTimeout(done, 1000).unref())]);
+    // What it wrote arrives after its output ends: waited for, but not for long. Said only of a start, before any command was written to it.
     const why = async () => {
-      await Promise.race([gone, new Promise((done) => setTimeout(done, 1000).unref())]);
+      await wait();
       return said.trim();
+    };
+    const how = async () => {
+      await wait();
+      const { exitCode, signalCode } = child;
+      return signalCode ? `the worker was stopped by ${signalCode}` : exitCode !== null ? `the worker stopped with exit code ${exitCode}` : "the worker stopped";
     };
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     try {
@@ -206,8 +244,14 @@ export function workerActivity(
     } catch (err) {
       child.kill();
       throw err instanceof Late ? new Error(`the model was not loaded in ${Math.round(loadMs / 1000)} seconds`) : err;
+    } finally {
+      if (loading === child) loading = null;
     }
-    const it = { child, lines, why };
+    if (stopped) {
+      child.kill();
+      throw new Error("the server is stopping");
+    }
+    const it = { child, lines, how };
     child.once("exit", () => {
       if (running === it) running = null;
     });
@@ -241,7 +285,7 @@ export function workerActivity(
     asking = true;
     if (idle) clearTimeout(idle);
     for (const [i, command] of commands.entries()) {
-      if (Date.now() >= until) break;
+      if (stopped || Date.now() >= until) break;
       if (!running && !starting && failedAt !== null && Date.now() - failedAt < againMs) break;
       let it: Running;
       try {
@@ -250,18 +294,20 @@ export function workerActivity(
         // Out of time while it loads: it goes on loading. Or the start failed, which `ready` noted.
         break;
       }
+      if (stopped || until - Date.now() < leastMs) break;
       // The upload's time, or the command's own, whichever ends first.
       const own = Date.now() + commandMs;
       try {
         it.child.stdin.write(`${JSON.stringify(command)}\n`);
         const line = await within(it.lines.next(), Math.min(until, own));
-        if (line.done) throw new Error((await it.why()) || "the worker stopped");
+        if (line.done) throw new Error(await it.how());
         const answer = JSON.parse(line.value) as { labels?: unknown; confidence?: unknown; error?: unknown };
         // One command it could not read is left without an answer; the rest are still asked.
         if (answer.error !== undefined) continue;
         const labels = Array.isArray(answer.labels) && answer.labels.every((l) => typeof l === "string") ? (answer.labels as string[]) : null;
         const confidence = typeof answer.confidence === "number" ? Math.round(answer.confidence * 1e4) / 1e4 : 0;
         answers[i] = { labels, confidence, model };
+        slow = 0;
       } catch (err) {
         // Whatever it says from here on would be taken for the next command's answer: it is stopped, and started again when next asked.
         end(it);
@@ -272,7 +318,15 @@ export function workerActivity(
         // The upload's time is up: the command is asked again with the next upload.
         if (own > until) break;
         // The command's own time is up: it has no answer, and is not asked again.
-        answers[i] = { labels: null, confidence: 0, model };
+        const late: Named = { labels: null, confidence: 0, model };
+        LATE.add(late);
+        answers[i] = late;
+        // One worker too slow for every command (a server short of processor time) is not asked again for a while, and is said.
+        if (++slow >= SLOW_IN_A_ROW) {
+          slow = 0;
+          failed(new Error(`the worker took more than ${Math.round(commandMs / 1000)} seconds on each of ${SLOW_IN_A_ROW} commands in a row`));
+          break;
+        }
       }
     }
     asking = false;
@@ -341,12 +395,15 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
     return was ? { ...rest, activity: was } : rest;
   });
   if (activity && asked.length) {
-    const answers = await activity.name(
-      asked.map((a) => a.command),
-      until,
-    );
-    for (const [i, answer] of answers.entries()) {
-      if (answer) out[asked[i]!.at] = { ...out[asked[i]!.at]!, activity: answer };
+    // The same command run again is asked about once.
+    const distinct = [...new Set(asked.map((a) => a.command))];
+    const answers = await activity.name(distinct, until);
+    const said = new Map(distinct.map((command, i) => [command, answers[i] ?? null]));
+    for (const { at, command } of asked) {
+      const answer = said.get(command);
+      // A command that took too long has no answer to put in place of one given before.
+      if (!answer || (LATE.has(answer) && isNamed((out[at] as Call | undefined)?.activity))) continue;
+      out[at] = { ...out[at]!, activity: answer };
     }
   }
   return { ...upload, session: { ...upload.session, tool_calls: out } };

@@ -24,6 +24,12 @@ use tokenizers::{Tokenizer, TruncationParams};
 /// commands, 41 took more than one piece and none more than four.
 const MOST_PIECES: usize = 4;
 
+/// A command longer than this is more than `MOST_PIECES` however it is
+/// read (four pieces hold about 1,850 tokens of a few bytes each), and is left
+/// without an answer before it is read at all: a heredoc of megabytes would
+/// take seconds, and hundreds of megabytes, to read only to be left.
+const MOST_BYTES: usize = 64 * 1024;
+
 /// What the ONNX Runtime library is called on this system.
 const LIBRARY: &str = if cfg!(target_os = "macos") {
     "libonnxruntime.dylib"
@@ -93,7 +99,7 @@ impl Worker {
             labels: None,
             confidence: 0.0,
         };
-        if command.trim().is_empty() {
+        if command.trim().is_empty() || command.len() > MOST_BYTES {
             return Ok(none);
         }
         let read = self

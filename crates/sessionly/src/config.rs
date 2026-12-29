@@ -60,8 +60,10 @@ pub struct Config {
     pub outcomes_fix_words: Option<Vec<String>>,
     /// For a session in the cloud, send each shell command whole to a server
     /// that names its activity (see `activity`). The server does not keep
-    /// the command. Off unless switched on; a session on a person's own
-    /// machine never sends them.
+    /// the command. Off unless switched on, and only by the environment
+    /// (`SESSIONLY_COMMANDS`): never read from or written to the file. A
+    /// session on a person's own machine never sends them.
+    #[serde(skip)]
     pub upload_commands: bool,
 }
 

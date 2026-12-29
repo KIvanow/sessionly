@@ -105,7 +105,8 @@ level. A command is text to the model and is never run.
 **A whole command can contain anything that was run**: the contents of a file written with a
 heredoc, a token passed on the command line. With this switch on, that text is sent to the
 server and read there, though not kept. Leave it off where that must not leave the sandbox. A
-session in a repository its person stopped is not read.
+session in a repository its person stopped is not read (one stopped in the seconds its upload's
+commands are being read is still not stored).
 
 A session on a person's own machine never sends whole commands, whatever is set: only an
 installation that began in a cloud sandbox keeps them.

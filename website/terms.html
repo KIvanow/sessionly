@@ -266,7 +266,8 @@
           <p>
             Sessionly is designed so that this can be done fairly: capture is visible in the
             agent's settings file, <code>sessionly export</code> shows anyone exactly what their
-            machine would upload, and full content never leaves the machine. That is not legal
+            machine would upload, and full content never leaves a person's own machine (a cloud
+            sandbox may send whole shell commands, which the server reads and does not keep). That is not legal
             advice; you are responsible for your own compliance with employment, privacy and
             data protection law.
           </p>
@@ -282,7 +283,9 @@
             cloud, the email address the platform gives), the folder the session ran in and the
             repository's folder (shortened to <code>~/&hellip;</code> under the home directory),
             the agent's version and how it was started, its permission modes and the paths of
-            the instruction files it loaded, and no text from prompts, commands or files. Previews and line hashes are stored only if the uploading machine switched them
+            the instruction files it loaded, what a model said each shell command was doing (the
+            names of activities, how sure it was and the model's name), and no text from prompts,
+            commands or files. Previews and line hashes are stored only if the uploading machine switched them
             on. It never stores full prompts, file contents, command output or source code. The
             <a href="/privacy">Privacy Policy</a> has the details.
           </p>
