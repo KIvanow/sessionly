@@ -209,7 +209,8 @@
               <strong>What stays on your engineers' machines.</strong> The
               <code>sessionly</code> program keeps its raw capture, its ledger and its
               configuration on the machine it runs on. That data, which includes full prompts and
-              file contents, never reaches me, and I do not process it.
+              file contents, never reaches me, and I do not process it, but for the whole shell
+              commands a cloud sandbox sends when its environment switches that on (Annex I).
             </li>
             <li>
               <strong>Coding agents and GitHub.</strong> The makers of the coding agents your
@@ -594,6 +595,11 @@
               filed under the owner of the token that sent it.
             </li>
             <li>
+              Reading the whole shell commands a cloud sandbox sends, where its environment
+              switches that on, with a model on the server that names what each was doing;
+              keeping the names and discarding the commands.
+            </li>
+            <li>
               Matching the hashed lines of a pull request against the hashed lines of sessions by
               the people who committed to it; summing sessions per person, repository, model,
               agent and day; showing sessions, totals and pull requests in the dashboard and the
@@ -623,8 +629,9 @@
               GitHub Action, whether or not they use Sessionly.
             </li>
             <li>
-              <strong>Anyone mentioned in a preview</strong>, if the Customer uploads previews: a
-              prompt or command can name or describe any person.
+              <strong>Anyone mentioned in a preview or a whole shell command</strong>, if the
+              Customer uploads previews or switches on whole commands in a cloud sandbox: a prompt
+              or command can name or describe any person.
             </li>
           </ul>
           <h3>Categories of personal data</h3>
@@ -764,7 +771,7 @@
               engineer's machine, in files and directories readable only by that user (modes 0600
               and 0700). The session record holds metadata and 200-character previews, not
               content; in a cloud sandbox that switches on whole shell commands, it holds those
-              too, until they are uploaded.
+              too, for as long as the sandbox keeps it.
             </li>
             <li>
               Before upload, file paths are made relative to the repository or to the home

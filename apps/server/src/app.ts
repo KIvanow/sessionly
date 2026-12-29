@@ -478,7 +478,8 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     // commands before is read first, in a transaction of its own.
     let kept = new Map<string, Named>();
     let read = options.activity ?? null;
-    if (mayNeedNaming(upload)) {
+    // Without a model nothing is read, and `storeUpload` keeps what was said before.
+    if (read && mayNeedNaming(upload)) {
       const row = await ownerDb.asOrg(c.get("principal").orgId, async (db) => {
         // An upload that will not be stored has its commands taken out unread: a repository its person stopped, above all.
         // Stopped by now, that is: one stopped while its commands are being read is refused when it is stored, the commands already read.

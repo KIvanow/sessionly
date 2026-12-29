@@ -215,6 +215,12 @@ test("a command too slow for a new model keeps what an earlier model said of it"
     assert.deepEqual(calls[0].activity, { labels: ["hang"], confidence: 0.9, model: "m0" });
     // One with nothing said of it before is kept as asked, without an answer.
     assert.deepEqual(calls[1].activity, { labels: null, confidence: 0, model: "m1" });
+    // Not asked again: the next upload does not wait for it.
+    const started = Date.now();
+    assert.equal((await put(createApp(db, { activity: slow }), upload("slow", [{ id: "t1", command: "hang on" }, { id: "t2", command: "hang up" }]))).status, 200);
+    assert.ok(Date.now() - started < 300, `${Date.now() - started} ms`);
+    assert.deepEqual((await stored("slow")).calls[0].activity.model, "m0");
+    assert.ok(slow.reads());
   } finally {
     slow.stop();
   }
@@ -359,19 +365,35 @@ test("stopping stops a worker that is still loading, lets the upload waiting for
 });
 
 test("a worker is given only PATH of the server's environment, and what it writes once asked is not logged", async () => {
-  process.env.SESSIONLY_TEST_SECRET = "the database's address";
   const logged: unknown[][] = [];
   const error = console.error;
   console.error = (...args: unknown[]) => logged.push(args);
-  const telling = workerActivity("m1", fakeWorker(ANSWERING.replace("console.log(JSON.stringify(command ===", 'if (command === "env") { console.log(JSON.stringify({ labels: [process.env.SESSIONLY_TEST_SECRET ?? "none"], confidence: 0.9 })); continue; }\n  if (command.startsWith("curl")) { process.stderr.write(`panicked at ${command}`); process.exit(3); }\n  console.log(JSON.stringify(command ===')), dir);
+  // A model folder, as the server is configured with one.
+  const folder = join(dir, "env-model");
+  mkdirSync(folder);
+  const library = process.platform === "darwin" ? "libonnxruntime.dylib" : process.platform === "win32" ? "onnxruntime.dll" : "libonnxruntime.so";
+  for (const file of ["model.onnx", "tokenizer.json", library]) writeFileSync(join(folder, file), "");
+  writeFileSync(join(folder, "policy.json"), JSON.stringify({ model: "m1" }));
+  const worker = fakeWorker(
+    ANSWERING.replace(
+      "console.log(JSON.stringify(command ===",
+      'if (command === "env") { console.log(JSON.stringify({ labels: [process.env.SESSIONLY_TEST_SECRET ?? "none"], confidence: 0.9 })); continue; }\n  if (command.startsWith("curl")) { process.stderr.write(`panicked at ${command}`); process.exit(3); }\n  if (command.startsWith("echo")) { console.log(command); continue; }\n  console.log(JSON.stringify(command ===',
+    ),
+  );
+  const telling = activityFrom({ ...process.env, SESSIONLY_TEST_SECRET: "the database's address", SESSIONLY_ACTIVITY_DIR: folder, SESSIONLY_ACTIVITY_WORKER: worker })!;
   try {
     assert.deepEqual((await telling.name(["env"], Date.now() + 10_000))[0]?.labels, ["none"]);
-    assert.deepEqual(await telling.name(["curl -H 'Authorization: Bearer SECRET'"], Date.now() + 10_000), [null]);
+    // Tried again at once, each failure: what the server waits after one is not what is tested here.
+    const again = workerActivity("m1", worker, folder, { againMs: 0 });
+    assert.deepEqual(await again.name(["curl -H 'Authorization: Bearer SECRET'"], Date.now() + 10_000), [null]);
+    // A line that is not an answer may be the command itself.
+    assert.deepEqual(await again.name(["echo SECRET-TOKEN"], Date.now() + 10_000), [null]);
+    again.stop();
     assert.ok(!JSON.stringify(logged).includes("SECRET"), JSON.stringify(logged));
     assert.ok(logged.some((line) => String(line[1]).includes("exit code 3")), JSON.stringify(logged));
+    assert.ok(logged.some((line) => String(line[1]).includes("not JSON")), JSON.stringify(logged));
   } finally {
     console.error = error;
-    delete process.env.SESSIONLY_TEST_SECRET;
     telling.stop();
   }
 });

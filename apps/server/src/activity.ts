@@ -113,7 +113,9 @@ export function activityFrom(env: NodeJS.ProcessEnv, say: (line: string) => void
     }
   }
   // The worker is given what it needs of the environment and nothing else: not the database's address, nor the server's keys.
+  // Where libraries are looked for is passed on, for a runtime library that needs others beside it.
   const workerEnv: NodeJS.ProcessEnv = { PATH: env.PATH ?? "" };
+  for (const name of ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SystemRoot"]) if (env[name]) workerEnv[name] = env[name];
   if (env.SESSIONLY_ONNXRUNTIME?.trim()) workerEnv.SESSIONLY_ONNXRUNTIME = library;
   return workerActivity(model, worker, dir, { env: workerEnv });
 }
@@ -171,6 +173,8 @@ export function workerActivity(
   let loading: ChildProcessWithoutNullStreams | null = null;
   // Commands in a row that each took longer than one may.
   let slow = 0;
+  // The commands that took longer than one may, while this server runs: not asked again, though an earlier model's answer for one is kept.
+  const tooSlow = new Set<string>();
   // One upload's commands at a time: the worker answers in the order it was asked.
   let last: Promise<unknown> = Promise.resolve();
 
@@ -198,6 +202,7 @@ export function workerActivity(
     idle.unref();
   };
   const failed = (err: unknown) => {
+    slow = 0;
     if (stopped) return;
     console.error("naming what shell commands were doing failed:", err instanceof Error ? err.message : err);
     failedAt = Date.now();
@@ -280,11 +285,20 @@ export function workerActivity(
     starting.catch(() => {});
     return starting;
   };
+  const late = (): Named => {
+    const answer: Named = { labels: null, confidence: 0, model };
+    LATE.add(answer);
+    return answer;
+  };
   const ask = async (commands: string[], until: number): Promise<(Named | null)[]> => {
     const answers: (Named | null)[] = commands.map(() => null);
     asking = true;
     if (idle) clearTimeout(idle);
     for (const [i, command] of commands.entries()) {
+      if (tooSlow.has(command)) {
+        answers[i] = late();
+        continue;
+      }
       if (stopped || Date.now() >= until) break;
       if (!running && !starting && failedAt !== null && Date.now() - failedAt < againMs) break;
       let it: Running;
@@ -301,7 +315,13 @@ export function workerActivity(
         it.child.stdin.write(`${JSON.stringify(command)}\n`);
         const line = await within(it.lines.next(), Math.min(until, own));
         if (line.done) throw new Error(await it.how());
-        const answer = JSON.parse(line.value) as { labels?: unknown; confidence?: unknown; error?: unknown };
+        let answer: { labels?: unknown; confidence?: unknown; error?: unknown };
+        try {
+          answer = JSON.parse(line.value);
+        } catch {
+          // Not what the line was: it may be the command.
+          throw new Error("the worker wrote a line that is not JSON");
+        }
         // One command it could not read is left without an answer; the rest are still asked.
         if (answer.error !== undefined) continue;
         const labels = Array.isArray(answer.labels) && answer.labels.every((l) => typeof l === "string") ? (answer.labels as string[]) : null;
@@ -318,9 +338,9 @@ export function workerActivity(
         // The upload's time is up: the command is asked again with the next upload.
         if (own > until) break;
         // The command's own time is up: it has no answer, and is not asked again.
-        const late: Named = { labels: null, confidence: 0, model };
-        LATE.add(late);
-        answers[i] = late;
+        if (tooSlow.size >= 10_000) tooSlow.clear();
+        tooSlow.add(command);
+        answers[i] = late();
         // One worker too slow for every command (a server short of processor time) is not asked again for a while, and is said.
         if (++slow >= SLOW_IN_A_ROW) {
           slow = 0;

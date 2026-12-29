@@ -31,6 +31,10 @@ use crate::session::{Activity, Session};
 /// here, and Cursor's own where its hooks saw the call.
 pub const SHELL: [&str; 2] = ["Bash", "Shell"];
 
+/// The longest command the worker reads (crates/sessionly-activity, as its
+/// own `MOST_BYTES`): a longer one is neither asked about nor sent whole.
+const MOST_BYTES: usize = 64 * 1024;
+
 /// How long a sync may spend asking the model: one a command waits for, and
 /// one nobody waits for. What is left over is asked the next time the
 /// session is built, which is when it next changes; `sessionly sync --force`
@@ -150,18 +154,33 @@ impl Worker {
     /// It must be `model`: answers are kept under that name.
     fn start(dir: &Path, model: &str, wait: Duration) -> Result<Worker, Stop> {
         let failed = |what: &str| Stop::Failed(what.to_string());
-        let mut child = Command::new(dir.join(WORKER))
-            .arg(dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                Stop::Failed(format!(
-                    "{} could not be started: {err}",
-                    dir.join(WORKER).display()
-                ))
-            })?;
+        let spawn = || {
+            Command::new(dir.join(WORKER))
+                .arg(dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        };
+        // A worker just copied in place (`install`) may still be held open
+        // for writing by a process another thread started meanwhile, for a
+        // moment: "Text file busy".
+        let mut tries = 0;
+        let mut child = loop {
+            match spawn() {
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 10 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                started => break started,
+            }
+        }
+        .map_err(|err| {
+            Stop::Failed(format!(
+                "{} could not be started: {err}",
+                dir.join(WORKER).display()
+            ))
+        })?;
         let input = child
             .stdin
             .take()
@@ -204,16 +223,16 @@ impl Worker {
         };
         // Its first line, once the model is loaded: which model it is. The
         // folder may have been replaced since its name was read.
-        match worker
-            .line(wait)
-            .and_then(|first| match first["model"].as_str() {
-                Some(loaded) if loaded == model => Ok(()),
-                _ => Err(Stop::Failed(format!(
+        match worker.line(wait) {
+            Ok(first) if first["model"].as_str() == Some(model) => Ok(worker),
+            // Whatever it wrote as it loaded is not why: it is another model.
+            Ok(first) => {
+                let _ = worker.child.kill();
+                Err(Stop::Failed(format!(
                     "the worker is not {model}: its first line was {}",
                     first.to_string().chars().take(200).collect::<String>()
-                ))),
-            }) {
-            Ok(()) => Ok(worker),
+                )))
+            }
             Err(Stop::Late) => Err(Stop::Late),
             Err(Stop::Failed(what)) => {
                 // Gone, and it said why as it went; or still there and saying
@@ -421,9 +440,10 @@ impl Namer {
         {
             // One an importer cut short (OpenCode's, past 500 bytes) is not
             // the whole command: what it ends with is what would be missed.
-            let command = commands
-                .get(&call.tool_use_id)
-                .filter(|command| !command.trim().is_empty() && !command.ends_with('…'));
+            // One longer than the worker reads is neither asked nor sent.
+            let command = commands.get(&call.tool_use_id).filter(|command| {
+                !command.trim().is_empty() && !command.ends_with('…') && command.len() <= MOST_BYTES
+            });
             let was = kept.get(call.tool_use_id.as_str()).copied();
             match self {
                 Namer::Off => call.activity = was.cloned(),
@@ -619,11 +639,13 @@ mod tests {
             ("t2".to_string(), "  ".to_string()),
             ("t4".to_string(), "echo a long one…".to_string()),
             ("t3".to_string(), "not a shell call".to_string()),
+            // Longer than the worker reads.
+            ("t5".to_string(), "x".repeat(MOST_BYTES + 1)),
         ]);
         let calls = || {
             let mut other = shell("t3");
             other.tool = "Read".into();
-            vec![shell("t1"), shell("t2"), other, shell("t4")]
+            vec![shell("t1"), shell("t2"), other, shell("t4"), shell("t5")]
         };
         let mut local = of(calls());
         Namer::Keep.name(&mut local, &commands, None);
@@ -639,7 +661,7 @@ mod tests {
             .iter()
             .map(|c| c.command.as_deref())
             .collect();
-        assert_eq!(kept, [Some("cargo test"), None, None, None]);
+        assert_eq!(kept, [Some("cargo test"), None, None, None, None]);
     }
 
     #[test]
@@ -802,5 +824,49 @@ echo '{"labels":["git"],"confidence":0.5}'"#;
         assert!(install(data.path(), dir.path()).is_err());
         assert!(!super::dir(data.path()).exists());
         assert!(!remove(data.path()).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_model_is_installed_privately_and_replaces_the_one_there_only_once_it_answers() {
+        use std::os::unix::fs::PermissionsExt;
+        // A folder whose worker says it is `says` and reads every command as git.
+        let folder = |model: &str, says: &str| {
+            let worker = format!(
+                "echo '{{\"model\":\"{says}\"}}'\nwhile read -r line; do echo '{{\"labels\":[\"git\"],\"confidence\":0.5}}'; done"
+            );
+            let (dir, _) = scripted(&worker, None);
+            for file in FILES.iter().filter(|file| **file != WORKER) {
+                let text = if *file == "policy.json" {
+                    format!("{{\"model\":\"{model}\"}}")
+                } else {
+                    String::new()
+                };
+                std::fs::write(dir.path().join(file), text).unwrap();
+            }
+            dir
+        };
+        let data = tempfile::tempdir().unwrap();
+        let first = folder("m1", "m1");
+        assert_eq!(install(data.path(), first.path()).unwrap(), "m1");
+        let there = super::dir(data.path());
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&there), 0o700);
+        assert_eq!(mode(&there.join(WORKER)), 0o700);
+        assert_eq!(mode(&there.join("model.onnx")), 0o600);
+
+        // One whose worker is another model than its policy says is refused,
+        // and the one there stays.
+        let wrong = folder("m2", "m3");
+        let err = install(data.path(), wrong.path()).unwrap_err().to_string();
+        assert!(err.contains("not m2"), "{err}");
+        assert_eq!(installed(&there).as_deref(), Some("m1"));
+
+        let second = folder("m2", "m2");
+        assert_eq!(install(data.path(), second.path()).unwrap(), "m2");
+        assert_eq!(installed(&there).as_deref(), Some("m2"));
+        // Nothing of the move is left beside it.
+        assert!(!there.with_extension("old").exists());
+        assert!(!there.with_extension("new").exists());
     }
 }

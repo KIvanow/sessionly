@@ -347,7 +347,10 @@ keeps the names and never the command.
    readable by everyone: the server runs as a user of its own (`chmod -R a+rX`).
 2. Set `SESSIONLY_ACTIVITY_DIR=/opt/sessionly-activity` in `.env`, and run `./update.sh`.
    The server's log then says `What shell commands were doing is named here`, and a ping
-   answers with `activity`.
+   answers with `activity`. That says the folder's files are there; the model is first loaded
+   when an upload brings a command. Run one cloud session and look in the log: a model that
+   cannot be loaded says why there, and the server stops asking for commands for five minutes
+   at a time.
 
 The worker that runs the model is in the image. Each copy of the server starts its own when
 an upload first brings a command, and stops it ten minutes after the last: about 350 MB a

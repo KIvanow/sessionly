@@ -444,12 +444,15 @@ export interface Activity {
   /**
    * The activities, one at least: of `explore`, `edit`, `test`, `build`,
    * `install`, `git`, `hosting`, `run`, `filesystem` and `lint` for the
-   * first model. Null when the model was not sure enough to say.
+   * first model. Null when the model was not sure enough to say, or did
+   * not read the command (too long, or too slow for the server).
    */
   labels?: string[] | null;
   /**
    * How sure the model was of exactly this set, on its own scale: the
    * first model answers from about 0.35 up, and is near 0.6 at its surest.
+   * Without labels, how sure it was of the set it would have given; 0 for a
+   * command it did not read.
    */
   confidence?: number;
   /**

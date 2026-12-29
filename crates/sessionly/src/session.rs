@@ -378,10 +378,13 @@ pub struct ToolCall {
 pub struct Activity {
     /// The activities, one at least: of `explore`, `edit`, `test`, `build`,
     /// `install`, `git`, `hosting`, `run`, `filesystem` and `lint` for the
-    /// first model. Null when the model was not sure enough to say.
+    /// first model. Null when the model was not sure enough to say, or did
+    /// not read the command (too long, or too slow for the server).
     pub labels: Option<Vec<String>>,
     /// How sure the model was of exactly this set, on its own scale: the
     /// first model answers from about 0.35 up, and is near 0.6 at its surest.
+    /// Without labels, how sure it was of the set it would have given; 0 for a
+    /// command it did not read.
     pub confidence: f64,
     /// The model that answered, and the rule its answers are given by.
     pub model: String,
@@ -590,7 +593,9 @@ pub enum Content {
     /// search patterns, URLs and error output). Paths are made relative.
     Previews,
     /// No text from prompts, commands or output at all: counts, sizes,
-    /// timings, tool names and relative file paths only.
+    /// timings, tool names and relative file paths only. (A cloud session
+    /// whose environment asks for it sends its shell commands whole all the
+    /// same, apart from the content level: `command` on a tool call.)
     Metadata,
 }
 

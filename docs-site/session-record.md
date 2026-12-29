@@ -34,7 +34,7 @@ The record holds metadata and short previews, not full content:
   A failed call also keeps the first 200 characters of its error, which for a shell command is
   the start of its output (for a command of Codex's, the end of it).
   A shell command may also have an `activity`: what a model said it was doing (`labels`, null
-  when it was not sure enough to say), how sure it was (`confidence`) and which model it was.
+  when it was not sure enough to say, or did not read the command), how sure it was (`confidence`) and which model it was.
   See [What commands were doing](command-activity.md).
   In a cloud sandbox whose environment has `SESSIONLY_COMMANDS=on`, and only there, the record
   also keeps each shell command whole (`command`), for the server to read.

@@ -35,7 +35,7 @@ An activity is a model's reading of a command. It can be wrong, and it is not a 
 like a cost or a line count.
 
 - **It does not always answer.** On 1,000 commands from projects it had never seen, it
-  answered 87 in 100. The rest are left without an activity, and they are more often long
+  answered 87 in 100. The rest have an activity with no labels ("not sure"), and they are more often long
   commands that do several things: the model answered 92 in 100 commands of up to 200
   characters and 82 in 100 longer ones. So counts of `build`, `test`, `install` and `edit` run low.
 - **When it answers, the whole set matched 92 times in 100.** The references were two other
@@ -46,16 +46,19 @@ like a cost or a line count.
   Commands of your own projects may read differently.
 
 - **Very long commands are not read.** A command of more than about 1,900 tokens (roughly
-  4,000 to 8,000 characters, a large heredoc for instance) is left without an activity: the model was
-  never tried on one that long.
+  4,000 to 8,000 characters, a large heredoc for instance) is not read, and has an activity with
+  no labels and a confidence of 0: the model was never tried on one that long. One of more than
+  64 KiB is not even sent from a cloud sandbox. A command the server's worker takes more than 10
+  seconds over is kept the same way.
 
 `confidence` is how sure the model was of exactly that set. It is on the model's own scale:
-an answer is given from about 0.35 up, and the surest are near 0.6.
+an answer is given from about 0.35 up, and the surest are near 0.6. With no labels it is how
+sure the model was of the set it would have given, and 0 for a command it did not read.
 
 ## On your own machine
 
-The model runs on your machine, and commands never leave it. Only the names of the
-activities are in the record, and they are uploaded at [every content
+The model runs on your machine, and commands never leave it. Only what it said is in the
+record (the names of the activities, how sure it was and the model's name), and that is uploaded at [every content
 level](upload-contents.md).
 
 ```sh
@@ -65,15 +68,15 @@ sessionly model remove                    # what it said of past commands is kep
 ```
 
 The folder holds five files: `model.onnx` (161 MB), `tokenizer.json`, `policy.json`, the ONNX
-Runtime library (`libonnxruntime.so`, or `.dylib`) and the worker that runs them
-(`sessionly-activity`). They are copied to `activity/` in [Sessionly's
+Runtime library (`libonnxruntime.so`, `libonnxruntime.dylib` on macOS, `onnxruntime.dll` on
+Windows) and the worker that runs them (`sessionly-activity`, `sessionly-activity.exe` on Windows). They are copied to `activity/` in [Sessionly's
 folder](files.md), and the model is asked one command to see that it answers.
 
 From then on a sync asks the model about the shell commands it has not seen, starting the
 worker when there is one to ask about (about 350 MB of memory while it runs, about a tenth of
 a second a command). A command is asked about once: what the model said is kept with the
-session. A sync nobody waits for spends at most 30 seconds on it, and one a command waits for
-3 seconds; what is left is asked when the session next changes. Sessions from before the
+session. A sync nobody waits for, and `sessionly sync`, spend at most 30 seconds on it, and one
+that another command waits for (`list`, `show`, …) 3 seconds; what is left is asked when the session next changes. Sessions from before the
 model was installed are not looked at until `sessionly sync --force`, which asks about every
 command of every session, however long that takes.
 

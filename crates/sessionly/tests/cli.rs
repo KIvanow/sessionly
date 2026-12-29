@@ -2893,6 +2893,25 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
         "{}",
         stderr(&shown)
     );
+    // No server named: they would be sent to one that reads them, and are shown.
+    let mut alone = sessionly(home.path());
+    alone
+        .env("CLAUDE_CODE_REMOTE", "true")
+        .env("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01away")
+        .env("SESSIONLY_COMMANDS", "on")
+        .env_remove("SESSIONLY_URL")
+        .env_remove("SESSIONLY_TOKEN");
+    let shown = alone.args(["export", "s1"]).output().unwrap();
+    assert!(stdout(shown).contains("END-OF-COMMAND"));
+    // And `settings` says that whole commands are sent.
+    let settings = stdout(
+        away(sessionly(home.path()))
+            .arg("settings")
+            .output()
+            .unwrap(),
+    );
+    assert!(settings.contains("Commands:   on"), "{settings}");
+    assert!(settings.contains("shell commands are, whole"), "{settings}");
 
     // A person's machine that looks like a cloud for a while (the platform's
     // variable left set in a terminal) is still a person's machine: it began

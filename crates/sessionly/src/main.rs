@@ -1104,7 +1104,8 @@ fn include_repository(repo: &str) -> Result<()> {
 fn print_settings(config: &config::Config) {
     // Switched on only in the environment, and only where it is followed.
     let whole_commands = config.clone().with_environment().upload_commands
-        && config.machine_id == runtime::CLOUD_MACHINE_ID;
+        && config.machine_id == runtime::CLOUD_MACHINE_ID
+        && runtime::in_cloud();
     println!("Machine id: {}", config.machine_id);
     match &config.server {
         Some(server) => println!("Server:     {}", server.url),

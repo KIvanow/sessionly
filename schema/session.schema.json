@@ -290,7 +290,7 @@
           "const": "previews"
         },
         {
-          "description": "No text from prompts, commands or output at all: counts, sizes,\ntimings, tool names and relative file paths only.",
+          "description": "No text from prompts, commands or output at all: counts, sizes,\ntimings, tool names and relative file paths only. (A cloud session\nwhose environment asks for it sends its shell commands whole all the\nsame, apart from the content level: `command` on a tool call.)",
           "type": "string",
           "const": "metadata"
         }
@@ -1011,7 +1011,7 @@
       "type": "object",
       "properties": {
         "labels": {
-          "description": "The activities, one at least: of `explore`, `edit`, `test`, `build`,\n`install`, `git`, `hosting`, `run`, `filesystem` and `lint` for the\nfirst model. Null when the model was not sure enough to say.",
+          "description": "The activities, one at least: of `explore`, `edit`, `test`, `build`,\n`install`, `git`, `hosting`, `run`, `filesystem` and `lint` for the\nfirst model. Null when the model was not sure enough to say, or did\nnot read the command (too long, or too slow for the server).",
           "type": [
             "array",
             "null"
@@ -1022,7 +1022,7 @@
           "default": null
         },
         "confidence": {
-          "description": "How sure the model was of exactly this set, on its own scale: the\nfirst model answers from about 0.35 up, and is near 0.6 at its surest.",
+          "description": "How sure the model was of exactly this set, on its own scale: the\nfirst model answers from about 0.35 up, and is near 0.6 at its surest.\nWithout labels, how sure it was of the set it would have given; 0 for a\ncommand it did not read.",
           "type": "number",
           "format": "double",
           "default": 0.0

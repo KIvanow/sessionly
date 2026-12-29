@@ -153,7 +153,7 @@ More: [Cloud sessions](docs-site/cloud-sessions.md).
 
 A [GitHub Action](action/) reports each pull request to the server, which works out how much of
 it coding agents wrote, with which models, and how those lines fared in review. Both sides send
-hashes, never source code. More: [Pull requests](docs-site/pull-requests.md).
+hashes, never source code, for this. More: [Pull requests](docs-site/pull-requests.md).
 
 ## Team server
 

@@ -515,14 +515,9 @@ impl Pass<'_> {
                 let worktrees = self.worktrees(stem, subagent_raw, &built.session);
                 // What a model said of a command before stands: it is asked once.
                 // A record that cannot be read is none: this rebuild replaces it.
-                // A ledger that cannot be read leaves the session as it is, answers and all.
-                let before = match ledger.kept(&built.session.session_id) {
-                    Ok(before) => before,
-                    Err(err) => {
-                        let reason = format!("the ledger could not be read: {err:#}");
-                        return Ok(Outcome::Failed(source, reason));
-                    }
-                };
+                // A ledger that cannot be read ends the sync, as one that cannot be
+                // written does: nothing is rebuilt without the answers it holds.
+                let before = ledger.kept(&built.session.session_id)?;
                 self.namer.borrow_mut().name(
                     &mut built.session,
                     &built.commands,

@@ -34,7 +34,9 @@ counts on your machine.
 Before a record leaves the machine:
 
 - **Paths are made relative** to the repository. The working directory and the repository's
-  folder are only shortened to `~/…`. No absolute path under your home directory is sent.
+  folder are only shortened to `~/…`. No absolute path under your home directory is sent, but
+  as written in a whole shell command of a [cloud session](command-activity.md#in-a-cloud-session)
+  that sends them.
 - **The working directory and the repository's folder are sent only under the home
   directory.** Anywhere else (a scratch directory in `/tmp`, whose name can hold your user
   name and the repository's folder, or a checkout or worktree in one, or `/srv/web`) the
