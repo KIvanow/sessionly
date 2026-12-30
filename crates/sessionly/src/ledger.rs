@@ -835,6 +835,23 @@ impl Ledger {
                     let newer =
                         built_from.raw_bytes > raw || built_from.transcript_bytes > transcript;
                     if !newer {
+                        // What is stored is left, but for what this one was
+                        // told of commands it has no answer for: a short sync
+                        // (`list`) may have stored it first, unanswered.
+                        if let Ok(mut stored) = serde_json::from_str::<Session>(&record) {
+                            let answered = |s: &Session| {
+                                s.tool_calls.iter().filter(|c| c.activity.is_some()).count()
+                            };
+                            let before = answered(&stored);
+                            keep_answers(&mut stored, s);
+                            if answered(&stored) > before {
+                                tx.execute(
+                                    "UPDATE sessions SET record = ?2 WHERE session_id = ?1",
+                                    params![stored.session_id, serde_json::to_string(&stored)?],
+                                )?;
+                                tx.commit()?;
+                            }
+                        }
                         return Ok(false);
                     }
                     let mut own = s.clone();
@@ -1951,6 +1968,39 @@ mod tests {
         assert!(ledger.get("a").is_err());
         let kept = ledger.kept("a1").unwrap().unwrap();
         assert_eq!(kept.session.unwrap().session_id, "a1");
+    }
+
+    #[test]
+    fn a_session_stored_first_by_a_shorter_sync_keeps_what_this_one_was_told() {
+        let (_dir, mut ledger) = open();
+        let none = BTreeSet::new();
+        let call = |activity: Option<crate::session::Activity>| crate::session::ToolCall {
+            tool_use_id: "t1".into(),
+            tool: "Bash".into(),
+            activity,
+            ..Default::default()
+        };
+        let answer = crate::session::Activity {
+            labels: Some(vec!["git".into()]),
+            confidence: 0.5,
+            model: "m1".into(),
+        };
+        let read = ledger.kept("s1").unwrap();
+        // A `list` stored it meanwhile, from as much of the capture, its command unanswered.
+        let mut first = session("s1");
+        first.title = Some("first".into());
+        first.tool_calls = vec![call(None)];
+        ledger.upsert(&first, &fingerprint(1), &[]).unwrap();
+        let mut answered = session("s1");
+        answered.title = Some("answered".into());
+        answered.tool_calls = vec![call(Some(answer.clone()))];
+        assert!(!ledger
+            .upsert_unless_changed(&answered, &fingerprint(1), &[], &none, read.as_ref())
+            .unwrap());
+        let kept = ledger.kept("s1").unwrap().unwrap().session.unwrap();
+        // What was stored stays, with the answer it did not have.
+        assert_eq!(kept.title.as_deref(), Some("first"));
+        assert_eq!(kept.tool_calls[0].activity, Some(answer));
     }
 
     #[test]

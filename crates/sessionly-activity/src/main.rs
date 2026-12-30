@@ -59,6 +59,11 @@ impl Worker {
         let mut tokenizer = Tokenizer::from_bytes(read("tokenizer.json")?)
             .map_err(|err| anyhow!("tokenizer.json: {err}"))?;
         tokenizer.with_padding(None);
+        // Its model keeps the words it has split, up to 10,000, for as long as
+        // the worker runs: the words of commands. None is kept.
+        let mut model = tokenizer.get_model().clone();
+        model.resize_cache(0);
+        tokenizer.with_model(model);
         tokenizer
             .with_truncation(Some(TruncationParams {
                 max_length: policy.window,

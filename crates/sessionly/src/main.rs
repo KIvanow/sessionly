@@ -1113,9 +1113,7 @@ fn print_settings(config: &config::Config) {
         }
     };
     // Switched on only in the environment, and only where it is followed.
-    let whole_commands = from_environment.upload_commands
-        && config.machine_id == runtime::CLOUD_MACHINE_ID
-        && runtime::in_cloud();
+    let whole_commands = from_environment.whole_commands(runtime::in_cloud());
     println!("Machine id: {}", config.machine_id);
     // A cloud environment names its server in SESSIONLY_URL and SESSIONLY_TOKEN, and uploads go there.
     match (&config.server, &from_environment.server) {

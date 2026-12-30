@@ -2787,9 +2787,11 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
     let whole = format!("echo {} && cargo test # END-OF-COMMAND", "x".repeat(300));
     // One session with one long shell command, uploaded: what the server was
     // sent of the command. `cloud`: in a sandbox. `asks`: SESSIONLY_COMMANDS=on.
-    // `reads`: the server says it names activities. `older`: the upload
-    // reaches an older copy of it, with no address for whole commands.
-    let sent = |cloud: bool, asks: bool, reads: bool, older: bool| -> (String, usize) {
+    // `reads`: the server says it names activities. `refused`: what the
+    // address for whole commands answers (404: an older copy of the server,
+    // with no such address; 413: too large with them), or 0.
+    let sent = |cloud: bool, asks: bool, reads: bool, refused: u16| -> (String, usize) {
+        let older = refused != 0;
         let home = tempfile::tempdir().unwrap();
         let server = StubServer::start();
         if reads {
@@ -2797,12 +2799,12 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
             server.answer_route("GET", "/api/v1/ping", 200, &ping.to_string());
         }
         if older {
-            let none = r#"{"error":"not found"}"#;
+            let no = r#"{"error":"no"}"#;
             server.answer_route(
                 "PUT",
                 "/api/v1/sessions/cloud/claude-code/s1/commands",
-                404,
-                none,
+                refused,
+                no,
             );
         }
         let with_env = |mut cmd: Command| {
@@ -2874,7 +2876,7 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
         (puts[0].body.clone(), pings)
     };
 
-    let (body, pings) = sent(true, true, true, false);
+    let (body, pings) = sent(true, true, true, 0);
     assert!(
         body.contains("END-OF-COMMAND"),
         "the whole command was not sent"
@@ -2882,17 +2884,20 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
     assert_eq!(pings, 1);
     // A newer copy answered the ping, an older one the upload: it is stored
     // there without the command, which that copy would have kept.
-    let (body, pings) = sent(true, true, true, true);
+    let (body, pings) = sent(true, true, true, 404);
     assert!(!body.contains("END-OF-COMMAND"));
     assert_eq!(pings, 1);
+    // Too large with its commands: sent without them, and not refused again at every upload.
+    let (body, _) = sent(true, true, true, 413);
+    assert!(!body.contains("END-OF-COMMAND"));
     // A server that does not say it reads commands is asked, and sent none:
     // one from before this would keep them.
-    let (body, pings) = sent(true, true, false, false);
+    let (body, pings) = sent(true, true, false, 0);
     assert!(!body.contains("END-OF-COMMAND") && !body.contains("\"command\":\"echo"));
     assert_eq!(pings, 1);
     // Not asked for, or on a person's own machine: none is kept, so no server is asked.
     for (cloud, asks) in [(true, false), (false, true)] {
-        let (body, pings) = sent(cloud, asks, true, false);
+        let (body, pings) = sent(cloud, asks, true, 0);
         assert!(
             !body.contains("END-OF-COMMAND"),
             "cloud {cloud}, asks {asks}"

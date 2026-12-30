@@ -108,7 +108,8 @@ Before a record leaves the machine:
 
 **What a shell command was doing** (`explore`, `test`, `git`…), where [a model on the
 machine](command-activity.md) said, is sent at both levels: the names of the activities, how
-sure the model was and which model it was. Nothing of the command itself.
+sure the model was and which model it was. Nothing of the command itself. A server keeps only
+that of an answer, and none that does not look like one.
 
 **Whole shell commands are a separate switch, off by default, and only for cloud sessions.**
 With `SESSIONLY_COMMANDS=on` in a cloud environment, each shell command of a session there is

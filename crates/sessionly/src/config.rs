@@ -132,6 +132,15 @@ pub fn shell_edits(path: &Path) -> ShellEdits {
 }
 
 impl Config {
+    /// Whether whole shell commands are kept and sent, for a server that
+    /// names them: asked for (`SESSIONLY_COMMANDS`, from the environment),
+    /// in a cloud session's sandbox (`in_cloud`, what the platform says now),
+    /// and by an installation that began as one. Every place that keeps,
+    /// shows, exports or sends them asks this.
+    pub fn whole_commands(&self, in_cloud: bool) -> bool {
+        self.upload_commands && in_cloud && self.machine_id == crate::runtime::CLOUD_MACHINE_ID
+    }
+
     /// Read the config, creating it with a new machine id on first use.
     pub fn load(path: &Path) -> Result<Config> {
         Self::load_with(path, || {

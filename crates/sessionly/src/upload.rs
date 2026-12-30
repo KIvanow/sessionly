@@ -614,10 +614,8 @@ pub fn build(
 
 /// Whether whole shell commands of `session` are sent to a server that
 /// reads them: kept in a cloud sandbox that asked for that (see `activity`).
-fn may_send_commands(config: &Config, session: &Session) -> bool {
-    config.upload_commands
-        && config.machine_id == crate::runtime::CLOUD_MACHINE_ID
-        && session.tool_calls.iter().any(|call| call.command.is_some())
+fn may_send_commands(config: &Config, session: &Session, in_cloud: bool) -> bool {
+    config.whole_commands(in_cloud) && session.tool_calls.iter().any(|call| call.command.is_some())
 }
 
 /// What `export` prints of a session, by the saved settings: what an upload
@@ -642,7 +640,7 @@ pub fn exported(
         config.outcomes,
     )?;
     let mut warning = None;
-    if may_send_commands(&sending, session) {
+    if may_send_commands(&sending, session, crate::runtime::in_cloud()) {
         let reads = match &sending.server {
             None => true,
             Some(server) => Client::new(server)
@@ -997,17 +995,19 @@ mod tests {
             machine_id: crate::runtime::CLOUD_MACHINE_ID.into(),
             ..Config::default()
         };
-        assert!(may_send_commands(&config, &session));
+        assert!(may_send_commands(&config, &session, true));
+        // Kept in a sandbox, and then no longer in one: not sent, as `settings` says.
+        assert!(!may_send_commands(&config, &session, false));
         // A person's machine, though the record holds one.
         config.machine_id = "laptop-1".into();
-        assert!(!may_send_commands(&config, &session));
+        assert!(!may_send_commands(&config, &session, true));
         config.machine_id = crate::runtime::CLOUD_MACHINE_ID.into();
         config.upload_commands = false;
-        assert!(!may_send_commands(&config, &session));
+        assert!(!may_send_commands(&config, &session, true));
         // Nothing to send.
         config.upload_commands = true;
         session.tool_calls[0].command = None;
-        assert!(!may_send_commands(&config, &session));
+        assert!(!may_send_commands(&config, &session, true));
     }
 
     #[test]
@@ -1920,6 +1920,11 @@ fn no_address_for_commands(err: &SendError) -> bool {
     }
 }
 
+/// An upload larger than the server takes.
+fn too_large(err: &SendError) -> bool {
+    matches!(err, SendError::Rejected(m) if m.starts_with("HTTP 413"))
+}
+
 /// What a server made of being asked to take a session back.
 #[derive(Debug, PartialEq)]
 pub enum TakenBack {
@@ -2079,7 +2084,7 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
             true,
         )?;
         // Asked on a dry run too: what is counted is what would be sent.
-        if may_send_commands(config, &session)
+        if may_send_commands(config, &session, crate::runtime::in_cloud())
             && *reads_commands.get_or_insert_with(|| client.reads_commands())
         {
             with_commands(&mut built, &session);
@@ -2118,8 +2123,14 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
         // and an older one (one rolled back, or not yet replaced): the older
         // has no address for commands. The session is sent without them, and
         // no other is sent with them in this run.
-        if brings_commands(&payload) && answer.as_ref().is_err_and(no_address_for_commands) {
-            reads_commands = Some(false);
+        // Or the commands make it larger than the server takes, which it
+        // would be at every upload: that session goes without them.
+        let no_address = answer.as_ref().is_err_and(no_address_for_commands);
+        let too_large = answer.as_ref().is_err_and(too_large);
+        if brings_commands(&payload) && (no_address || too_large) {
+            if no_address {
+                reads_commands = Some(false);
+            }
             for call in &mut payload.session.tool_calls {
                 call.command = None;
             }

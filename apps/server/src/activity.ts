@@ -162,18 +162,18 @@ const LATE = new WeakSet<Named>();
  * The calls not asked again by a model while this server runs: one it took
  * too long over that keeps an earlier model's answer, and one asked once more
  * after an answer of its own without labels or confidence (it did not read
- * the command, or not in time). By a hash of the session, the call and the
- * model, and never the command.
+ * the command, or not in time). By a hash of the organisation, the session,
+ * the call and the model, and never the command.
  */
 const NOT_AGAIN = new Set<string>();
 const notAgain = (key: string) => {
   if (NOT_AGAIN.size >= 10_000) NOT_AGAIN.clear();
   NOT_AGAIN.add(key);
 };
-const callKey = (upload: Upload, toolUseId: string, model: string) => {
+const callKey = (org: string, upload: Upload, toolUseId: string, model: string) => {
   const s = upload.session;
   return createHash("sha256")
-    .update(JSON.stringify([s?.machine_id, s?.source, s?.session_id, toolUseId, model]))
+    .update(JSON.stringify([org, s?.machine_id, s?.source, s?.session_id, toolUseId, model]))
     .digest("base64url");
 };
 
@@ -407,10 +407,22 @@ const fromCollector = (a: Named): boolean =>
   a.confidence >= 0 &&
   a.confidence <= 1 &&
   (a.labels === null || (Array.isArray(a.labels) && a.labels.length > 0 && a.labels.length <= 16 && a.labels.every((l) => typeof l === "string" && NAME.test(l))));
-const withoutActivity = (call: Call): Call => {
-  const { activity: _, ...rest } = call;
-  return rest;
+/**
+ * An answer as it is kept: labels, confidence and model, and nothing else,
+ * or none for what does not look like one. The same object where it already
+ * is just that.
+ */
+const answerOf = (a: unknown): Named | undefined => {
+  if (!isNamed(a) || !fromCollector(a)) return undefined;
+  const keys = Object.keys(a);
+  return keys.length === 3 && "labels" in a ? a : { labels: a.labels, confidence: a.confidence, model: a.model };
 };
+/**
+ * Answers put back from what was read before an upload waited for the
+ * model: when the session is stored, what is stored by then wins over them
+ * (`withKept`), since another upload may have stored a newer one meanwhile.
+ */
+const CARRIED = new WeakSet<Named>();
 /** The answer stored for a command the model took too long over: no labels, and a confidence of 0. */
 const unread = (a: Named | undefined) => a !== undefined && a.labels === null && a.confidence === 0;
 
@@ -421,18 +433,24 @@ export function mayNeedNaming(upload: Upload): boolean {
 }
 
 /**
- * An upload without its whole commands. Whatever stores an upload stores
- * this (`storeUpload`), so that no way in keeps one.
+ * An upload without its whole commands, and with only answers that look
+ * like answers (labels, confidence and model). Whatever stores an upload
+ * stores this (`storeUpload`), so that no way in keeps one, or anything else
+ * in an answer's place.
  */
 export function withoutCommands(upload: Upload): Upload {
   const calls = upload.session?.tool_calls;
-  if (!Array.isArray(calls) || !calls.some((call) => call != null && typeof call === "object" && "command" in call)) return upload;
+  if (!Array.isArray(calls)) return upload;
+  let changed = false;
   const stripped = calls.map((call) => {
-    if (call == null || typeof call !== "object" || !("command" in call)) return call;
-    const { command: _, ...rest } = call;
-    return rest;
+    if (call == null || typeof call !== "object") return call;
+    const answer = call.activity === undefined ? undefined : answerOf(call.activity);
+    if (!("command" in call) && answer === call.activity) return call;
+    changed = true;
+    const { command: _, activity: __, ...rest } = call;
+    return answer ? { ...rest, activity: answer } : rest;
   });
-  return { ...upload, session: { ...upload.session, tool_calls: stripped } };
+  return changed ? { ...upload, session: { ...upload.session, tool_calls: stripped } } : upload;
 }
 
 /**
@@ -444,7 +462,13 @@ export function withoutCommands(upload: Upload): Upload {
  * read) does not lose what is known. Without a model the commands are only
  * taken out.
  */
-export async function named(upload: Upload, kept: Map<string, Named>, activity: Activity | null, until = Date.now() + MOST_MS): Promise<Upload> {
+export async function named(
+  upload: Upload,
+  kept: Map<string, Named>,
+  activity: Activity | null,
+  until = Date.now() + MOST_MS,
+  org = "",
+): Promise<Upload> {
   const calls = upload.session?.tool_calls;
   if (!Array.isArray(calls)) return upload;
   // Only a cloud session's commands are read: one from a person's own machine has none to send, and one that does all the same is not kept either.
@@ -452,16 +476,20 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
   const asked: { at: number; command: string; again: boolean }[] = [];
   const out: Call[] = calls.map((call, at) => {
     if (call == null || typeof call !== "object") return call;
-    const { command, ...rest } = call;
+    const { command, activity: sent, ...rest } = call;
     const was = typeof call.tool_use_id === "string" ? kept.get(call.tool_use_id) : undefined;
-    // What the collector's own model said is what it sent, if it looks like an answer: labels shaped as activities' names, never text of the command.
-    if (isNamed(call.activity)) return fromCollector(call.activity) ? rest : withoutActivity(rest);
-    const tried = reads && was && NOT_AGAIN.has(callKey(upload, call.tool_use_id!, activity.model));
+    // What the collector's own model said is what it sent, if it looks like an answer (labels shaped as activities' names, never text of the
+    // command), and only that of it. What does not is no answer.
+    const own = sent === undefined ? undefined : answerOf(sent);
+    if (own) return { ...rest, activity: own };
+    const tried = reads && was && NOT_AGAIN.has(callKey(org, upload, call.tool_use_id!, activity.model));
     // An answer of this model stands, but for one without labels or confidence, which is asked once more: it may not have been read in time
     // because of the worker, and not the command.
     const stands = was?.model === activity?.model && !unread(was);
     if (reads && !tried && typeof command === "string" && command.trim() && !stands) asked.push({ at, command, again: unread(was) });
-    return was ? { ...rest, activity: was } : rest;
+    if (!was) return rest;
+    CARRIED.add(was);
+    return { ...rest, activity: was };
   });
   if (activity && asked.length) {
     // The same command run again is asked about once.
@@ -474,10 +502,10 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
       if (!answer) continue;
       const call = out[at] as Call;
       // Asked once more, and still not read (in time, or at all): not again. An answer is stored, and needs no such note.
-      if (again && unread(answer)) notAgain(callKey(upload, call.tool_use_id!, answer.model));
+      if (again && unread(answer)) notAgain(callKey(org, upload, call.tool_use_id!, answer.model));
       // A command that took too long has no answer to put in place of one given before, and is not asked again meanwhile.
       if (LATE.has(answer) && isNamed(call.activity)) {
-        notAgain(callKey(upload, call.tool_use_id!, answer.model));
+        notAgain(callKey(org, upload, call.tool_use_id!, answer.model));
         continue;
       }
       out[at] = { ...call, activity: answer };
@@ -488,16 +516,18 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
 
 /**
  * `session` with what was said of its calls before, for each call that
- * brings no answer of its own. For the moment a session is stored: another
+ * brings no answer of its own, or only one put back from what was read
+ * before it waited (`CARRIED`). For the moment a session is stored: another
  * upload of it may have stored answers while this one waited for the model,
- * and what replaces them must not have fewer.
+ * and what replaces them must not have fewer, or older ones.
  */
 export function withKept<S extends NonNullable<Upload["session"]>>(session: S, kept: Map<string, Named>): S {
   const calls = session.tool_calls;
   if (!Array.isArray(calls) || kept.size === 0) return session;
   let changed = false;
   const out = calls.map((call) => {
-    const was = call && typeof call.tool_use_id === "string" && !isNamed(call.activity) ? kept.get(call.tool_use_id) : undefined;
+    const stale = !isNamed(call?.activity) || CARRIED.has(call.activity);
+    const was = call && typeof call.tool_use_id === "string" && stale ? kept.get(call.tool_use_id) : undefined;
     if (!was) return call;
     changed = true;
     return { ...call, activity: was };

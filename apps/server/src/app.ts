@@ -506,7 +506,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
       if (row === null) read = null;
       else kept = keptActivities(row.calls);
     }
-    c.set("upload", await named(upload, kept, read));
+    c.set("upload", await named(upload, kept, read, undefined, c.get("principal").orgId));
     await next();
   });
   api.put("/prs", async (c, next) => {

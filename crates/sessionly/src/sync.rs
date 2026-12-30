@@ -91,9 +91,7 @@ pub fn sync_all(
     // where the platform says this is one, and this installation began as
     // one. A person's machine that only looks like a cloud for a moment (a
     // variable left set in a terminal) keeps none.
-    let keep = config.upload_commands
-        && crate::runtime::in_cloud()
-        && config.machine_id == crate::runtime::CLOUD_MACHINE_ID;
+    let keep = config.whole_commands(crate::runtime::in_cloud());
     let mut namer = crate::activity::Namer::new(&data_dir, keep, force, outcomes_for.waited);
     let mut report = run_with(&sources, ledger, &config.machine_id, force, &mut namer)?;
     if let Some(why) = namer.failed() {

@@ -74,7 +74,9 @@ Runtime library (`libonnxruntime.so`, `libonnxruntime.dylib` on macOS, `onnxrunt
 Windows) and the worker that runs them (`sessionly-activity`, `sessionly-activity.exe` on Windows). They are copied to `activity/` in [Sessionly's
 folder](files.md), and the model is asked one command to see that it answers. The model's name
 in `policy.json` is what its answers are uploaded under: letters, digits, `.`, `_` and `-`, at
-most 64, or it is not installed (a server keeps answers under no other).
+most 64, or it is not installed (a server keeps answers under no other). So are the names of
+the activities its policy lists: lower case letters, digits, `_` and `-`, at most 32 and
+beginning with a letter, and 16 of them at most. An answer with any other label is no answer.
 
 From then on a sync asks the model about the shell commands it has not seen, starting the
 worker when there is one to ask about (about 350 MB of memory while it runs, about a tenth of

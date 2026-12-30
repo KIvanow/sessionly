@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Hono } from "hono";
-import { activityFrom, workerActivity, type Activity } from "../src/activity.ts";
+import { activityFrom, named, workerActivity, type Activity, type Named } from "../src/activity.ts";
 import { createApp, type Env } from "../src/app.ts";
 import { DEFAULT_ORG } from "../src/auth.ts";
 import { storeUpload } from "../src/sessions.ts";
@@ -276,6 +276,72 @@ test("what a collector's own model said is kept as it was sent", async () => {
   const odd = await stored("local-3");
   assert.deepEqual(odd.calls.map((c) => c.activity), [undefined, undefined, undefined, { labels: null, confidence: 0.2, model: "m" }]);
   assert.ok(!odd.text.includes("git push") && !odd.text.includes("rm -rf"));
+});
+
+test("an answer is kept as labels, confidence and model, and nothing else in its place", async () => {
+  const app = createApp(db, { activity: firstWord() });
+  for (const cloud of [true, false]) {
+    const id = `shape-${cloud}`;
+    const calls: Sent[] = [
+      { id: "t1", activity: { labels: ["git"] } },
+      { id: "t2", activity: { labels: ["git"], confidence: 0.5, model: "m", extra: "SECRET2" } },
+      { id: "t3", activity: { whatever: "SECRET3" } },
+    ];
+    assert.equal((await put(app, upload(id, calls, cloud))).status, 200);
+    const kept = await stored(id);
+    assert.deepEqual(
+      kept.calls.map((c) => c.activity),
+      [undefined, { labels: ["git"], confidence: 0.5, model: "m" }, undefined],
+    );
+    assert.ok(!kept.text.includes("SECRET"));
+  }
+});
+
+test("an answer stored while an upload waited for the model is not replaced by what that upload read before", async () => {
+  // Read before: not read in time by this model, or said by an earlier one.
+  const cases: [string, string, Named][] = [
+    ["unread", "m1", { labels: null, confidence: 0, model: "m1" }],
+    ["older", "m0", { labels: ["old"], confidence: 0.5, model: "m0" }],
+  ];
+  for (const [label, model, before] of cases) {
+    const id = `meanwhile-${label}`;
+    const calls: Sent[] = [{ id: "t1", command: "git status" }];
+    const seeding: Activity = { model, reads: () => true, name: async (cs) => cs.map(() => before), stop() {} };
+    await put(createApp(db, { activity: seeding }), upload(id, calls));
+    assert.deepEqual((await stored(id)).calls[0].activity, before);
+    // While this one waits, another upload of the session is answered and stored; this one then gets no answer.
+    const answering = createApp(db, { activity: firstWord("m1") });
+    const waiting: Activity = {
+      model: "m1",
+      reads: () => true,
+      async name(cs) {
+        assert.equal((await put(answering, upload(id, calls))).status, 200);
+        return cs.map(() => null);
+      },
+      stop() {},
+    };
+    assert.equal((await put(createApp(db, { activity: waiting }), upload(id, calls))).status, 200);
+    assert.deepEqual((await stored(id)).calls[0].activity, { labels: ["git"], confidence: 0.9, model: "m1" }, label);
+  }
+});
+
+test("a command not asked again in one organisation is still asked in another", async () => {
+  const asked: string[] = [];
+  const declining: Activity = {
+    model: "m1",
+    reads: () => true,
+    async name(cs) {
+      asked.push(...cs);
+      return cs.map(() => ({ labels: null, confidence: 0, model: "m1" }));
+    },
+    stop() {},
+  };
+  const sent = upload("two-orgs", [{ id: "t1", command: "a very long heredoc" }]) as any;
+  const kept = new Map([["t1", { labels: null, confidence: 0, model: "m1" }]]);
+  await named(sent, kept, declining, undefined, "org-a");
+  await named(sent, kept, declining, undefined, "org-a");
+  await named(sent, kept, declining, undefined, "org-b");
+  assert.equal(asked.length, 2);
 });
 
 test("whole commands are read only from the address for them: an older server has none, and refuses what is sent there", async () => {

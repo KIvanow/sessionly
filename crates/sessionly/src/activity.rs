@@ -132,6 +132,9 @@ fn is_model_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// The most labels one answer may have, as a server keeps them.
+const MOST_LABELS: usize = 16;
+
 /// What an activity's name looks like: lower case, at most 32 characters.
 fn looks_like_a_name(label: &str) -> bool {
     let mut chars = label.chars();
@@ -316,9 +319,10 @@ impl Worker {
             labels => match serde_json::from_value::<Vec<String>>(labels.clone()) {
                 Ok(labels)
                     if !labels.is_empty()
-                        && labels.iter().all(|l| match &self.names {
-                            Some(names) => names.contains(l),
-                            None => looks_like_a_name(l),
+                        && labels.len() <= MOST_LABELS
+                        && labels.iter().all(|l| {
+                            looks_like_a_name(l)
+                                && self.names.as_ref().is_none_or(|names| names.contains(l))
                         }) =>
                 {
                     Some(labels)
@@ -564,6 +568,21 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
                 "the model's name in policy.json, {model:?}, is not one a server keeps answers under: \
                  letters, digits, '.', '_' and '-', at most 64"
             );
+        }
+        // Nor one whose activities a server would not keep: their names, and how many.
+        if let Some(names) = activity_names(&new) {
+            if let Some(name) = names.iter().find(|name| !looks_like_a_name(name)) {
+                anyhow::bail!(
+                    "policy.json names an activity {name:?}, which is not one a server keeps: \
+                     lower case letters, digits, '_' and '-', at most 32, beginning with a letter"
+                );
+            }
+            if names.len() > MOST_LABELS {
+                anyhow::bail!(
+                    "policy.json names {} activities, more than the {MOST_LABELS} a server keeps",
+                    names.len()
+                );
+            }
         }
         let why = |stop: Stop| match stop {
             Stop::Late => anyhow!("the worker did not answer in two minutes"),
@@ -981,6 +1000,16 @@ echo '{"labels":["git"],"confidence":0.5}'"#;
             err.contains("not one a server keeps answers under"),
             "{err}"
         );
+        assert_eq!(installed(&there).as_deref(), Some("m1"));
+        // And one whose activities a server would not keep.
+        let unkept = folder("m4", "m4");
+        std::fs::write(
+            unkept.path().join("policy.json"),
+            r#"{"model":"m4","activities":[{"name":"git","of":["git"]},{"name":"UnitTest","of":["test"]}]}"#,
+        )
+        .unwrap();
+        let err = install(data.path(), unkept.path()).unwrap_err().to_string();
+        assert!(err.contains("\"UnitTest\""), "{err}");
         assert_eq!(installed(&there).as_deref(), Some("m1"));
 
         let second = folder("m2", "m2");

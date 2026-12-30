@@ -75,7 +75,8 @@ The binary uses these endpoints, all with `Authorization: Bearer <token>`. The
   brings whole shell commands (a [cloud session's](command-activity.md#in-a-cloud-session)) goes
   to `…/{session_id}/commands` instead, which only a server that reads them has. A server that
   refuses that address (`404`, or `403` for an environment's token) is sent the session again
-  at the first, without its commands, and no other session of that run is sent with them.
+  at the first, without its commands, and no other session of that run is sent with them. One
+  too large with them (`413`) is sent without them too, that session alone.
 - `DELETE /api/v1/sessions/{machine_id}/{source}/{session_id}` takes one back. The binary
   sends it only for a session that has become part of another (a Codex subagent's thread
   uploaded before its session was known), and only once the server has the session it is
