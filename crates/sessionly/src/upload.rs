@@ -1832,12 +1832,19 @@ impl Client {
         )
     }
 
-    /// Store or replace one session on the server.
+    /// Store or replace one session on the server. One that brings whole
+    /// shell commands goes to the address for them, which only a server that
+    /// names them has: one from before refuses it there (404, or 403 for an
+    /// env token), where it would have kept them at the other.
     pub fn put_session(&self, upload: &Upload) -> Result<PutResult, SendError> {
         let s = &upload.session;
+        let mut url = self.session_url(&s.machine_id, &s.source, &s.session_id);
+        if brings_commands(upload) {
+            url.push_str("/commands");
+        }
         Self::check(
             self.agent
-                .put(self.session_url(&s.machine_id, &s.source, &s.session_id))
+                .put(url)
                 .header("Authorization", format!("Bearer {}", self.token))
                 .send_json(upload),
         )
@@ -1874,6 +1881,22 @@ impl Client {
             Err(other) => Err(other),
         }
     }
+}
+
+/// Whether an upload brings whole shell commands.
+fn brings_commands(upload: &Upload) -> bool {
+    upload
+        .session
+        .tool_calls
+        .iter()
+        .any(|call| call.command.is_some())
+}
+
+/// A refusal of the address for whole commands by a server that has none:
+/// one from before it named them (or a copy of one, beside a newer one).
+fn no_address_for_commands(err: &SendError) -> bool {
+    matches!(err, SendError::Auth(m) | SendError::Rejected(m)
+        if m.starts_with("HTTP 403") || m.starts_with("HTTP 404"))
 }
 
 /// What a server made of being asked to take a session back.
@@ -2040,7 +2063,7 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
         {
             with_commands(&mut built, &session);
         }
-        let (payload, hash, current) = to_send(built, config.outcomes);
+        let (mut payload, mut hash, current) = to_send(built, config.outcomes);
         let ran_in = session
             .cwd
             .as_deref()
@@ -2069,7 +2092,20 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
             report.sent += 1;
             continue;
         }
-        match client.put_session(&payload) {
+        let mut answer = client.put_session(&payload);
+        // The ping and the upload may reach two copies of the server, a newer
+        // and an older one (one rolled back, or not yet replaced): the older
+        // has no address for commands. The session is sent without them, and
+        // no other is sent with them in this run.
+        if brings_commands(&payload) && answer.as_ref().is_err_and(no_address_for_commands) {
+            reads_commands = Some(false);
+            for call in &mut payload.session.tool_calls {
+                call.command = None;
+            }
+            hash = payload_hash(&payload);
+            answer = client.put_session(&payload);
+        }
+        match answer {
             Ok(result) if result.excluded => {
                 // Stopped since the list was read, or the list could not be
                 // read. The rest of that repository need not be sent to learn it.

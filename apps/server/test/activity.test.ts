@@ -70,8 +70,11 @@ function upload(id: string, calls: Sent[], cloud = true) {
   };
 }
 
-const put = (app: Hono<Env>, sent: ReturnType<typeof upload>) =>
-  call(app, "PUT", `/sessions/${sent.session.machine_id}/claude-code/${sent.session.session_id}`, sent);
+/** An upload as a collector sends it: one that brings whole commands to the address for them, as the collector does. */
+const put = (app: Hono<Env>, sent: ReturnType<typeof upload>, to?: "plain" | "commands") => {
+  const commands = to ? to === "commands" : sent.session.tool_calls.some((c) => "command" in c);
+  return call(app, "PUT", `/sessions/${sent.session.machine_id}/claude-code/${sent.session.session_id}${commands ? "/commands" : ""}`, sent);
+};
 
 async function stored(id: string): Promise<{ text: string; calls: any[] }> {
   const [row] = await db.asOrg(DEFAULT_ORG, (scoped) =>
@@ -218,7 +221,10 @@ test("a command too slow for a new model keeps what an earlier model said of it"
     // The one without an answer is asked once more, and is slow again; then neither is asked: the third upload does not wait for them.
     // (A command answered between them: three slow ones in a row would be the worker failing.)
     const again = [{ id: "t1", command: "hang on" }, { id: "t3", command: "git" }, { id: "t2", command: "hang up" }];
+    const asking = Date.now();
     assert.equal((await put(createApp(db, { activity: slow }), upload("slow", again))).status, 200);
+    // It was asked: the upload waited out its time.
+    assert.ok(Date.now() - asking >= 250, `${Date.now() - asking} ms`);
     assert.deepEqual((await stored("slow")).calls[2].activity, { labels: null, confidence: 0, model: "m1" });
     const started = Date.now();
     assert.equal((await put(createApp(db, { activity: slow }), upload("slow", again))).status, 200);
@@ -262,6 +268,32 @@ test("what a collector's own model said is kept as it was sent", async () => {
   assert.equal((await put(app, upload("local-2", [{ id: "t1", command: "git push # SECRET" }], false))).status, 200);
   assert.deepEqual(model.asked, []);
   assert.ok(!(await stored("local-2")).text.includes("SECRET"));
+  // What does not look like an answer is not kept: labels that are not activities' names (a command echoed), a model's name that is not one.
+  const echoed = { labels: ["git push origin main"], confidence: 0.9, model: "command-activity-1" };
+  const named = { labels: ["git"], confidence: 0.9, model: "rm -rf / # a command" };
+  const over = { labels: ["git"], confidence: 7, model: "command-activity-1" };
+  assert.equal((await put(app, upload("local-3", [{ id: "t1", activity: echoed }, { id: "t2", activity: named }, { id: "t3", activity: over }, { id: "t4", activity: { labels: null, confidence: 0.2, model: "m" } }], false))).status, 200);
+  const odd = await stored("local-3");
+  assert.deepEqual(odd.calls.map((c) => c.activity), [undefined, undefined, undefined, { labels: null, confidence: 0.2, model: "m" }]);
+  assert.ok(!odd.text.includes("git push") && !odd.text.includes("rm -rf"));
+});
+
+test("whole commands are read only from the address for them: an older server has none, and refuses what is sent there", async () => {
+  const model = firstWord();
+  const app = createApp(db, { activity: model });
+  // Sent to the plain address, as to a server from before naming them: taken out unread.
+  assert.equal((await put(app, upload("plain", [{ id: "t1", command: "git status # SECRET" }]), "plain")).status, 200);
+  assert.deepEqual(model.asked, []);
+  const plain = await stored("plain");
+  assert.equal(plain.calls[0].activity, undefined);
+  assert.ok(!plain.text.includes("SECRET"));
+  // To the address for them (an env token may upload there): named, and not kept.
+  assert.equal((await put(app, upload("plain", [{ id: "t1", command: "git status # SECRET" }]), "commands")).status, 200);
+  assert.deepEqual(model.asked, ["git status # SECRET"]);
+  assert.deepEqual((await stored("plain")).calls[0].activity, { labels: ["git"], confidence: 0.9, model: "m1" });
+  // An env token may not take a session back at that address.
+  const back = await call(app, "DELETE", "/sessions/cloud/claude-code/plain/commands");
+  assert.equal(back.status, 403);
 });
 
 /** A worker, as a script: what the real one says, by the command's first word. */
@@ -410,6 +442,12 @@ ${ANSWERING.replace('if (command === "die") process.exit(1);', `appendFileSync($
     }
   } finally {
     model.stop();
+    // Whatever this left (a worker that heeds no request to stop) would hold the run open: a failure here is a failure, not a hang.
+    for (const pid of readFileSync(pids, "utf8").trim().split("\n").filter(Boolean).map(Number)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
   }
 });
 

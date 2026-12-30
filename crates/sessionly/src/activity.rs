@@ -15,7 +15,7 @@
 //! An answer is a model's and can be wrong. The model leaves about one
 //! command in eight without one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -105,6 +105,31 @@ struct Worker {
     could_not_read: Option<String>,
     /// Its lines, read on a thread of their own so that waiting for one can end.
     said: Receiver<String>,
+    /// The activities its policy names: labels that are not one of them
+    /// (a worker that says back what it was asked) are no answer. Without
+    /// such a list, a label must look like an activity's name, as the server
+    /// has it.
+    names: Option<HashSet<String>>,
+}
+
+/// The names of the activities `dir`'s policy lists, if it lists them.
+fn activity_names(dir: &Path) -> Option<HashSet<String>> {
+    let policy: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("policy.json")).ok()?).ok()?;
+    let names = policy["activities"]
+        .as_array()?
+        .iter()
+        .filter_map(|activity| activity["name"].as_str().map(str::to_string))
+        .collect();
+    Some(names)
+}
+
+/// What an activity's name looks like: lower case, at most 32 characters.
+fn looks_like_a_name(label: &str) -> bool {
+    let mut chars = label.chars();
+    label.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
 /// Write each line asked to the worker, until there are no more or it takes
@@ -220,6 +245,7 @@ impl Worker {
             wrote,
             said,
             could_not_read: None,
+            names: activity_names(dir),
         };
         // Its first line, once the model is loaded: which model it is. The
         // folder may have been replaced since its name was read.
@@ -277,10 +303,20 @@ impl Worker {
         }
         let labels = match &said["labels"] {
             Value::Null => None,
-            labels => Some(
-                serde_json::from_value::<Vec<String>>(labels.clone())
-                    .map_err(|err| Stop::Failed(err.to_string()))?,
-            ),
+            // Only the policy's activities: anything else is no answer, and
+            // is not said back either (it may be the command).
+            labels => match serde_json::from_value::<Vec<String>>(labels.clone()) {
+                Ok(labels)
+                    if !labels.is_empty()
+                        && labels.iter().all(|l| match &self.names {
+                            Some(names) => names.contains(l),
+                            None => looks_like_a_name(l),
+                        }) =>
+                {
+                    Some(labels)
+                }
+                _ => return Ok(None),
+            },
         };
         Ok(Some(Activity {
             labels,
@@ -774,6 +810,34 @@ done"#;
         assert_eq!(local.failed, None);
         // Not asked again in this run.
         assert_eq!(local.answers.get("an odd one"), Some(&None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn labels_that_are_not_the_models_activities_are_no_answer() {
+        // Says back what it is asked, as labels or as one label; and reads "git" as git.
+        let echoing = r#"echo '{"model":"m1"}'
+while read -r line; do
+  case "$line" in
+    *push*) echo "{\"labels\":[$line],\"confidence\":0.9}" ;;
+    *pull*) echo "{\"labels\":$line,\"confidence\":0.9}" ;;
+    *) echo '{"labels":["git"],"confidence":0.5}' ;;
+  esac
+done"#;
+        let (dir, mut local) = scripted(echoing, None);
+        assert_eq!(local.answer("git push origin main"), None);
+        assert_eq!(local.answer("git pull origin main"), None);
+        assert_eq!(local.failed, None, "what it said back is not kept as why");
+        assert!(local.answer("git status").is_some());
+        // With a policy that lists its activities, only those are labels.
+        std::fs::write(
+            dir.path().join("policy.json"),
+            r#"{"model":"m1","activities":[{"name":"test","of":["test"]}]}"#,
+        )
+        .unwrap();
+        let (_other, mut listed) = scripted(echoing, None);
+        listed.dir = dir.path().to_path_buf();
+        assert_eq!(listed.answer("git log"), None);
     }
 
     #[cfg(unix)]

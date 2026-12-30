@@ -2787,13 +2787,23 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
     let whole = format!("echo {} && cargo test # END-OF-COMMAND", "x".repeat(300));
     // One session with one long shell command, uploaded: what the server was
     // sent of the command. `cloud`: in a sandbox. `asks`: SESSIONLY_COMMANDS=on.
-    // `reads`: the server says it names activities.
-    let sent = |cloud: bool, asks: bool, reads: bool| -> (String, usize) {
+    // `reads`: the server says it names activities. `older`: the upload
+    // reaches an older copy of it, with no address for whole commands.
+    let sent = |cloud: bool, asks: bool, reads: bool, older: bool| -> (String, usize) {
         let home = tempfile::tempdir().unwrap();
         let server = StubServer::start();
         if reads {
             let ping = json!({ "ok": true, "activity": "command-activity-1" });
             server.answer_route("GET", "/api/v1/ping", 200, &ping.to_string());
+        }
+        if older {
+            let none = r#"{"error":"not found"}"#;
+            server.answer_route(
+                "PUT",
+                "/api/v1/sessions/cloud/claude-code/s1/commands",
+                404,
+                none,
+            );
         }
         let with_env = |mut cmd: Command| {
             cmd.env("SESSIONLY_URL", &server.url)
@@ -2827,7 +2837,16 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
         let out = upload.arg("upload").output().unwrap();
         assert!(out.status.success(), "{}", stderr(&out));
         let puts = server.puts();
-        assert_eq!(puts.len(), 1, "{}", stdout(out));
+        // Refused at the address for commands, it is sent again without them.
+        assert_eq!(puts.len(), if older { 2 } else { 1 }, "{}", stdout(out));
+        // Whole commands go only to the address for them.
+        for put in &puts {
+            assert_eq!(
+                put.path.ends_with("/commands"),
+                put.body.contains("END-OF-COMMAND")
+            );
+        }
+        let puts = &puts[puts.len() - 1..];
         let pings = server
             .requests()
             .iter()
@@ -2844,28 +2863,36 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
         let mut export = with_env(sessionly(home.path()));
         let shown = export.args(["export", "s1"]).output().unwrap();
         assert!(shown.status.success(), "{}", stderr(&shown));
-        assert_eq!(
-            stdout(shown).contains("END-OF-COMMAND"),
-            puts[0].body.contains("END-OF-COMMAND"),
-            "cloud {cloud}, asks {asks}, reads {reads}"
-        );
+        // (What the next upload would send: commands again, once more to the address for them.)
+        if !older {
+            assert_eq!(
+                stdout(shown).contains("END-OF-COMMAND"),
+                puts[0].body.contains("END-OF-COMMAND"),
+                "cloud {cloud}, asks {asks}, reads {reads}"
+            );
+        }
         (puts[0].body.clone(), pings)
     };
 
-    let (body, pings) = sent(true, true, true);
+    let (body, pings) = sent(true, true, true, false);
     assert!(
         body.contains("END-OF-COMMAND"),
         "the whole command was not sent"
     );
     assert_eq!(pings, 1);
+    // A newer copy answered the ping, an older one the upload: it is stored
+    // there without the command, which that copy would have kept.
+    let (body, pings) = sent(true, true, true, true);
+    assert!(!body.contains("END-OF-COMMAND"));
+    assert_eq!(pings, 1);
     // A server that does not say it reads commands is asked, and sent none:
     // one from before this would keep them.
-    let (body, pings) = sent(true, true, false);
+    let (body, pings) = sent(true, true, false, false);
     assert!(!body.contains("END-OF-COMMAND") && !body.contains("\"command\":\"echo"));
     assert_eq!(pings, 1);
     // Not asked for, or on a person's own machine: none is kept, so no server is asked.
     for (cloud, asks) in [(true, false), (false, true)] {
-        let (body, pings) = sent(cloud, asks, true);
+        let (body, pings) = sent(cloud, asks, true, false);
         assert!(
             !body.contains("END-OF-COMMAND"),
             "cloud {cloud}, asks {asks}"
@@ -2923,6 +2950,25 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
     assert!(
         settings
             .contains("Server:     http://127.0.0.1:9 (from SESSIONLY_URL and SESSIONLY_TOKEN)"),
+        "{settings}"
+    );
+    // So is what else the environment sets over the saved settings.
+    let settings = stdout(
+        away(sessionly(home.path()))
+            .env("SESSIONLY_CONTENT", "previews")
+            .env("SESSIONLY_OUTCOMES", "off")
+            .arg("settings")
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        settings.contains("Uploads:    previews (")
+            && settings.contains(") (from SESSIONLY_CONTENT)"),
+        "{settings}"
+    );
+    assert!(settings.contains("(from SESSIONLY_OUTCOMES)"), "{settings}");
+    assert!(
+        !settings.contains("(from SESSIONLY_LINE_HASHES)"),
         "{settings}"
     );
 

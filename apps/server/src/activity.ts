@@ -247,8 +247,10 @@ export function workerActivity(
     unstarted.catch(() => {});
     if (!child.stdout || !child.stderr || !child.stdin) return unstarted;
     let said = "";
+    // What it writes is kept only until it is ready: after that it may quote a command. Still read, so that it never fills the pipe.
+    let ready = false;
     child.stderr.on("data", (chunk: Buffer) => {
-      said = (said + chunk.toString()).slice(0, 2000);
+      if (!ready) said = (said + chunk.toString()).slice(0, 2000);
     });
     // A worker that is gone: writing to it must not end the server.
     child.stdin.on("error", () => {});
@@ -287,6 +289,8 @@ export function workerActivity(
       child.kill();
       throw new Error("the server is stopping");
     }
+    ready = true;
+    said = "";
     const it = { child, lines, how };
     child.once("exit", () => {
       if (running === it) running = null;
@@ -396,6 +400,17 @@ export function workerActivity(
 type Call = NonNullable<NonNullable<Upload["session"]>["tool_calls"]>[number];
 const isNamed = (a: unknown): a is Named =>
   typeof a === "object" && a !== null && typeof (a as Named).model === "string" && typeof (a as Named).confidence === "number";
+/** A collector's own answer, kept as sent: a model's name, a confidence from 0 to 1, and labels (if any) shaped as activities' names. */
+const fromCollector = (a: Named): boolean =>
+  /^[A-Za-z0-9._-]{1,64}$/.test(a.model) &&
+  Number.isFinite(a.confidence) &&
+  a.confidence >= 0 &&
+  a.confidence <= 1 &&
+  (a.labels === null || (Array.isArray(a.labels) && a.labels.length > 0 && a.labels.length <= 16 && a.labels.every((l) => typeof l === "string" && NAME.test(l))));
+const withoutActivity = (call: Call): Call => {
+  const { activity: _, ...rest } = call;
+  return rest;
+};
 /** The answer stored for a command the model took too long over: no labels, and a confidence of 0. */
 const unread = (a: Named | undefined) => a !== undefined && a.labels === null && a.confidence === 0;
 
@@ -439,8 +454,8 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
     if (call == null || typeof call !== "object") return call;
     const { command, ...rest } = call;
     const was = typeof call.tool_use_id === "string" ? kept.get(call.tool_use_id) : undefined;
-    // What the collector's own model said is what it sent.
-    if (isNamed(call.activity)) return rest;
+    // What the collector's own model said is what it sent, if it looks like an answer: labels shaped as activities' names, never text of the command.
+    if (isNamed(call.activity)) return fromCollector(call.activity) ? rest : withoutActivity(rest);
     const tried = reads && was && NOT_AGAIN.has(callKey(upload, call.tool_use_id!, activity.model));
     // An answer of this model stands, but for one without labels or confidence, which is asked once more: it may not have been read in time
     // because of the worker, and not the command.
@@ -458,8 +473,8 @@ export async function named(upload: Upload, kept: Map<string, Named>, activity: 
       // Not reached in the upload's time: asked with the next.
       if (!answer) continue;
       const call = out[at] as Call;
-      // Asked once more, and answered: not again.
-      if (again) notAgain(callKey(upload, call.tool_use_id!, answer.model));
+      // Asked once more, and still not read (in time, or at all): not again. An answer is stored, and needs no such note.
+      if (again && unread(answer)) notAgain(callKey(upload, call.tool_use_id!, answer.model));
       // A command that took too long has no answer to put in place of one given before, and is not asked again meanwhile.
       if (LATE.has(answer) && isNamed(call.activity)) {
         notAgain(callKey(upload, call.tool_use_id!, answer.model));

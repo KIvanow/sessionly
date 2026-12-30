@@ -49,7 +49,9 @@ like a cost or a line count.
   4,000 to 8,000 characters, a large heredoc for instance) is not read, and has an activity with
   no labels and a confidence of 0: the model was never tried on one that long. One of more than
   64 KiB is not asked about at all, and has no activity; a cloud sandbox does not send it. A command the server's worker takes more than 10
-  seconds over is kept the same way, and asked about once more when its session is uploaded next.
+  seconds over is kept the same way. On a server, either is asked about once more when its
+  session is uploaded next (the worker may have been slow, and not the command), and then not
+  again while that copy of the server runs.
 
 `confidence` is how sure the model was of exactly that set. It is on the model's own scale:
 an answer is given from about 0.35 up, and the surest are near 0.6. With no labels it is how
@@ -98,8 +100,11 @@ both sides ask for it:
 - **The environment** has `SESSIONLY_COMMANDS=on`. The collector then keeps each shell
   command of the session whole, in the sandbox.
 - **The server** has a model (see [Server configuration](server-configuration.md)), and says
-  so when asked. Only then is a command sent. A server without one, or an older server, is
-  never sent a whole command.
+  so when asked. Only then is a command sent, and to an address of the session's that only
+  such a server has (`…/commands`). A server without a model is never sent a whole command;
+  nor is an older one, even a copy of one answering beside a newer copy (rolled back, or not
+  yet replaced): it has no such address, refuses what is sent there, and the session goes
+  again without its commands. Commands sent to the session's usual address are not read.
 
 The server asks its model what each command was doing, keeps the answer, and **does not keep
 the command**: it is taken out of the upload before anything is stored, at every content

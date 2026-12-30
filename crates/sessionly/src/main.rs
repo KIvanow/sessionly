@@ -1102,7 +1102,16 @@ fn include_repository(repo: &str) -> Result<()> {
 }
 
 fn print_settings(config: &config::Config) {
+    // What applies: the saved settings, and what the environment sets over
+    // them (a cloud environment's SESSIONLY_* variables), said where it does.
     let from_environment = config.clone().with_environment();
+    let set_by = |differs: bool, name: &str| {
+        if differs {
+            format!(" (from {name})")
+        } else {
+            String::new()
+        }
+    };
     // Switched on only in the environment, and only where it is followed.
     let whole_commands = from_environment.upload_commands
         && config.machine_id == runtime::CLOUD_MACHINE_ID
@@ -1118,23 +1127,31 @@ fn print_settings(config: &config::Config) {
         (None, None) => println!("Server:     not connected (nothing is uploaded)"),
     }
     println!(
-        "Uploads:    {} ({})",
-        content_name(config.upload_content),
-        match config.upload_content {
+        "Uploads:    {} ({}){}",
+        content_name(from_environment.upload_content),
+        match from_environment.upload_content {
             session::Content::Previews =>
                 "200-character previews of prompts, commands and errors are sent",
             _ if whole_commands =>
                 "no text from prompts or output is sent; shell commands are, whole (below)",
             _ => "no text from prompts, commands or output is sent",
-        }
+        },
+        set_by(
+            from_environment.upload_content != config.upload_content,
+            "SESSIONLY_CONTENT"
+        )
     );
     println!(
-        "Hashes:     {}",
-        if config.upload_line_hashes {
+        "Hashes:     {}{}",
+        if from_environment.upload_line_hashes {
             "on (hashes of the lines agents added are sent, for pull request reports)"
         } else {
             "off"
-        }
+        },
+        set_by(
+            from_environment.upload_line_hashes != config.upload_line_hashes,
+            "SESSIONLY_LINE_HASHES"
+        )
     );
     if whole_commands {
         println!(
@@ -1170,12 +1187,16 @@ fn print_settings(config: &config::Config) {
         }
     );
     println!(
-        "Outcomes:   {}",
-        if config.outcomes {
+        "Outcomes:   {}{}",
+        if from_environment.outcomes {
             "on (history is read for later fixes and reverts of agents' lines; only counts are sent)"
         } else {
             "off (history is not read and no counts are sent; those counted are kept here)"
-        }
+        },
+        set_by(
+            from_environment.outcomes != config.outcomes,
+            "SESSIONLY_OUTCOMES"
+        )
     );
     if let Some(words) = &config.outcomes_fix_words {
         println!("Fix words:  {}", words.join(", "));
