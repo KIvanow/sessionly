@@ -58,6 +58,13 @@ pub struct Config {
     /// The words that make a commit subject a fix, in place of the defaults.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcomes_fix_words: Option<Vec<String>>,
+    /// For a session in the cloud, send each shell command whole to a server
+    /// that names its activity (see `activity`). The server does not keep
+    /// the command. Off unless switched on, and only by the environment
+    /// (`SESSIONLY_COMMANDS`): never read from or written to the file. A
+    /// session on a person's own machine never sends them.
+    #[serde(skip)]
+    pub upload_commands: bool,
 }
 
 /// How much of what changes in a repository while an agent's shell command
@@ -108,6 +115,7 @@ impl Default for Config {
             update_check: true,
             outcomes: true,
             outcomes_fix_words: None,
+            upload_commands: false,
         }
     }
 }
@@ -124,6 +132,15 @@ pub fn shell_edits(path: &Path) -> ShellEdits {
 }
 
 impl Config {
+    /// Whether whole shell commands are kept and sent, for a server that
+    /// names them: asked for (`SESSIONLY_COMMANDS`, from the environment),
+    /// in a cloud session's sandbox (`in_cloud`, what the platform says now),
+    /// and by an installation that began as one. Every place that keeps,
+    /// shows, exports or sends them asks this.
+    pub fn whole_commands(&self, in_cloud: bool) -> bool {
+        self.upload_commands && in_cloud && self.machine_id == crate::runtime::CLOUD_MACHINE_ID
+    }
+
     /// Read the config, creating it with a new machine id on first use.
     pub fn load(path: &Path) -> Result<Config> {
         Self::load_with(path, || {
@@ -141,8 +158,8 @@ impl Config {
     /// - `SESSIONLY_URL` and `SESSIONLY_TOKEN` name the server, unless one is
     ///   already saved;
     /// - `SESSIONLY_CONTENT` (`metadata` or `previews`) and
-    ///   `SESSIONLY_LINE_HASHES` and `SESSIONLY_OUTCOMES` (`on` or `off`)
-    ///   override what is saved.
+    ///   `SESSIONLY_LINE_HASHES`, `SESSIONLY_OUTCOMES` and
+    ///   `SESSIONLY_COMMANDS` (`on` or `off`) override what is saved.
     ///
     /// The result is for use, not for saving: a token from the environment
     /// is never written to disk.
@@ -177,6 +194,11 @@ impl Config {
         match var("SESSIONLY_OUTCOMES").as_deref() {
             Some("on" | "true" | "1") => self.outcomes = true,
             Some("off" | "false" | "0") => self.outcomes = false,
+            _ => {}
+        }
+        match var("SESSIONLY_COMMANDS").as_deref() {
+            Some("on" | "true" | "1") => self.upload_commands = true,
+            Some("off" | "false" | "0") => self.upload_commands = false,
             _ => {}
         }
         self
@@ -268,7 +290,10 @@ mod tests {
             ("SESSIONLY_TOKEN", "sly_abc\n"),
             ("SESSIONLY_CONTENT", "previews"),
             ("SESSIONLY_LINE_HASHES", "on"),
+            ("SESSIONLY_COMMANDS", "on"),
         ]));
+        assert!(!base.upload_commands);
+        assert!(set.upload_commands);
         let server = Server {
             url: "https://sessionly.example.com".into(),
             token: "sly_abc".into(),

@@ -160,6 +160,32 @@ test("a session's calls by tool: failed as the header counts them, and apart tho
   assert.deepEqual(f.toolRows(undefined), []);
 });
 
+test("shell commands by what a model said they were doing", () => {
+  const said = (labels: string[] | null) => ({ labels, confidence: 0.9, model: "command-activity-1" });
+  const calls = [
+    { tool: "Bash", status: "ok", duration_ms: 100, activity: said(["git"]) },
+    { tool: "Bash", status: "failed", duration_ms: 900, activity: said(["test", "git"]) },
+    { tool: "Shell", status: "ok", duration_ms: 50, activity: said(["explore"]) },
+    // Not sure enough to say, and one no model looked at.
+    { tool: "Bash", status: "ok", activity: said(null) },
+    { tool: "Bash", status: "ok" },
+    { tool: "Read", status: "ok" },
+  ] as const;
+  assert.deepEqual(f.activityRows(calls), {
+    rows: [
+      { activity: "git", commands: 2, failed: 1, ms: 1000 },
+      { activity: "explore", commands: 1, failed: 0, ms: 50 },
+      { activity: "test", commands: 1, failed: 1, ms: 900 },
+    ],
+    named: 3,
+    unnamed: 2,
+    models: ["command-activity-1"],
+  });
+  // No command was looked at: nothing to show, which is not the same as none named.
+  assert.equal(f.activityRows([{ tool: "Bash", status: "ok" }]), null);
+  assert.equal(f.activityRows(undefined), null);
+});
+
 test("axis ticks are round and cover the maximum", () => {
   assert.deepEqual(f.ticks(140), [0, 50, 100, 150]);
   assert.deepEqual(f.ticks(1), [0, 0.25, 0.5, 0.75, 1]);

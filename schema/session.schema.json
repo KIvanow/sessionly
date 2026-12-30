@@ -290,7 +290,7 @@
           "const": "previews"
         },
         {
-          "description": "No text from prompts, commands or output at all: counts, sizes,\ntimings, tool names and relative file paths only.",
+          "description": "No text from prompts, commands or output at all: counts, sizes,\ntimings, tool names and relative file paths only. (A cloud session\nwhose environment asks for it sends its shell commands whole all the\nsame, apart from the content level: `command` on a tool call.)",
           "type": "string",
           "const": "metadata"
         }
@@ -948,6 +948,24 @@
           "format": "uint64",
           "minimum": 0,
           "default": 0
+        },
+        "activity": {
+          "description": "What a shell command was doing, as a model read it. Left out where\nno model looked at the command. It says nothing of the command but\nthe names of its activities, so it is kept in every content mode.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Activity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "description": "The whole shell command, for a server to name its activity. Kept only\nfor a session in the cloud whose environment asks for that\n(`SESSIONLY_COMMANDS=on`), and sent only to a server that says it\nreads commands. The server does not keep it.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -987,6 +1005,34 @@
           "const": "unknown"
         }
       ]
+    },
+    "Activity": {
+      "description": "What a shell command was doing: an answer a model gave, which can be\nwrong. Nothing here is measured.",
+      "type": "object",
+      "properties": {
+        "labels": {
+          "description": "The activities, one at least: of `explore`, `edit`, `test`, `build`,\n`install`, `git`, `hosting`, `run`, `filesystem` and `lint` for the\nfirst model. Null when the model was not sure enough to say, or did\nnot read the command (too long, or too slow for the server).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "confidence": {
+          "description": "How sure the model was of exactly this set, on its own scale: the\nfirst model answers from about 0.35 up, and is near 0.6 at its surest.\nWithout labels, how sure it was of the set it would have given; 0 for a\ncommand it did not read.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "model": {
+          "description": "The model that answered, and the rule its answers are given by.",
+          "type": "string",
+          "default": ""
+        }
+      }
     },
     "FileTouched": {
       "type": "object",

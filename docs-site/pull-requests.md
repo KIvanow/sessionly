@@ -8,8 +8,8 @@ nav_order: 9
 How much of a pull request did coding agents write, with which models, and how did those lines
 fare in review? The [GitHub Action](https://github.com/KIvanow/sessionly/tree/main/action) reports each pull request to the server when it is
 opened, pushed to, reviewed and closed; the server matches the lines it adds against the lines
-agents added in uploaded sessions. No source code leaves GitHub or anyone's machine: both sides
-send hashes.
+agents added in uploaded sessions. No source code leaves GitHub or anyone's machine for this: both
+sides send hashes.
 
 ## Set it up
 

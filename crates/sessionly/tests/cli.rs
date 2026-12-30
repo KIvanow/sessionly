@@ -14,6 +14,8 @@ fn sessionly(home: &Path) -> Command {
         .env_remove("OPENCODE_DB")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
+        // whoever runs the tests may have it set
+        .env_remove("SESSIONLY_COMMANDS")
         // no background runs unless a test asks for them
         .env("SESSIONLY_NO_AUTO", "1")
         // A release check that is not pointed elsewhere asks GitHub. A file
@@ -2777,4 +2779,392 @@ fn a_background_upload_notes_a_newer_release_once_a_day() {
     let quiet = stdout(sessionly(home.path()).arg("status").output().unwrap());
     assert!(!quiet.contains("99.0.0"), "{quiet}");
     assert!(quiet.contains("Update:     off"), "{quiet}");
+}
+
+#[test]
+fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads_them() {
+    use serde_json::json;
+    let whole = format!("echo {} && cargo test # END-OF-COMMAND", "x".repeat(300));
+    // One session with one long shell command, uploaded: what the server was
+    // sent of the command. `cloud`: in a sandbox. `asks`: SESSIONLY_COMMANDS=on.
+    // `reads`: the server says it names activities. `refused`: what the
+    // address for whole commands answers (404: an older copy of the server,
+    // with no such address; 413: too large with them), or 0.
+    let sent = |cloud: bool, asks: bool, reads: bool, refused: u16| -> (String, usize) {
+        let older = refused != 0;
+        let home = tempfile::tempdir().unwrap();
+        let server = StubServer::start();
+        if reads {
+            let ping = json!({ "ok": true, "activity": "command-activity-1" });
+            server.answer_route("GET", "/api/v1/ping", 200, &ping.to_string());
+        }
+        if older {
+            let no = r#"{"error":"no"}"#;
+            server.answer_route(
+                "PUT",
+                "/api/v1/sessions/cloud/claude-code/s1/commands",
+                refused,
+                no,
+            );
+        }
+        let with_env = |mut cmd: Command| {
+            cmd.env("SESSIONLY_URL", &server.url)
+                .env("SESSIONLY_TOKEN", "environment-token");
+            if cloud {
+                cmd.env("CLAUDE_CODE_REMOTE", "true")
+                    .env("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01probe");
+            }
+            // Said both ways: whoever runs the tests may have it set.
+            cmd.env("SESSIONLY_COMMANDS", if asks { "on" } else { "off" });
+            cmd
+        };
+        let event =
+            |hook: &str| json!({ "session_id": "s1", "hook_event_name": hook, "prompt_id": "p1" });
+        let mut prompt = event("UserPromptSubmit");
+        prompt["prompt"] = json!("run the tests");
+        let mut ran = event("PostToolUse");
+        ran["tool_use_id"] = json!("t1");
+        ran["tool_name"] = json!("Bash");
+        ran["tool_input"] = json!({ "command": whole });
+        ran["tool_response"] = json!({ "stdout": "ok" });
+        for payload in [prompt, ran, event("Stop")] {
+            let mut cmd = with_env(sessionly(home.path()));
+            cmd.arg("capture");
+            assert_silent_success(
+                &run_with_stdin(cmd, payload.to_string().as_bytes()),
+                "capture",
+            );
+        }
+        let mut upload = with_env(sessionly(home.path()));
+        let out = upload.arg("upload").output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        let puts = server.puts();
+        // Refused at the address for commands, it is sent again without them.
+        assert_eq!(puts.len(), if older { 2 } else { 1 }, "{}", stdout(out));
+        // Whole commands go only to the address for them.
+        for put in &puts {
+            assert_eq!(
+                put.path.ends_with("/commands"),
+                put.body.contains("END-OF-COMMAND")
+            );
+        }
+        let puts = &puts[puts.len() - 1..];
+        let pings = server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/api/v1/ping")
+            .count();
+        // A sandbox's token cannot ask what is stopped (the server answers it
+        // 403), so a sandbox does not; a person's machine does.
+        let asked_stopped = server
+            .requests()
+            .iter()
+            .any(|r| r.path.starts_with("/api/v1/repos/excluded"));
+        assert_eq!(asked_stopped, !cloud, "cloud {cloud}");
+        // `export` prints what was sent: the whole command exactly when it was.
+        let mut export = with_env(sessionly(home.path()));
+        let shown = export.args(["export", "s1"]).output().unwrap();
+        assert!(shown.status.success(), "{}", stderr(&shown));
+        // (What the next upload would send: commands again, once more to the address for them.)
+        if !older {
+            assert_eq!(
+                stdout(shown).contains("END-OF-COMMAND"),
+                puts[0].body.contains("END-OF-COMMAND"),
+                "cloud {cloud}, asks {asks}, reads {reads}"
+            );
+        }
+        (puts[0].body.clone(), pings)
+    };
+
+    let (body, pings) = sent(true, true, true, 0);
+    assert!(
+        body.contains("END-OF-COMMAND"),
+        "the whole command was not sent"
+    );
+    assert_eq!(pings, 1);
+    // A newer copy answered the ping, an older one the upload: it is stored
+    // there without the command, which that copy would have kept.
+    let (body, pings) = sent(true, true, true, 404);
+    assert!(!body.contains("END-OF-COMMAND"));
+    assert_eq!(pings, 1);
+    // Too large with its commands: sent without them, and not refused again at every upload.
+    let (body, _) = sent(true, true, true, 413);
+    assert!(!body.contains("END-OF-COMMAND"));
+    // A server that does not say it reads commands is asked, and sent none:
+    // one from before this would keep them.
+    let (body, pings) = sent(true, true, false, 0);
+    assert!(!body.contains("END-OF-COMMAND") && !body.contains("\"command\":\"echo"));
+    assert_eq!(pings, 1);
+    // Not asked for, or on a person's own machine: none is kept, so no server is asked.
+    for (cloud, asks) in [(true, false), (false, true)] {
+        let (body, pings) = sent(cloud, asks, true, 0);
+        assert!(
+            !body.contains("END-OF-COMMAND"),
+            "cloud {cloud}, asks {asks}"
+        );
+        assert_eq!(pings, 0, "cloud {cloud}, asks {asks}");
+    }
+
+    // A server that cannot be asked: `export` says that the commands are left out.
+    let home = tempfile::tempdir().unwrap();
+    let mut ran = json!({ "session_id": "s1", "hook_event_name": "PostToolUse", "prompt_id": "p1",
+                          "tool_use_id": "t1", "tool_name": "Bash" });
+    ran["tool_input"] = json!({ "command": whole });
+    let away = |mut cmd: Command| {
+        cmd.env("SESSIONLY_URL", "http://127.0.0.1:9")
+            .env("SESSIONLY_TOKEN", "a-token")
+            .env("CLAUDE_CODE_REMOTE", "true")
+            .env("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01away")
+            .env("SESSIONLY_COMMANDS", "on");
+        cmd
+    };
+    let mut cmd = away(sessionly(home.path()));
+    cmd.arg("capture");
+    run_with_stdin(cmd, ran.to_string().as_bytes());
+    let shown = away(sessionly(home.path()))
+        .args(["export", "s1"])
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    assert!(!stdout(shown.clone()).contains("END-OF-COMMAND"));
+    assert!(
+        stderr(&shown).contains("could not be asked whether it reads whole shell commands"),
+        "{}",
+        stderr(&shown)
+    );
+    // No server named: they would be sent to one that reads them, and are shown.
+    let mut alone = sessionly(home.path());
+    alone
+        .env("CLAUDE_CODE_REMOTE", "true")
+        .env("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01away")
+        .env("SESSIONLY_COMMANDS", "on")
+        .env_remove("SESSIONLY_URL")
+        .env_remove("SESSIONLY_TOKEN");
+    let shown = alone.args(["export", "s1"]).output().unwrap();
+    assert!(stdout(shown).contains("END-OF-COMMAND"));
+    // And `settings` says that whole commands are sent.
+    let settings = stdout(
+        away(sessionly(home.path()))
+            .arg("settings")
+            .output()
+            .unwrap(),
+    );
+    assert!(settings.contains("Commands:   on"), "{settings}");
+    assert!(settings.contains("shell commands are, whole"), "{settings}");
+    // The server it uploads to is the environment's, and is named.
+    assert!(
+        settings
+            .contains("Server:     http://127.0.0.1:9 (from SESSIONLY_URL and SESSIONLY_TOKEN)"),
+        "{settings}"
+    );
+    // So is what else the environment sets over the saved settings.
+    let settings = stdout(
+        away(sessionly(home.path()))
+            .env("SESSIONLY_CONTENT", "previews")
+            .env("SESSIONLY_OUTCOMES", "off")
+            .arg("settings")
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        settings.contains("Uploads:    previews (")
+            && settings.contains(") (from SESSIONLY_CONTENT)"),
+        "{settings}"
+    );
+    assert!(settings.contains("(from SESSIONLY_OUTCOMES)"), "{settings}");
+    assert!(
+        !settings.contains("(from SESSIONLY_LINE_HASHES)"),
+        "{settings}"
+    );
+
+    // A person's machine that looks like a cloud for a while (the platform's
+    // variable left set in a terminal) is still a person's machine: it began
+    // as one, and keeps and sends no whole command.
+    let home = tempfile::tempdir().unwrap();
+    let server = StubServer::start();
+    let ping = json!({ "ok": true, "activity": "command-activity-1" });
+    server.answer_route("GET", "/api/v1/ping", 200, &ping.to_string());
+    assert!(run(home.path(), &["settings"]).status.success());
+    let as_cloud = |mut cmd: Command| {
+        cmd.env("SESSIONLY_URL", &server.url)
+            .env("SESSIONLY_TOKEN", "a-token")
+            .env("CLAUDE_CODE_REMOTE", "true")
+            .env("SESSIONLY_COMMANDS", "on");
+        cmd
+    };
+    let mut ran = json!({ "session_id": "s1", "hook_event_name": "PostToolUse", "prompt_id": "p1",
+                          "tool_use_id": "t1", "tool_name": "Bash" });
+    ran["tool_input"] = json!({ "command": whole });
+    let mut prompt =
+        json!({ "session_id": "s1", "hook_event_name": "UserPromptSubmit", "prompt_id": "p1" });
+    prompt["prompt"] = json!("go");
+    for payload in [prompt, ran] {
+        let mut cmd = as_cloud(sessionly(home.path()));
+        cmd.arg("capture");
+        run_with_stdin(cmd, payload.to_string().as_bytes());
+    }
+    let shown = as_cloud(sessionly(home.path()))
+        .args(["show", "s1", "--json"])
+        .output()
+        .unwrap();
+    assert!(!stdout(shown).contains("END-OF-COMMAND"));
+    let out = as_cloud(sessionly(home.path()))
+        .arg("upload")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!server.puts().is_empty());
+    assert!(server
+        .puts()
+        .iter()
+        .all(|put| !put.body.contains("END-OF-COMMAND")));
+}
+
+/// Put a model in `home`'s data folder whose worker is a shell script: what
+/// it does once started.
+#[cfg(unix)]
+fn scripted_model(home: &Path, body: &str) -> std::path::PathBuf {
+    let dir = home.join("data/activity");
+    fs::create_dir_all(&dir).unwrap();
+    let library = if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    };
+    fs::write(dir.join("policy.json"), r#"{"model":"m1"}"#).unwrap();
+    for file in ["tokenizer.json", "model.onnx", library] {
+        fs::write(dir.join(file), "").unwrap();
+    }
+    // Written by a child: a file this process has open for writing cannot be
+    // run while another test's child, started meanwhile, still holds it.
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(dir.join("sessionly-activity"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(writer.stdin.take().unwrap(), "#!/bin/sh\n{body}\n").unwrap();
+    assert!(writer.wait().unwrap().success());
+    dir
+}
+
+/// Capture a session of one prompt and these shell commands.
+#[cfg(unix)]
+fn capture_commands(home: &Path, session: &str, commands: &[&str]) {
+    use serde_json::json;
+    let event =
+        |hook: &str| json!({ "session_id": session, "hook_event_name": hook, "prompt_id": "p1" });
+    let mut events = vec![event("UserPromptSubmit")];
+    events[0]["prompt"] = json!("go");
+    for (i, command) in commands.iter().enumerate() {
+        let mut ran = event("PostToolUse");
+        ran["tool_use_id"] = json!(format!("t{i}"));
+        ran["tool_name"] = json!("Bash");
+        ran["tool_input"] = json!({ "command": command });
+        ran["tool_response"] = json!({ "stdout": "ok" });
+        events.push(ran);
+    }
+    events.push(event("Stop"));
+    for payload in events {
+        let mut cmd = sessionly(home);
+        cmd.arg("capture");
+        assert_silent_success(
+            &run_with_stdin(cmd, payload.to_string().as_bytes()),
+            "capture",
+        );
+    }
+}
+
+#[cfg(unix)]
+fn labels_of(home: &Path, session: &str) -> Vec<serde_json::Value> {
+    let out = run(home, &["show", session, "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let record: serde_json::Value = serde_json::from_str(&stdout(out)).unwrap();
+    record["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["activity"]["labels"].clone())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sync_names_shell_commands_with_the_model_and_keeps_what_it_said() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    // Before there is a model: no command is looked at.
+    capture_commands(home.path(), "before", &["git status"]);
+    assert_eq!(labels_of(home.path(), "before"), [json!(null)]);
+
+    let asked = home.path().join("asked");
+    let dir = scripted_model(
+        home.path(),
+        &format!(
+            "echo '{{\"model\":\"m1\"}}'\nwhile read -r line; do echo \"$line\" >> {}; echo '{{\"labels\":[\"git\"],\"confidence\":0.5}}'; done",
+            asked.display()
+        ),
+    );
+    let said = stdout(run(home.path(), &["model"]));
+    assert!(said.contains("Model:  m1"), "{said}");
+
+    capture_commands(
+        home.path(),
+        "named",
+        &["git status", "git log", "git status"],
+    );
+    assert_eq!(labels_of(home.path(), "named"), vec![json!(["git"]); 3]);
+    let shown = stdout(run(home.path(), &["show", "named"]));
+    assert!(
+        shown.contains("Commands   3 shell: git 3 (a model's reading)"),
+        "{shown}"
+    );
+    // The whole command was asked, once for each different one, and the
+    // session from before the model was left as it was.
+    let lines = fs::read_to_string(&asked).unwrap();
+    assert_eq!(
+        lines.lines().collect::<Vec<_>>(),
+        [r#""git status""#, r#""git log""#]
+    );
+    assert_eq!(labels_of(home.path(), "before"), [json!(null)]);
+    // A rebuild asks about the earlier session too, and nothing twice.
+    assert!(run(home.path(), &["sync", "--force"]).status.success());
+    assert_eq!(labels_of(home.path(), "before"), [json!(["git"])]);
+    assert_eq!(fs::read_to_string(&asked).unwrap().lines().count(), 3);
+    // Without the model, what it said stays.
+    fs::remove_dir_all(dir).unwrap();
+    assert!(run(home.path(), &["sync", "--force"]).status.success());
+    assert_eq!(labels_of(home.path(), "named"), vec![json!(["git"]); 3]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worker_that_goes_away_leaves_commands_unnamed_and_the_sync_whole() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    // It answers once and is gone: the next question is written to nobody,
+    // which must not end the sync (a closed pipe ends a process that lets it).
+    // It stops reading before it answers, so that the next question is
+    // surely written to a closed pipe, and waits before it leaves.
+    scripted_model(
+        home.path(),
+        "echo '{\"model\":\"m1\"}'\nread -r line\nexec 0<&-\necho '{\"labels\":[\"git\"],\"confidence\":0.5}'\nsleep 1",
+    );
+    capture_commands(home.path(), "s1", &["git status", "sleep 1", "git log"]);
+    capture_commands(home.path(), "s2", &["ls"]);
+    let out = run(home.path(), &["sync", "--force"]);
+    assert!(out.status.success(), "{:?} {}", out.status, stderr(&out));
+    assert!(
+        stderr(&out).contains("was not named: the worker stopped"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        labels_of(home.path(), "s1"),
+        [json!(["git"]), json!(null), json!(null)]
+    );
+    // The session after it is still stored.
+    assert_eq!(labels_of(home.path(), "s2"), [json!(null)]);
+    let log = fs::read_to_string(home.path().join("data/raw/_errors.log")).unwrap();
+    assert!(log.contains("activity: the worker stopped"), "{log}");
 }

@@ -43,6 +43,7 @@ environment, as secrets (in Codex's cloud, as environment variables):
 | `SESSIONLY_URL`, `SESSIONLY_TOKEN` | The server and a token for it, both together. Use a token with the `env` role (see [People, tokens and sign-in](people-and-tokens.md)). Without these the session is captured inside the sandbox and sent nowhere, and the same goes for an address that is not `https://`. |
 | `SESSIONLY_LINE_HASHES=on` | Optional. Send line hashes, which [pull request](pull-requests.md) figures need. |
 | `SESSIONLY_CONTENT=previews` | Optional. Send previews instead of metadata only. |
+| `SESSIONLY_COMMANDS=on` | Optional. Send each shell command whole to a server that names [what it was doing](command-activity.md#in-a-cloud-session). The server does not keep the command, and one that has no model for it is never sent any. A whole command can contain anything that was run, file contents and secrets among them. |
 
 Claude Code's cloud sessions and Codex's cloud tasks reach only the hosts on the environment's
 allowed list, so add the server's host there. Cursor's cloud agents can reach it as they are.

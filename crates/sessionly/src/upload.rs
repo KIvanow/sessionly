@@ -309,6 +309,10 @@ pub fn redact(session: &Session, content: Content, paths: &Paths) -> Session {
     }
     let mut s = session.clone();
     s.content = content;
+    // A whole command goes only to a server that reads commands (`run`).
+    for call in &mut s.tool_calls {
+        call.command = None;
+    }
 
     // Only the repository's files: one elsewhere (a scratch file in `/tmp`,
     // a note in the home directory) is no work on it, and its path may say
@@ -608,6 +612,68 @@ pub fn build(
     })
 }
 
+/// Whether whole shell commands of `session` are sent to a server that
+/// reads them: kept in a cloud sandbox that asked for that (see `activity`).
+fn may_send_commands(config: &Config, session: &Session, in_cloud: bool) -> bool {
+    config.whole_commands(in_cloud) && session.tool_calls.iter().any(|call| call.command.is_some())
+}
+
+/// What `export` prints of a session, by the saved settings: what an upload
+/// would send, whole commands and all. Those are asked for only in the
+/// environment (`SESSIONLY_COMMANDS`), so whether they are sent is read
+/// there, and they are shown when the server named is one that reads them,
+/// or when none is named: they would be sent to one that does. With it, a
+/// warning when the server could not be asked: they are left out, and an
+/// upload sends them once it says it reads them.
+pub fn exported(
+    ledger: &Ledger,
+    session: &Session,
+    config: &Config,
+    content: Content,
+) -> Result<(Upload, Option<String>)> {
+    let sending = config.clone().with_environment();
+    let mut payload = build(
+        ledger,
+        session,
+        content,
+        config.upload_line_hashes,
+        config.outcomes,
+    )?;
+    let mut warning = None;
+    if may_send_commands(&sending, session, crate::runtime::in_cloud()) {
+        let reads = match &sending.server {
+            None => true,
+            Some(server) => Client::new(server)
+                .says_it_reads_commands()
+                .unwrap_or_else(|err| {
+                    warning = Some(format!(
+                        "{} could not be asked whether it reads whole shell commands ({}): \
+                         they are left out here, and an upload sends them once it says it does",
+                        server.url, err
+                    ));
+                    false
+                }),
+        };
+        if reads {
+            with_commands(&mut payload, session);
+        }
+    }
+    Ok((payload, warning))
+}
+
+/// Put the whole shell commands of `session` into what is sent of it: for a
+/// server that names their activity and does not keep them (see `activity`).
+fn with_commands(payload: &mut Upload, session: &Session) {
+    let whole: HashMap<&str, &String> = session
+        .tool_calls
+        .iter()
+        .filter_map(|call| Some((call.tool_use_id.as_str(), call.command.as_ref()?)))
+        .collect();
+    for call in &mut payload.session.tool_calls {
+        call.command = whole.get(call.tool_use_id.as_str()).map(|c| (*c).clone());
+    }
+}
+
 /// What is sent of a session, and the hashes of it the server is known to
 /// have it as. With outcomes switched off they are not sent, and a server
 /// keeps what it has of them: a session that was sent with them, and is
@@ -627,6 +693,22 @@ fn to_send(mut payload: Upload, outcomes: bool) -> (Upload, String, Vec<String>)
 mod tests {
     use super::*;
     use crate::session::*;
+
+    #[test]
+    fn only_a_server_without_the_address_for_commands_is_sent_them_again_without() {
+        let refused = |e: SendError| no_address_for_commands(&e);
+        // An older server: no such address, or a token that may upload only at the other.
+        assert!(refused(SendError::Rejected("HTTP 404: not found".into())));
+        assert!(refused(SendError::Auth(
+            "HTTP 403: this token only uploads sessions".into()
+        )));
+        // About this upload (a 403 with a code of its own), or not an answer at all.
+        assert!(!refused(SendError::Rejected(
+            "HTTP 403: the person this session is filed under was removed".into()
+        )));
+        assert!(!refused(SendError::Rejected("HTTP 422: no".into())));
+        assert!(!refused(SendError::Unavailable("HTTP 503".into())));
+    }
 
     #[test]
     fn makes_paths_relative() {
@@ -863,6 +945,69 @@ mod tests {
             (record.machine_id.as_str(), record.counts.prompts),
             ("m1", 1)
         );
+    }
+
+    #[test]
+    fn a_whole_command_is_sent_only_when_it_is_put_back_and_its_activity_always() {
+        let mut s = local_record();
+        s.tool_calls[0].command = Some("cargo test --all # SECRET".into());
+        s.tool_calls[0].activity = Some(Activity {
+            labels: Some(vec!["test".into()]),
+            confidence: 0.93,
+            model: "command-activity-1".into(),
+        });
+        for content in [Content::Metadata, Content::Previews] {
+            let sent = redact_at_home(&s, content);
+            assert_eq!(sent.tool_calls[0].command, None);
+            assert_eq!(sent.tool_calls[0].activity, s.tool_calls[0].activity);
+        }
+        // As records were before: neither is written where there is none.
+        let plain =
+            serde_json::to_value(redact_at_home(&local_record(), Content::Metadata)).unwrap();
+        assert!(plain["tool_calls"][0].get("command").is_none());
+        assert!(plain["tool_calls"][0].get("activity").is_none());
+
+        let mut upload = Upload {
+            schema_version: SCHEMA_VERSION,
+            session: redact_at_home(&s, Content::Metadata),
+            rewrite: None,
+            lines: None,
+            checkpoints: Vec::new(),
+            outcomes: Vec::new(),
+        };
+        with_commands(&mut upload, &s);
+        let whole: Vec<_> = upload
+            .session
+            .tool_calls
+            .iter()
+            .map(|call| call.command.as_deref())
+            .collect();
+        assert_eq!(whole[0], Some("cargo test --all # SECRET"));
+        assert!(whole[1..].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn whole_commands_are_sent_only_from_a_cloud_installation_that_asked() {
+        let mut session = local_record();
+        session.tool_calls[0].command = Some("cargo test".into());
+        let mut config = Config {
+            upload_commands: true,
+            machine_id: crate::runtime::CLOUD_MACHINE_ID.into(),
+            ..Config::default()
+        };
+        assert!(may_send_commands(&config, &session, true));
+        // Kept in a sandbox, and then no longer in one: not sent, as `settings` says.
+        assert!(!may_send_commands(&config, &session, false));
+        // A person's machine, though the record holds one.
+        config.machine_id = "laptop-1".into();
+        assert!(!may_send_commands(&config, &session, true));
+        config.machine_id = crate::runtime::CLOUD_MACHINE_ID.into();
+        config.upload_commands = false;
+        assert!(!may_send_commands(&config, &session, true));
+        // Nothing to send.
+        config.upload_commands = true;
+        session.tool_calls[0].command = None;
+        assert!(!may_send_commands(&config, &session, true));
     }
 
     #[test]
@@ -1567,6 +1712,22 @@ impl Client {
         self.get("/api/v1/ping").map(|_| ())
     }
 
+    /// Whether the server names the activity of shell commands sent to it
+    /// whole, and does not keep them. One that does not say so is never
+    /// sent one: a server from before this would keep it.
+    pub fn reads_commands(&self) -> bool {
+        self.says_it_reads_commands().unwrap_or(false)
+    }
+
+    /// `reads_commands`, or why the server could not be asked.
+    pub fn says_it_reads_commands(&self) -> Result<bool, SendError> {
+        self.get("/api/v1/ping").map(|said| {
+            said["activity"]
+                .as_str()
+                .is_some_and(|model| !model.is_empty())
+        })
+    }
+
     pub fn get(&self, path: &str) -> Result<serde_json::Value, SendError> {
         Self::check(
             self.agent
@@ -1687,12 +1848,19 @@ impl Client {
         )
     }
 
-    /// Store or replace one session on the server.
+    /// Store or replace one session on the server. One that brings whole
+    /// shell commands goes to the address for them, which only a server that
+    /// names them has: one from before refuses it there (404, or 403 for an
+    /// env token), where it would have kept them at the other.
     pub fn put_session(&self, upload: &Upload) -> Result<PutResult, SendError> {
         let s = &upload.session;
+        let mut url = self.session_url(&s.machine_id, &s.source, &s.session_id);
+        if brings_commands(upload) {
+            url.push_str("/commands");
+        }
         Self::check(
             self.agent
-                .put(self.session_url(&s.machine_id, &s.source, &s.session_id))
+                .put(url)
                 .header("Authorization", format!("Bearer {}", self.token))
                 .send_json(upload),
         )
@@ -1729,6 +1897,32 @@ impl Client {
             Err(other) => Err(other),
         }
     }
+}
+
+/// Whether an upload brings whole shell commands.
+fn brings_commands(upload: &Upload) -> bool {
+    upload
+        .session
+        .tool_calls
+        .iter()
+        .any(|call| call.command.is_some())
+}
+
+/// A refusal of the address for whole commands by a server that has none:
+/// one from before it named them (or a copy of one, beside a newer one). It
+/// answers 404, or 403 to an env token, with no code of its own: a 403 that
+/// has one (a person removed, the license) is about this upload, and is not.
+fn no_address_for_commands(err: &SendError) -> bool {
+    match err {
+        SendError::Auth(m) => m.starts_with("HTTP 403"),
+        SendError::Rejected(m) => m.starts_with("HTTP 404"),
+        SendError::Unavailable(_) => false,
+    }
+}
+
+/// An upload larger than the server takes.
+fn too_large(err: &SendError) -> bool {
+    matches!(err, SendError::Rejected(m) if m.starts_with("HTTP 413"))
 }
 
 /// What a server made of being asked to take a session back.
@@ -1835,8 +2029,11 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
     // The server's list is what decides, and the server refuses a stopped
     // repository itself. Asking first keeps such a session from being sent
     // at all. A token that only uploads (a cloud environment's) may not
-    // ask, and is answered 403: it sends, and the server sorts it out.
-    let stopped = match client.stopped() {
+    // ask, and is answered 403: it sends, and the server sorts it out. A
+    // cloud sandbox's token is such a one, so a sandbox does not ask.
+    let sandbox =
+        config.machine_id == crate::runtime::CLOUD_MACHINE_ID && crate::runtime::in_cloud();
+    let stopped = match if sandbox { Ok(None) } else { client.stopped() } {
         Ok(stopped) => stopped,
         Err(SendError::Auth(message)) if message.starts_with("HTTP 403") => None,
         // Counting needs no server. Without one, nothing is known to be stopped.
@@ -1872,20 +2069,27 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
     let home = crate::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
     // The sessions the server has as they are now.
     let mut there: HashSet<String> = HashSet::new();
+    // Whether the server reads whole commands: asked when the first session
+    // that kept some comes up.
+    let mut reads_commands = None;
     for id in ledger.session_ids()? {
         let Some(session) = ledger.get(&id)? else {
             continue;
         };
-        let (payload, hash, current) = to_send(
-            build(
-                ledger,
-                &session,
-                config.upload_content,
-                config.upload_line_hashes,
-                true,
-            )?,
-            config.outcomes,
-        );
+        let mut built = build(
+            ledger,
+            &session,
+            config.upload_content,
+            config.upload_line_hashes,
+            true,
+        )?;
+        // Asked on a dry run too: what is counted is what would be sent.
+        if may_send_commands(config, &session, crate::runtime::in_cloud())
+            && *reads_commands.get_or_insert_with(|| client.reads_commands())
+        {
+            with_commands(&mut built, &session);
+        }
+        let (mut payload, mut hash, current) = to_send(built, config.outcomes);
         let ran_in = session
             .cwd
             .as_deref()
@@ -1914,7 +2118,26 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
             report.sent += 1;
             continue;
         }
-        match client.put_session(&payload) {
+        let mut answer = client.put_session(&payload);
+        // The ping and the upload may reach two copies of the server, a newer
+        // and an older one (one rolled back, or not yet replaced): the older
+        // has no address for commands. The session is sent without them, and
+        // no other is sent with them in this run.
+        // Or the commands make it larger than the server takes, which it
+        // would be at every upload: that session goes without them.
+        let no_address = answer.as_ref().is_err_and(no_address_for_commands);
+        let too_large = answer.as_ref().is_err_and(too_large);
+        if brings_commands(&payload) && (no_address || too_large) {
+            if no_address {
+                reads_commands = Some(false);
+            }
+            for call in &mut payload.session.tool_calls {
+                call.command = None;
+            }
+            hash = payload_hash(&payload);
+            answer = client.put_session(&payload);
+        }
+        match answer {
             Ok(result) if result.excluded => {
                 // Stopped since the list was read, or the list could not be
                 // read. The rest of that repository need not be sent to learn it.

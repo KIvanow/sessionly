@@ -14,18 +14,27 @@ There are three forms of a session, each made from the one before:
    prompts, file contents and command output. It stays on the machine that captured it, in
    files only you can read, and is never uploaded.
 2. **[The session record](session-record.md)**: what the ledger holds. Metadata, counts and
-   200-character previews, not full content. It also stays on the machine.
+   200-character previews, not full content (in a cloud sandbox that sends them, the whole shell
+   commands too). It also stays on the machine.
 3. **[The upload](upload-contents.md)**: what is sent to a server, and only once you connect
    one. Paths are made relative, and by default all text is left out: no prompts, commands,
    patterns, errors or titles.
 
-Two switches decide what an upload has beyond that, both off by default:
+What a shell command was doing, where [a model on the machine](command-activity.md) said, is
+sent too: what it said (the names of the activities, how sure it was and the model's name), never
+the command.
+
+Two switches decide what an upload has beyond that, both off by default. A third,
+`SESSIONLY_COMMANDS`, is for [cloud sessions](command-activity.md#in-a-cloud-session) only, and
+is set in the environment: where it is on, and the server says it reads them, each shell
+command is sent whole, for the server to name what it was doing and not keep.
 
 - `sessionly settings --content previews` sends the previews too.
 - `sessionly settings --line-hashes on` sends a hash of each line an agent added, which
   [pull request](pull-requests.md) figures need.
 
-`sessionly export <session>` prints what would be sent for a session, connected or not.
+`sessionly export <session>` prints what would be sent for a session, connected or not, whole
+commands included where they would be sent.
 
 What a server does with it:
 

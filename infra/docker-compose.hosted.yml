@@ -48,6 +48,8 @@ services:
       SESSIONLY_DEMO_REPO: ${SESSIONLY_DEMO_REPO:-}
       SESSIONLY_DEMO_ORG: ${SESSIONLY_DEMO_ORG:-}
       SESSIONLY_DEMO_HIDE: ${SESSIONLY_DEMO_HIDE:-}
+      # What shell commands were doing is named for cloud sessions when a folder with the model is given.
+      SESSIONLY_ACTIVITY_DIR: ${SESSIONLY_ACTIVITY_DIR:+/etc/sessionly/activity}
       SESSIONLY_SIGNUP: ${SESSIONLY_SIGNUP:-open}
       SESSIONLY_SIGNUP_CODE: ${SESSIONLY_SIGNUP_CODE:-}
       SESSIONLY_RATE_PER_MINUTE: ${SESSIONLY_RATE_PER_MINUTE:-600}
@@ -56,11 +58,15 @@ services:
     volumes:
       # The certificate authority of the managed database, if DATABASE_URL names it.
       - ${DATABASE_CA_FILE:-/dev/null}:/etc/sessionly/db-ca.crt:ro
+      # The model that names what shell commands were doing, if SESSIONLY_ACTIVITY_DIR names its folder.
+      - ${SESSIONLY_ACTIVITY_DIR:-/dev/null}:/etc/sessionly/activity:ro
     deploy:
       replicas: ${SESSIONLY_REPLICAS:-2}
       resources:
         limits:
-          memory: 768M
+          # The model's worker, when it runs, is about 350 MB of this, beside
+          # Node's heap (about 400 MB at most here).
+          memory: 1G
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 10s

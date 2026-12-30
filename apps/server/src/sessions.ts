@@ -19,6 +19,7 @@ import {
   type Totals,
   type Upload,
 } from "@sessionly/schema";
+import { keptActivities, withKept, withoutCommands } from "./activity.ts";
 import type { Principal } from "./auth.ts";
 import type { OrgDb } from "./db.ts";
 import { asKeptVersion } from "./kept-version.ts";
@@ -308,6 +309,36 @@ function costOf(s: NonNullable<Upload["session"]>): number | null {
 /** True for what a pull request's number can be: a whole number that the database's integer holds. */
 const isPullNumber = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 2_147_483_647;
 
+/** Where a session ran as it was sent, which stops it, but as it is stored: a scratch directory's path is not kept. */
+function placeOf(sent: Upload, kept: Upload): SessionPlace {
+  const s = kept.session ?? {};
+  return { repo: s.repo?.remote ?? s.repo?.root ?? null, root: s.repo?.root ?? null, cwd: sent.session?.cwd ?? null };
+}
+
+/**
+ * Whether `storeUpload` would turn this upload away as things are now: its
+ * person was removed or stopped the repository, the session is someone
+ * else's, or it is a later sandbox's with less of a cloud session than is
+ * kept. Asked before a cloud session's commands are read (activity.ts), so
+ * that none is read for an upload nothing is kept of. It takes no lock, and
+ * `storeUpload` decides again when it stores.
+ */
+export async function wouldRefuse(db: OrgDb, sent: Upload, uploader: Principal): Promise<boolean> {
+  const upload = withinRepository(sent);
+  const s: Session = upload.session ?? {};
+  const owner = ownerOf(upload, uploader);
+  if (await personRemoved(db, owner)) return true;
+  if (await submissionStopped(db, owner, placeOf(sent, upload))) return true;
+  const [existing] = await db.query<{ owner_email: string; runtime: string | null; prompts: number }>(
+    `SELECT owner_email, runtime, prompts FROM sessions
+     WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
+    [db.orgId, s.machine_id, s.source, s.session_id],
+  );
+  if (!existing) return false;
+  if (existing.owner_email !== owner && !(uploader.role === "env" && existing.owner_email === uploader.email)) return true;
+  return existing.runtime === "cloud" && s.runtime?.kind === "cloud" && (s.counts?.prompts ?? 0) < Number(existing.prompts);
+}
+
 /**
  * Store one session, replacing an earlier upload of the same session.
  * `stored` is false when what the server has was kept instead, or when the
@@ -316,7 +347,8 @@ const isPullNumber = (n: unknown): n is number => typeof n === "number" && Numbe
  */
 export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, { copy = false }: { copy?: boolean } = {}): Promise<StoreResult> {
   // Of the files it names, the repository's: an older collector sent the others too.
-  const upload = withinRepository(sent);
+  // And never a whole shell command (activity.ts): the route takes them out as it reads them, and this is for any other way in.
+  const upload = withinRepository(withoutCommands(sent));
   const s: Session = upload.session ?? {};
   const owner = { email: ownerOf(upload, uploader) };
   const cloud = s.runtime?.kind === "cloud";
@@ -324,8 +356,7 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const key = [db.orgId, s.machine_id, s.source, s.session_id];
   // A session in no repository is filed under none: where it ran is no repository.
   const repoName = s.repo?.remote ?? s.repo?.root ?? null;
-  // Where it ran as it was sent, which stops it, but as it is stored: a scratch directory's path is not kept.
-  const place: SessionPlace = { repo: repoName, root: s.repo?.root ?? null, cwd: sent.session?.cwd ?? null };
+  const place = placeOf(sent, upload);
   // A row filed under the environment's own address is this person's too:
   // storing this would have moved it to them.
   const mayRefile = uploader.role === "env" ? uploader.email : null;
@@ -356,9 +387,11 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     kept_by: string | null;
     outcomes: unknown;
     outcomes_in_payload: string | null;
+    calls: string | null;
   }>(
     `SELECT owner_email, runtime, prompts, checkpoints, payload #>> '{session,collector_version}' AS kept_by,
-            outcomes, (payload->'outcomes')::text AS outcomes_in_payload
+            outcomes, (payload->'outcomes')::text AS outcomes_in_payload,
+            ${cloud ? `(payload #> '{session,tool_calls}')::text` : "NULL"} AS calls
      FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
     key,
@@ -371,6 +404,7 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   }
   // A cloud session can outlive its sandbox. The next sandbox has seen only
   // what happened since it started: what it sends must not replace more.
+  // `wouldRefuse` has this rule too.
   if (existing?.runtime === "cloud" && cloud && (counts.prompts ?? 0) < Number(existing.prompts)) {
     return { stored: false };
   }
@@ -394,8 +428,13 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const { checkpoints: _sent, outcomes: _sentOutcomes, ...rest } = upload;
   const kept = CHECKPOINTS.filter((name) => checkpoints[name]).map((name) => ({ checkpoint: name, ...checkpoints[name]! }));
   const keptOutcomes = CHECKPOINTS.filter((name) => outcomes[name]).map((name) => ({ checkpoint: name, ...outcomes[name]! }));
+  // What a model said of a cloud session's commands (activity.ts) was read before this upload
+  // waited for the model. Read again here, with the row held: an upload of the same session that
+  // was stored meanwhile may have brought answers this one has none for.
+  const named = cloud && existing?.calls && rest.session ? { session: withKept(rest.session, keptActivities(existing.calls)) } : {};
   const payload: Upload = {
     ...rest,
+    ...named,
     ...(kept.length ? { checkpoints: kept } : {}),
     ...(keptOutcomes.length ? { outcomes: keptOutcomes } : {}),
   };

@@ -189,6 +189,13 @@
               name, status, duration and the size of its output, subagents, permission requests;
             </li>
             <li>
+              what a model said each shell command was doing, where one was asked: the names of
+              activities (such as <code>test</code> or <code>git</code>), how sure it was, and the
+              model's name. Not the command. The model runs on the machine, if it is installed
+              there, or on the server for a cloud sandbox that sends whole commands (below). An
+              answer is a guess and can be wrong;
+            </li>
+            <li>
               the names of the skills the agent ran (such as <code>code-review</code>, or a team's
               own), and for each review command that ran (such as <code>/code-review</code>): its
               name, the effort and pull request number given to it or the kind of change it was
@@ -223,7 +230,7 @@
               <code>SESSIONLY_OUTCOMES=on</code> is set in the environment, which overrides it).
             </li>
           </ul>
-          <p>Two things are added only if the person uploading switches them on:</p>
+          <p>Three things are added only if they are switched on:</p>
           <ul>
             <li>
               <strong>Previews</strong> (<code>sessionly settings --content previews</code>): the
@@ -238,6 +245,13 @@
               each changed file and model, a short one-way hash of every line the agent added. A
               hash does not give the line back, but a short or common line can be guessed and
               checked against it.
+            </li>
+            <li>
+              <strong>Whole shell commands, from cloud sandboxes only</strong>
+              (<code>SESSIONLY_COMMANDS=on</code>, set by whoever sets up the cloud environment): the server reads each command to name what it
+              was doing (such as <code>test</code> or <code>git</code>), keeps the name and
+              discards the command. It is not stored, logged or shown. A command can contain
+              anything typed on a command line, including file contents or a secret.
             </li>
           </ul>
           <p>
@@ -288,10 +302,11 @@
             pull requests were merged as, and sends the states and counts above.
           </p>
           <p>
-            <strong>What is never uploaded:</strong> full prompts, the agent's replies, file
-            contents, the output of commands, the raw capture kept on the machine, and absolute
-            paths under a home directory. No source code is uploaded, by the program or by the
-            Action.
+            <strong>What is never uploaded:</strong> full prompts, the agent's replies, the output
+            of commands, the raw capture kept on the machine, and absolute paths under a home
+            directory, except as written in a whole shell command with the cloud switch above. File contents and source code are never uploaded as such, by the program or
+            by the Action; with the cloud switch above, a command that contains them is read and
+            not kept.
           </p>
 
           <h3>Automatic data collection</h3>

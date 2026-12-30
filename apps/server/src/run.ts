@@ -11,6 +11,10 @@
 //   SESSIONLY_RATE_PER_MINUTE  requests a token may make a minute (default: not counted)
 //   SESSIONLY_HASH_KEY     32 characters or more, kept secret and kept the same: what is stored of the
 //                          addresses on a pull request's commits is hashed with it
+//   SESSIONLY_ACTIVITY_DIR a folder with the model that names what shell commands were doing, for
+//                          sessions in the cloud (activity.ts); none: commands are not asked for
+//   SESSIONLY_ACTIVITY_WORKER  the worker that runs the model, if it is not in that folder
+//   SESSIONLY_ONNXRUNTIME  the ONNX Runtime library, if it is not in that folder
 //   SESSIONLY_TELEMETRY    "off" for the dashboard not to count which of its pages are opened
 //                          (also off when DO_NOT_TRACK is set)
 // A service many organisations share (SESSIONLY_HOSTED=true) is the ee server's:
@@ -23,6 +27,7 @@ import { PROVIDER_LABELS, PROVIDER_NAMES, providerSettings } from "./auth.ts";
 import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, keepWithinRepository, misset, openDb, readAgentVersions, readCostByDay, readSessionContext, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
 import { tidy } from "./limits.ts";
 import { type PullAt, type SessionAt, splitReviews, UNCHARGED, UNSPLIT, unsplitPulls, UNWEIGHED, weighKeptSome } from "./pulls.ts";
+import { activityFrom } from "./activity.ts";
 import { telemetryFrom } from "./telemetry.ts";
 
 export interface RunOptions {
@@ -233,6 +238,7 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
   const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));
   const webRoot = existsSync(webDist) ? webDist : undefined;
   const telemetry = telemetryFrom(process.env);
+  const activity = activityFrom(process.env);
   // Old counters and sign-ins nobody finished are cleared away now and then.
   const tidying = setInterval(() => void tidy(db).catch((err) => console.error("tidying failed:", err)), 15 * 60_000);
   tidying.unref();
@@ -248,6 +254,7 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
       void work.finally(() => pending.delete(work));
     },
     hashKey: hashKeyOf(process.env),
+    activity,
     webRoot,
     ...(hosting ? { hosting } : { accounts }),
     telemetry,
@@ -426,6 +433,9 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
         "The dashboard counts which of its pages are opened, with PostHog, and nothing of what they show. SESSIONLY_TELEMETRY=off turns that off.",
       );
     }
+    if (activity) {
+      console.log(`What shell commands were doing is named here (${activity.model}), for sessions in the cloud that send them. Commands are not kept.`);
+    }
     for (const line of hosting?.said ?? []) console.log(line);
     if (!hosting) {
       console.log(
@@ -436,12 +446,15 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
+      // An upload waiting for the model is answered now, its commands unnamed, and stored: the server is not kept up for it.
+      activity?.stop();
       server.close(async () => {
         // What goes on after an upload was answered (its pull requests charged and matched
         // again) is waited for: nothing would do it later for one left undone.
         await Promise.allSettled([...pending]);
         // A job's run, which may be sending, is stopped and waited for before the database goes.
         await jobs.stop();
+        activity?.stop();
         await db.close();
         process.exit(0);
       });

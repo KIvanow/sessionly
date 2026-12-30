@@ -34,6 +34,9 @@ pub struct Built {
     pub added_lines: Vec<crate::rewrite::FileLines>,
     /// What a cloud platform said about the session, if it ran in one.
     pub runtime: Option<crate::runtime::Seen>,
+    /// Each shell command whole, by tool call: the record keeps only its
+    /// start (see `activity`).
+    pub commands: HashMap<String, String>,
 }
 
 /// Read a capture or import file of one agent (`source`), add what is known
@@ -117,11 +120,13 @@ pub fn build_with(
         .collect();
     seen.order_for_rewrite(&mut events);
     let added_lines = crate::rewrite::added_lines_by_model(&events, &models);
+    let commands = crate::activity::commands(&events);
     Ok(Some(Built {
         session,
         transcript_path,
         added_lines,
         runtime,
+        commands,
     }))
 }
 

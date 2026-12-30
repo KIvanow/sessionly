@@ -1,7 +1,7 @@
 // The HTTP API: uploads from the `sessionly` binary, and the questions the
 // dashboard asks. Everything under /api/v1 needs a bearer token.
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono, type Handler } from "hono";
+import { Hono, type Context, type Handler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
   authenticate,
@@ -13,6 +13,7 @@ import {
   type Role,
 } from "./auth.ts";
 import type { Db, OrgDb } from "./db.ts";
+import { keptActivities, mayNeedNaming, named, type Activity, type Named } from "./activity.ts";
 import { attention } from "./attention.ts";
 import { compare, COMPARE_BY, type Age } from "./compare/index.ts";
 import { exportLines } from "./export.ts";
@@ -38,6 +39,7 @@ import {
   RepoNameError,
   removeUpload,
   storeUpload,
+  wouldRefuse,
   summarize,
   type StoreResult,
   type Filters,
@@ -336,6 +338,8 @@ interface CommonOptions {
   telemetry?: Telemetry | null;
   /** What the committers kept of a pull request are hashed with (SESSIONLY_HASH_KEY); none: a plain hash. */
   hashKey?: string;
+  /** What names what shell commands were doing, for sessions in the cloud (activity.ts); none: commands are not asked for, and not read. */
+  activity?: Activity | null;
   /** In place of `CHARGE_RETRIES_MS`: tests do not wait that long. */
   chargeRetriesMs?: number[];
   /** Handed what goes on after an upload was answered (its pull requests matched and charged again): tests wait for it, and so does a server that is stopping. */
@@ -390,6 +394,16 @@ const readsAsOne = (method: string, path: string): boolean =>
 /** What a ci token may ask for: pull request reports, what is due after merging, and the organisation's policy for its Action. The whole path, so no other route ending so is one. */
 const REPORTING = { PUT: /^\/api\/v1\/prs(?:\/after-merge|\/outcomes|\/ci|\/comment)?$/, GET: /^\/api\/v1\/prs(?:(?:\/outcomes|\/ci)?\/due|\/policy|\/stale|\/findings)$/ };
 const PING = "/api/v1/ping";
+/**
+ * A session's two addresses for an upload: the second for one that brings
+ * whole shell commands, which only it reads. A server from before naming
+ * them has no such address, and refuses one sent there (404, or 403 for an
+ * env token) where it would have kept the commands sent to the first.
+ */
+const UPLOAD = ["/sessions/:machine/:source/:session", "/sessions/:machine/:source/:session/commands"];
+/** A session's address, as either of `UPLOAD` names it. */
+const uploadAddress = (c: Context<Env>) => c.req.param() as { machine: string; source: string; session: string };
+const UPLOAD_WITH_COMMANDS = /^\/api\/v1\/sessions\/[^/]+\/[^/]+\/[^/]+\/commands$/;
 
 export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   const api = new Hono<Env>();
@@ -420,7 +434,8 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     // token's own address, never one filed under a person the platform named.
     if (principal.role === "env") {
       const uploading =
-        (c.req.method === "PUT" || c.req.method === "DELETE") && /^\/api\/v1\/sessions\/[^/]+\/[^/]+\/[^/]+$/.test(c.req.path);
+        ((c.req.method === "PUT" || c.req.method === "DELETE") && /^\/api\/v1\/sessions\/[^/]+\/[^/]+\/[^/]+$/.test(c.req.path)) ||
+        (c.req.method === "PUT" && UPLOAD_WITH_COMMANDS.test(c.req.path));
       if (!uploading && c.req.path !== PING) {
         return c.json({ error: "this token only uploads sessions" }, 403);
       }
@@ -447,7 +462,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   // The two large bodies are parsed and checked before the transaction
   // below begins, so that no database connection (or the embedded database,
   // which is a single one) is held while megabytes of JSON are read through.
-  api.put("/sessions/:machine/:source/:session", async (c, next) => {
+  api.on("PUT", UPLOAD, async (c, next) => {
     let body: unknown;
     try {
       body = await c.req.json();
@@ -458,7 +473,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (problems) return c.json({ error: "the upload does not match the schema", problems }, 422);
     const upload = body as Upload;
     const s = upload.session ?? {};
-    const { machine, source, session } = c.req.param();
+    const { machine, source, session } = uploadAddress(c);
     if (!s.machine_id || !s.source || !s.session_id) {
       return c.json({ error: "session.machine_id, source and session_id are required" }, 422);
     }
@@ -468,7 +483,30 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     if (s.content === "local") {
       return c.json({ error: "local records are not for upload; send previews or metadata" }, 422);
     }
-    c.set("upload", upload);
+    // A whole shell command is never stored: the model is asked what it was
+    // doing, here and not in the transaction below, which holds the
+    // organisation's uploads while it runs. What was said of the session's
+    // commands before is read first, in a transaction of its own.
+    let kept = new Map<string, Named>();
+    // Commands are read only from the address for them: any sent to the other are taken out unread.
+    let read = UPLOAD_WITH_COMMANDS.test(c.req.path) ? (options.activity ?? null) : null;
+    // Without a model nothing is read, and `storeUpload` keeps what was said before.
+    if (read && mayNeedNaming(upload)) {
+      const row = await ownerDb.asOrg(c.get("principal").orgId, async (db) => {
+        // An upload that will not be stored has its commands taken out unread: a repository its person stopped, above all.
+        // Stopped by now, that is: one stopped while its commands are being read is refused when it is stored, the commands already read.
+        if (await wouldRefuse(db, upload, c.get("principal"))) return null;
+        const [row] = await db.query<{ calls: unknown }>(
+          `SELECT payload #> '{session,tool_calls}' AS calls FROM sessions
+           WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
+          [db.orgId, machine, source, session],
+        );
+        return row ?? {};
+      });
+      if (row === null) read = null;
+      else kept = keptActivities(row.calls);
+    }
+    c.set("upload", await named(upload, kept, read, undefined, c.get("principal").orgId));
     await next();
   });
   api.put("/prs", async (c, next) => {
@@ -552,11 +590,13 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   // upload is not kept waiting for any of it: a report may hold the
   // organisation's lines for longer than whoever uploads waits for an answer,
   // and the session is stored. Its pull requests are a moment behind it.
-  api.put("/sessions/:machine/:source/:session", async (c, next) => {
+  api.on("PUT", UPLOAD, async (c, next) => {
     await next();
     const stored = c.get("stored");
     const spent = c.get("spent");
     if (c.res.status !== 200 || (!spent && !stored)) return;
+    // The body as it was sent, whole commands and all, is let go: what goes on below holds `c` for as long as it takes (tries again included).
+    c.req.bodyCache = {};
     // What fails (a report held the organisation's lines for too long) is tried again, later each
     // time: a session's last upload is followed by no other that would charge it.
     const charging = async (key: NonNullable<typeof spent>, tries: number[]): Promise<void> => {
@@ -680,7 +720,8 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   });
 
   const whoami = (p: Principal) => ({ ok: true, org: p.orgId, email: p.email, name: p.name, role: p.role });
-  api.get("/ping", (c) => c.json(whoami(c.get("principal"))));
+  // `activity`: this server names what shell commands were doing, and a collector in the cloud may send them whole.
+  api.get("/ping", (c) => c.json({ ...whoami(c.get("principal")), ...(options.activity?.reads() ? { activity: options.activity.model } : {}) }));
   api.get("/me", async (c) => {
     const p = c.get("principal");
     return c.json({
@@ -741,10 +782,10 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   });
   api.route("/me/tokens", mine);
 
-  api.put("/sessions/:machine/:source/:session", async (c) => {
+  api.on("PUT", UPLOAD, async (c) => {
     const upload = c.get("upload");
     if (!upload) throw new Error("the upload was not checked");
-    const { machine, source, session } = c.req.param();
+    const { machine, source, session } = uploadAddress(c);
     const key = { machine_id: machine, source, session_id: session };
     let result: StoreResult;
     try {

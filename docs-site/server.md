@@ -13,7 +13,7 @@ described here, and as a hosted service many organisations sign up to, which
 
 ## Run it
 
-From a checkout, with Node 22.18 or later and pnpm:
+From a checkout, with Node 24 or later and pnpm (what CI and the image use; the tests need it):
 
 ```sh
 pnpm install
@@ -50,9 +50,10 @@ docker compose up -d
 ```
 
 It listens on port 8080 of the machine; `SESSIONLY_PORT` names another. The compose file hands
-the container the admin's address and token, the two page-count settings and the four
-`SESSIONLY_DEMO_*` settings (see
-[Server configuration](server-configuration.md#showing-a-repository-in-another-organisation)),
+the container the admin's address and token, the two page-count settings and, mounted
+read-only, the folder `SESSIONLY_ACTIVITY_DIR` names (see
+[Server configuration](server-configuration.md#settings); it has to be readable by everyone,
+since the server runs as a user of its own),
 from the environment or from a `.env` file beside it. Other
 settings (`SESSIONLY_DB_POOL`, `SESSIONLY_RATE_PER_MINUTE` and so on) have to be added to the
 file's `environment:` list to reach the server.

@@ -287,7 +287,9 @@
               <h3>Uploads are opt-in</h3>
               <p>
                 Nothing leaves a machine until you connect a server. The default upload has no
-                text from prompts, commands or files, and source code is never sent.
+                text from prompts, commands or files, and source code is never sent from your
+                machine. One switch, for cloud sandboxes only and off by default, sends whole shell
+                commands for the server to read and discard.
               </p>
             </div>
           </div>
@@ -774,7 +776,7 @@ SESSIONLY_LINE_HASHES=on</pre>
             <p class="lede">
               A GitHub Action reports each pull request to your server, which matches the lines
               it adds against the lines agents added in uploaded sessions. Both sides send
-              hashes: no source code leaves GitHub or anyone's machine.
+              hashes: no source code leaves GitHub or anyone's machine for this.
             </p>
             <ul class="points">
               <li>
@@ -958,6 +960,10 @@ SESSIONLY_LINE_HASHES=on</pre>
             A preview can contain anything that was typed or run, including a secret. Line hashes
             are what pull request attribution needs; a hash does not give the line back, but a
             short or common line can be guessed and checked against it.
+          </p>
+          <p class="note">
+            Cloud sandboxes can also send whole shell commands for the server to read and discard:
+            off by default.
           </p>
         </div>
       </section>

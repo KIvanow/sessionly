@@ -1,6 +1,19 @@
 # The Sessionly server with the dashboard built in.
 #   docker build .               the core server (Apache-2.0)
 #   docker build --target ee .   with the Business and Enterprise features (LICENSE-EE)
+# The worker that runs the model naming what shell commands were doing
+# (crates/sessionly-activity; apps/server/src/activity.ts starts it). Built on
+# the Debian release the server's image is based on, or an older one, so that
+# it runs there. The collector is not built: its manifest is here only because
+# the workspace names it.
+FROM rust:1.89-slim-bookworm AS activity
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY crates/sessionly/Cargo.toml crates/sessionly/
+COPY crates/sessionly-activity crates/sessionly-activity
+RUN mkdir crates/sessionly/src && echo 'fn main() {}' > crates/sessionly/src/main.rs \
+ && cargo build --release --locked -p sessionly-activity
+
 FROM node:24-slim AS core
 WORKDIR /app
 RUN corepack enable
@@ -20,6 +33,10 @@ RUN pnpm build
 # The release it is, from the release's tag (`--build-arg SESSIONLY_VERSION=v0.9.0`); "unreleased" without.
 ARG SESSIONLY_VERSION=""
 ENV SESSIONLY_VERSION=$SESSIONLY_VERSION
+
+# The worker alone. The model it runs is a folder the server is given (SESSIONLY_ACTIVITY_DIR), and no part of the image.
+COPY --from=activity /build/target/release/sessionly-activity /usr/local/bin/sessionly-activity
+ENV SESSIONLY_ACTIVITY_WORKER=/usr/local/bin/sessionly-activity
 
 # Without DATABASE_URL the embedded database goes to /data: mount a volume there to keep it.
 RUN mkdir /data && chown node:node /data

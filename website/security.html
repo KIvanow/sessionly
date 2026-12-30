@@ -79,6 +79,13 @@
                 and <code>sessionly export</code> prints exactly what would be sent.
               </li>
               <li>
+                <strong>Whole shell commands, from cloud sandboxes only</strong>
+                (<code>SESSIONLY_COMMANDS=on</code>): the server reads each command to name what it
+                was doing (such as <code>test</code> or <code>git</code>), keeps the name and
+                discards the command. It is not stored, logged or shown. A command can contain
+                anything typed on a command line, including file contents or a secret.
+              </li>
+              <li>
                 The capture hook only observes. It cannot block or change an agent's session, and
                 it never opens the sign-in files of Cursor, Grok, Codex or OpenCode.
               </li>
@@ -137,7 +144,8 @@
             </li>
             <li>
               <strong>The ledger</strong>: one record per session in a local SQLite file, also
-              0600. A record holds metadata and short previews, not content: for a prompt, its
+              0600. A record holds metadata and short previews, not content (but for a cloud
+              sandbox that sends whole shell commands, which keeps them in its ledger): for a prompt, its
               length, SHA-256 and first 200 characters; for a tool call, its tool, status,
               duration, file path, a hash of its input, the size of its output and a one-line
               summary.
@@ -195,7 +203,9 @@
             session; GitHub sees the address it comes from.
             <code>sessionly settings --update-check off</code> stops it, and the capture hooks
             never ask. It sends no telemetry. The other commands that reach
-            the network are <code>sessionly update</code>, which downloads a release from GitHub,
+            the network are <code>sessionly export</code>, which asks the server named whether it
+            reads whole shell commands when <code>SESSIONLY_COMMANDS=on</code> and there are any,
+            <code>sessionly update</code>, which downloads a release from GitHub,
             and <code>sessionly install --repo</code>, which reads a release's checksums from
             GitHub unless you give it a file; both work without a connection too. Once connected, before a record is uploaded:
           </p>
@@ -203,7 +213,8 @@
             <li>
               <strong>Paths are made relative</strong>: to the repository for files inside it,
               otherwise to the home directory (<code>~/…</code>). No absolute path under your home
-              directory is sent.
+              directory is sent, but as written in a whole shell command from a cloud sandbox that
+              sends them.
             </li>
             <li>
               <strong>The content level is applied.</strong> The default,
@@ -213,7 +224,9 @@
               file paths, models, tokens, cost, rewrite figures, the git user, remote and branch,
               the working directory and repository folder (as <code>~/&hellip;</code> when they
               are under your home directory, otherwise as they are), the
-              agent's version, its permission modes and the paths of its instruction files. It
+              agent's version, its permission modes and the paths of its instruction files, and
+              what a model said each shell command was doing (activity names, how sure it was and
+              the model's name; not the command). It
               sends no text from prompts, commands, search patterns, URLs, errors or titles, and
               no content hashes. <code>previews</code>, which you switch on yourself, adds the
               200-character previews and the hashes.
@@ -483,6 +496,13 @@
               <strong>A preview can contain a secret.</strong> The first 200 characters of a
               prompt or a shell command are whatever was typed. They are kept in the local ledger,
               and uploaded if previews are on. Sessionly does not scan for secrets.
+            </li>
+            <li>
+              <strong>A whole shell command can contain anything.</strong> With
+              <code>SESSIONLY_COMMANDS=on</code> in a cloud sandbox, each command is sent as it was
+              run, heredocs and tokens on the command line included. The server reads it and does
+              not keep it, but it does see it. Leave the switch off where that must not leave the
+              sandbox.
             </li>
             <li>
               <strong>Paths and hashes still say something.</strong> A relative path names files

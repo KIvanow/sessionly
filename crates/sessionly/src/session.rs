@@ -358,6 +358,36 @@ pub struct ToolCall {
     pub error: Option<String>,
     pub lines_added: u64,
     pub lines_removed: u64,
+    /// What a shell command was doing, as a model read it. Left out where
+    /// no model looked at the command. It says nothing of the command but
+    /// the names of its activities, so it is kept in every content mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
+    /// The whole shell command, for a server to name its activity. Kept only
+    /// for a session in the cloud whose environment asks for that
+    /// (`SESSIONLY_COMMANDS=on`), and sent only to a server that says it
+    /// reads commands. The server does not keep it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// What a shell command was doing: an answer a model gave, which can be
+/// wrong. Nothing here is measured.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Activity {
+    /// The activities, one at least: of `explore`, `edit`, `test`, `build`,
+    /// `install`, `git`, `hosting`, `run`, `filesystem` and `lint` for the
+    /// first model. Null when the model was not sure enough to say, or did
+    /// not read the command (too long, or too slow for the server).
+    pub labels: Option<Vec<String>>,
+    /// How sure the model was of exactly this set, on its own scale: the
+    /// first model answers from about 0.35 up, and is near 0.6 at its surest.
+    /// Without labels, how sure it was of the set it would have given; 0 for a
+    /// command it did not read.
+    pub confidence: f64,
+    /// The model that answered, and the rule its answers are given by.
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -563,7 +593,9 @@ pub enum Content {
     /// search patterns, URLs and error output). Paths are made relative.
     Previews,
     /// No text from prompts, commands or output at all: counts, sizes,
-    /// timings, tool names and relative file paths only.
+    /// timings, tool names and relative file paths only. (A cloud session
+    /// whose environment asks for it sends its shell commands whole all the
+    /// same, apart from the content level: `command` on a tool call.)
     Metadata,
 }
 
@@ -755,6 +787,33 @@ pub fn upload_json_schema() -> String {
     pretty(schemars::schema_for!(Upload))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StartingContext {
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub basis: StartingBasis,
+}
+
+impl StartingContext {
+    pub fn first(input_tokens: u64, cache_read_tokens: u64) -> Self {
+        Self {
+            input_tokens,
+            cache_read_tokens,
+            basis: StartingBasis::FirstRequest,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StartingBasis {
+    FirstRequest,
+    /// Grok's context includes the first response too.
+    AfterFirstRequest,
+    #[serde(other)]
+    Unknown,
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -789,31 +848,4 @@ mod tests {
              cargo run -q -- schema > schema/session.schema.json"
         );
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct StartingContext {
-    pub input_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub basis: StartingBasis,
-}
-
-impl StartingContext {
-    pub fn first(input_tokens: u64, cache_read_tokens: u64) -> Self {
-        Self {
-            input_tokens,
-            cache_read_tokens,
-            basis: StartingBasis::FirstRequest,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum StartingBasis {
-    FirstRequest,
-    /// Grok's context includes the first response too.
-    AfterFirstRequest,
-    #[serde(other)]
-    Unknown,
 }

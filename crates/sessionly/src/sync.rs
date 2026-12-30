@@ -22,6 +22,10 @@ pub struct Report {
     /// Codex or Grok subagent's thread, or an OpenCode child session.
     pub removed: u64,
     pub failed: Vec<(PathBuf, String)>,
+    /// Why the model that names what shell commands were doing stopped being
+    /// asked, if it failed (see `activity`). The sessions are synced all the
+    /// same, their commands unnamed.
+    pub activity_failed: Option<String>,
 }
 
 /// Identifies the code, price table and machine id a record was built with:
@@ -83,7 +87,19 @@ pub fn sync_all(
         .iter()
         .map(|source| SourceDirs::in_data_dir(&data_dir, source))
         .collect();
-    let report = run(&sources, ledger, &config.machine_id, force)?;
+    // Whole commands are kept for a server only in a cloud session's sandbox:
+    // where the platform says this is one, and this installation began as
+    // one. A person's machine that only looks like a cloud for a moment (a
+    // variable left set in a terminal) keeps none.
+    let keep = config.whole_commands(crate::runtime::in_cloud());
+    let mut namer = crate::activity::Namer::new(&data_dir, keep, force, outcomes_for.waited);
+    let mut report = run_with(&sources, ledger, &config.machine_id, force, &mut namer)?;
+    if let Some(why) = namer.failed() {
+        crate::capture::log_error(&data_dir.join("raw"), &format!("activity: {why}"));
+        report.activity_failed = Some(why.to_string());
+    }
+    // Its worker stops here, before anything else is started or printed.
+    drop(namer);
     let now = chrono::Utc::now();
     let rewrite = crate::rewrite::measure(ledger, now)?;
     if config.outcomes {
@@ -408,6 +424,8 @@ struct Pass<'a> {
     built_with: &'a str,
     machine_id: &'a str,
     force: bool,
+    /// What names the activity of shell commands (see `activity`).
+    namer: &'a std::cell::RefCell<crate::activity::Namer>,
 }
 
 impl Pass<'_> {
@@ -493,7 +511,25 @@ impl Pass<'_> {
                         .map(|p| p.to_string_lossy().into_owned()),
                 };
                 let worktrees = self.worktrees(stem, subagent_raw, &built.session);
-                ledger.upsert_with(&built.session, &fingerprint, &built.added_lines, &worktrees)?;
+                // What a model said of a command before stands: it is asked once.
+                // A record that cannot be read is none: this rebuild replaces it.
+                // A ledger that cannot be read ends the sync, as one that cannot be
+                // written does: nothing is rebuilt without the answers it holds.
+                let before = ledger.kept(&built.session.session_id)?;
+                self.namer.borrow_mut().name(
+                    &mut built.session,
+                    &built.commands,
+                    before.as_ref().and_then(|kept| kept.session.as_ref()),
+                );
+                // Another sync may have stored the session while this one waited
+                // for the model: what it stored stands, with its answers.
+                ledger.upsert_unless_changed(
+                    &built.session,
+                    &fingerprint,
+                    &built.added_lines,
+                    &worktrees,
+                    before.as_ref(),
+                )?;
                 Outcome::Synced(built.session.session_id, stem.to_string())
             }
             Ok(None) => Outcome::Empty,
@@ -504,11 +540,43 @@ impl Pass<'_> {
 
 /// Normalize every session whose capture, import or transcript changed since
 /// it was last stored (or all of them with `force`).
+#[cfg(test)]
 pub fn run(
     sources: &[SourceDirs],
     ledger: &mut Ledger,
     machine_id: &str,
     force: bool,
+) -> Result<Report> {
+    run_with(
+        sources,
+        ledger,
+        machine_id,
+        force,
+        &mut crate::activity::Namer::Off,
+    )
+}
+
+/// As `run`, with the activity of shell commands named by `namer`.
+pub fn run_with(
+    sources: &[SourceDirs],
+    ledger: &mut Ledger,
+    machine_id: &str,
+    force: bool,
+    namer: &mut crate::activity::Namer,
+) -> Result<Report> {
+    // Shared by every session's pass, and handed back with what it learned.
+    let asked = std::cell::RefCell::new(std::mem::replace(namer, crate::activity::Namer::Off));
+    let report = run_naming(sources, ledger, machine_id, force, &asked);
+    *namer = asked.into_inner();
+    report
+}
+
+fn run_naming(
+    sources: &[SourceDirs],
+    ledger: &mut Ledger,
+    machine_id: &str,
+    force: bool,
+    namer: &std::cell::RefCell<crate::activity::Namer>,
 ) -> Result<Report> {
     let mut report = Report::default();
     let built_with = built_with(machine_id);
@@ -533,6 +601,7 @@ pub fn run(
             built_with: &built_with,
             machine_id,
             force,
+            namer,
         };
         for stem in stems {
             let extra = subagents.captures.get(stem).map_or(&[][..], Vec::as_slice);

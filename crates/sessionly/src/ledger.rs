@@ -377,6 +377,31 @@ const OUTCOME_TOTALS: &str = "
             max(checkpoint = '30d' AND revert_commits > 0 AND NOT relanded) AS o_reverted_30d
      FROM outcome_checkpoints GROUP BY session_id) o";
 
+/// Give the shell calls of `session` that have no answer the one `other`
+/// has for the same call.
+fn keep_answers(session: &mut Session, other: &Session) {
+    let kept: std::collections::HashMap<&str, &crate::session::Activity> = other
+        .tool_calls
+        .iter()
+        .filter_map(|call| Some((call.tool_use_id.as_str(), call.activity.as_ref()?)))
+        .collect();
+    for call in session
+        .tool_calls
+        .iter_mut()
+        .filter(|c| c.activity.is_none())
+    {
+        call.activity = kept.get(call.tool_use_id.as_str()).map(|a| (*a).clone());
+    }
+}
+
+/// A session as it is kept, and when it was: what a sync rebuilding it
+/// starts from (`Ledger::kept`).
+pub struct Kept {
+    /// None for a record that cannot be read.
+    pub session: Option<Session>,
+    pub synced_at: String,
+}
+
 /// What a stored session was built from, used to skip unchanged sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fingerprint {
@@ -427,12 +452,13 @@ pub struct Rewrite {
 impl Rewrite {
     /// Share of measured files that were rewritten.
     pub fn rate(&self) -> Option<f64> {
-        (self.files_measured > 0).then(|| self.files_rewritten as f64 / self.files_measured as f64)
+        (self.files_measured > 0)
+            .then_some(self.files_rewritten as f64 / self.files_measured as f64)
     }
 
     /// Share of the agent's lines that are still there.
     pub fn line_survival(&self) -> Option<f64> {
-        (self.lines_added > 0).then(|| self.lines_surviving as f64 / self.lines_added as f64)
+        (self.lines_added > 0).then_some(self.lines_surviving as f64 / self.lines_added as f64)
     }
 }
 
@@ -739,6 +765,7 @@ impl Ledger {
 
     /// `upsert`, with the other worktrees of its repository its paths are
     /// in (see `worktrees`).
+    #[cfg(test)]
     pub fn upsert_with(
         &mut self,
         s: &Session,
@@ -746,7 +773,96 @@ impl Ledger {
         added_lines: &[FileLines],
         worktrees: &BTreeSet<crate::worktrees::Top>,
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        self.write(s, built_from, added_lines, worktrees, None)
+            .map(|_| ())
+    }
+
+    /// `upsert_with`, unless the session was stored again since it was read
+    /// as `read` (None: it was not there) from as much of its capture as
+    /// this or more: another sync built it meanwhile, while this one waited
+    /// for the model, and what it stored is left. One built from less is
+    /// replaced, keeping what it was told of its commands. False when left.
+    pub fn upsert_unless_changed(
+        &mut self,
+        s: &Session,
+        built_from: &Fingerprint,
+        added_lines: &[FileLines],
+        worktrees: &BTreeSet<crate::worktrees::Top>,
+        read: Option<&Kept>,
+    ) -> Result<bool> {
+        self.write(
+            s,
+            built_from,
+            added_lines,
+            worktrees,
+            Some(read.map(|kept| kept.synced_at.as_str())),
+        )
+    }
+
+    fn write(
+        &mut self,
+        s: &Session,
+        built_from: &Fingerprint,
+        added_lines: &[FileLines],
+        worktrees: &BTreeSet<crate::worktrees::Top>,
+        unless_changed_since: Option<Option<&str>>,
+    ) -> Result<bool> {
+        // Taken for writing at once: what is checked below is still so when it is written.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let merged;
+        let mut s = s;
+        if let Some(since) = unless_changed_since {
+            let now: Option<(String, u64, u64, String)> = tx
+                .query_row(
+                    "SELECT synced_at, raw_bytes, transcript_bytes, record FROM sessions
+                     WHERE session_id = ?1",
+                    [&s.session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            match now {
+                Some((at, ..)) if Some(at.as_str()) == since => {}
+                // Not there when read, and not there now.
+                None if since.is_none() => {}
+                // Taken away meanwhile: it stays away.
+                None => return Ok(false),
+                // Stored again meanwhile. The build from more of what was
+                // captured is the newer: this one only if it is, and with what
+                // the other was told of its commands.
+                Some((_, raw, transcript, record)) => {
+                    let newer =
+                        built_from.raw_bytes > raw || built_from.transcript_bytes > transcript;
+                    if !newer {
+                        // What is stored is left, but for what this one was
+                        // told of commands it has no answer for: a short sync
+                        // (`list`) may have stored it first, unanswered.
+                        if let Ok(mut stored) = serde_json::from_str::<Session>(&record) {
+                            let answered = |s: &Session| {
+                                s.tool_calls.iter().filter(|c| c.activity.is_some()).count()
+                            };
+                            let before = answered(&stored);
+                            keep_answers(&mut stored, s);
+                            if answered(&stored) > before {
+                                tx.execute(
+                                    "UPDATE sessions SET record = ?2 WHERE session_id = ?1",
+                                    params![stored.session_id, serde_json::to_string(&stored)?],
+                                )?;
+                                tx.commit()?;
+                            }
+                        }
+                        return Ok(false);
+                    }
+                    let mut own = s.clone();
+                    if let Ok(other) = serde_json::from_str::<Session>(&record) {
+                        keep_answers(&mut own, &other);
+                    }
+                    merged = own;
+                    s = &merged;
+                }
+            }
+        }
         tx.execute(
             "DELETE FROM sessions WHERE session_id = ?1",
             [&s.session_id],
@@ -872,7 +988,26 @@ impl Ledger {
             params![s.session_id, s.ended_at.map(|t| t.to_rfc3339())],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// The session with exactly this id, as a sync looks for the one it is
+    /// rebuilding: an id that others begin with is no reason to fail. A
+    /// record that cannot be read is none (the rebuild replaces it); a
+    /// ledger that cannot be read is an error.
+    pub fn kept(&self, session_id: &str) -> Result<Option<Kept>> {
+        let row: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT record, synced_at FROM sessions WHERE session_id = ?1",
+                [session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(record, synced_at)| Kept {
+            session: serde_json::from_str(&record).ok(),
+            synced_at,
+        }))
     }
 
     /// Look a session up by id or unique id prefix.
@@ -1820,6 +1955,133 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Ledger::open(&dir.path().join("l.db")).unwrap();
         (dir, ledger)
+    }
+
+    #[test]
+    fn a_session_is_found_by_its_whole_id_whatever_others_begin_with() {
+        let (_dir, mut ledger) = open();
+        for id in ["a1", "a2"] {
+            ledger.upsert(&session(id), &fingerprint(1), &[]).unwrap();
+        }
+        // A prefix of several is no session, and no failure, to a sync: only to someone who typed it.
+        assert!(ledger.kept("a").unwrap().is_none());
+        assert!(ledger.get("a").is_err());
+        let kept = ledger.kept("a1").unwrap().unwrap();
+        assert_eq!(kept.session.unwrap().session_id, "a1");
+    }
+
+    #[test]
+    fn a_session_stored_first_by_a_shorter_sync_keeps_what_this_one_was_told() {
+        let (_dir, mut ledger) = open();
+        let none = BTreeSet::new();
+        let call = |activity: Option<crate::session::Activity>| crate::session::ToolCall {
+            tool_use_id: "t1".into(),
+            tool: "Bash".into(),
+            activity,
+            ..Default::default()
+        };
+        let answer = crate::session::Activity {
+            labels: Some(vec!["git".into()]),
+            confidence: 0.5,
+            model: "m1".into(),
+        };
+        let read = ledger.kept("s1").unwrap();
+        // A `list` stored it meanwhile, from as much of the capture, its command unanswered.
+        let mut first = session("s1");
+        first.title = Some("first".into());
+        first.tool_calls = vec![call(None)];
+        ledger.upsert(&first, &fingerprint(1), &[]).unwrap();
+        let mut answered = session("s1");
+        answered.title = Some("answered".into());
+        answered.tool_calls = vec![call(Some(answer.clone()))];
+        assert!(!ledger
+            .upsert_unless_changed(&answered, &fingerprint(1), &[], &none, read.as_ref())
+            .unwrap());
+        let kept = ledger.kept("s1").unwrap().unwrap().session.unwrap();
+        // What was stored stays, with the answer it did not have.
+        assert_eq!(kept.title.as_deref(), Some("first"));
+        assert_eq!(kept.tool_calls[0].activity, Some(answer));
+    }
+
+    #[test]
+    fn a_session_stored_again_while_it_was_rebuilt_is_left_as_it_is() {
+        let (_dir, mut ledger) = open();
+        let fp = fingerprint(1);
+        let none = BTreeSet::new();
+        // Not there when read, nor when written: written.
+        let read = ledger.kept("new").unwrap();
+        assert!(ledger
+            .upsert_unless_changed(&session("new"), &fp, &[], &none, read.as_ref())
+            .unwrap());
+        assert!(ledger.kept("new").unwrap().is_some());
+        // Not there when read, and there when written: another sync stored it.
+        let read = ledger.kept("s1").unwrap();
+        ledger.upsert(&session("s1"), &fingerprint(2), &[]).unwrap();
+        assert!(!ledger
+            .upsert_unless_changed(&session("s1"), &fp, &[], &none, read.as_ref())
+            .unwrap());
+        // As it was read: written.
+        let read = ledger.kept("s1").unwrap();
+        let mut newer = session("s1");
+        newer.title = Some("rebuilt".into());
+        assert!(ledger
+            .upsert_unless_changed(&newer, &fp, &[], &none, read.as_ref())
+            .unwrap());
+        assert_eq!(
+            ledger
+                .kept("s1")
+                .unwrap()
+                .unwrap()
+                .session
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("rebuilt")
+        );
+        // Written since, from as much: left.
+        let stale = ledger.kept("s1").unwrap();
+        ledger.upsert(&session("s1"), &fp, &[]).unwrap();
+        assert!(!ledger
+            .upsert_unless_changed(&newer, &fp, &[], &none, stale.as_ref())
+            .unwrap());
+        // Written since from less of the capture: this, the newer, replaces
+        // it, with what that one was told of a command.
+        let read = ledger.kept("s1").unwrap();
+        let mut older = session("s1");
+        older.tool_calls = vec![crate::session::ToolCall {
+            tool_use_id: "t1".into(),
+            tool: "Bash".into(),
+            activity: Some(crate::session::Activity {
+                labels: Some(vec!["git".into()]),
+                confidence: 0.5,
+                model: "m1".into(),
+            }),
+            ..Default::default()
+        }];
+        ledger.upsert(&older, &fingerprint(1), &[]).unwrap();
+        let mut grown = session("s1");
+        grown.title = Some("grown".into());
+        grown.tool_calls = vec![
+            crate::session::ToolCall {
+                tool_use_id: "t1".into(),
+                tool: "Bash".into(),
+                ..Default::default()
+            },
+            crate::session::ToolCall {
+                tool_use_id: "t2".into(),
+                tool: "Bash".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(ledger
+            .upsert_unless_changed(&grown, &fingerprint(5), &[], &none, read.as_ref())
+            .unwrap());
+        let now = ledger.kept("s1").unwrap().unwrap().session.unwrap();
+        assert_eq!(now.title.as_deref(), Some("grown"));
+        assert_eq!(
+            now.tool_calls[0].activity.as_ref().unwrap().labels,
+            Some(vec!["git".to_string()])
+        );
     }
 
     #[test]

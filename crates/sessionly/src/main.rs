@@ -5,6 +5,7 @@ use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand};
 
+mod activity;
 mod auto;
 mod capture;
 mod changes;
@@ -163,6 +164,11 @@ enum Command {
         /// The repository, as named to `sessionly exclude`
         repo: String,
     },
+    /// The model that names what each shell command was doing, on this machine
+    Model {
+        #[command(subcommand)]
+        action: Option<ModelAction>,
+    },
     /// The server's Business or Enterprise license
     License {
         #[command(subcommand)]
@@ -241,6 +247,21 @@ enum LicenseAction {
         /// The license file you were issued
         file: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum ModelAction {
+    /// Show whether the model is installed
+    Status,
+    /// Install the model from a folder that holds it
+    Install {
+        /// The folder: the model, its tokenizer and policy, the ONNX Runtime
+        /// library and the worker that runs them
+        #[arg(long, value_name = "FOLDER")]
+        from: PathBuf,
+    },
+    /// Remove the model. What it said of past commands is kept
+    Remove,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -415,7 +436,9 @@ fn install_in_repo(dir: &std::path::Path, checksums: Option<&std::path::Path>) -
     println!("  3. Claude Code and Codex: add the server's host to the environment's");
     println!("     allowed domains. Cursor's cloud agents can reach it as they are.");
     println!("Optional, also in the environment: SESSIONLY_LINE_HASHES=on (needed for");
-    println!("pull request figures) and SESSIONLY_CONTENT=previews.");
+    println!("pull request figures), SESSIONLY_CONTENT=previews, and SESSIONLY_COMMANDS=on");
+    println!("(shell commands go whole to a server that names what each was doing, and");
+    println!("does not keep them).");
     println!("On a person's own machine the script does nothing.");
     println!("Codex's cloud runs no hooks: AGENTS.md asks the agent there to run the");
     println!("script around each turn's work, which records the files and lines a turn");
@@ -764,6 +787,44 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Exclude { repo } => exclude_repository(repo.as_deref())?,
         Command::Include { repo } => include_repository(&repo)?,
+        Command::Model { action } => {
+            let data_dir = paths::data_dir()?;
+            match action.unwrap_or(ModelAction::Status) {
+                ModelAction::Status => match activity::installed(&activity::dir(&data_dir)) {
+                    Some(model) => {
+                        println!("Model:  {model}");
+                        println!("Folder: {}", activity::dir(&data_dir).display());
+                        println!(
+                            "Each sync names what the new shell commands were doing; `sessionly \
+                             sync --force` names the earlier ones too. Commands stay on this machine."
+                        );
+                    }
+                    None => {
+                        println!("Model:  not installed (no shell command is looked at)");
+                        println!("Install it with: sessionly model install --from <folder>");
+                    }
+                },
+                ModelAction::Install { from } => {
+                    let model = activity::install(&data_dir, &from)?;
+                    println!(
+                        "Installed {model} in {}.",
+                        activity::dir(&data_dir).display()
+                    );
+                    println!(
+                        "From now on a sync names what each new shell command was doing. For the \
+                         sessions already here: sessionly sync --force (about a tenth of a second \
+                         a command)."
+                    );
+                }
+                ModelAction::Remove => {
+                    if activity::remove(&data_dir)? {
+                        println!("Removed. What it said of past commands is kept.");
+                    } else {
+                        println!("There was no model to remove.");
+                    }
+                }
+            }
+        }
         Command::License { action } => {
             let config = config::Config::load(&paths::config_path()?)?;
             let Some(server) = &config.server else {
@@ -850,13 +911,15 @@ fn run(command: Command) -> Result<()> {
             let record = ledger
                 .get(&session)?
                 .with_context(|| format!("no session matching \"{session}\" in the ledger"))?;
-            let payload = upload::build(
+            let (payload, warning) = upload::exported(
                 &ledger,
                 &record,
+                &config,
                 content.unwrap_or(config.upload_content),
-                config.upload_line_hashes,
-                config.outcomes,
             )?;
+            if let Some(warning) = warning {
+                eprintln!("warning: {warning}");
+            }
             println!("{}", serde_json::to_string_pretty(&payload)?);
         }
         Command::Schema { which } => print!(
@@ -913,6 +976,10 @@ fn sync_ledger_for(
     let (report, rewrite) = sync::sync_all(ledger, &config, force, outcomes_for)?;
     for (path, err) in &report.failed {
         eprintln!("warning: could not sync {}: {err}", path.display());
+    }
+    // Said where someone asked for the commands to be named; any other command only notes it.
+    if let (Some(why), true) = (&report.activity_failed, force) {
+        eprintln!("warning: what shell commands were doing was not named: {why}");
     }
     Ok((report, rewrite))
 }
@@ -1035,28 +1102,61 @@ fn include_repository(repo: &str) -> Result<()> {
 }
 
 fn print_settings(config: &config::Config) {
+    // What applies: the saved settings, and what the environment sets over
+    // them (a cloud environment's SESSIONLY_* variables), said where it does.
+    let from_environment = config.clone().with_environment();
+    let set_by = |differs: bool, name: &str| {
+        if differs {
+            format!(" (from {name})")
+        } else {
+            String::new()
+        }
+    };
+    // Switched on only in the environment, and only where it is followed.
+    let whole_commands = from_environment.whole_commands(runtime::in_cloud());
     println!("Machine id: {}", config.machine_id);
-    match &config.server {
-        Some(server) => println!("Server:     {}", server.url),
-        None => println!("Server:     not connected (nothing is uploaded)"),
+    // A cloud environment names its server in SESSIONLY_URL and SESSIONLY_TOKEN, and uploads go there.
+    match (&config.server, &from_environment.server) {
+        (Some(server), _) => println!("Server:     {}", server.url),
+        (None, Some(server)) => println!(
+            "Server:     {} (from SESSIONLY_URL and SESSIONLY_TOKEN)",
+            server.url
+        ),
+        (None, None) => println!("Server:     not connected (nothing is uploaded)"),
     }
     println!(
-        "Uploads:    {} ({})",
-        content_name(config.upload_content),
-        match config.upload_content {
+        "Uploads:    {} ({}){}",
+        content_name(from_environment.upload_content),
+        match from_environment.upload_content {
             session::Content::Previews =>
                 "200-character previews of prompts, commands and errors are sent",
+            _ if whole_commands =>
+                "no text from prompts or output is sent; shell commands are, whole (below)",
             _ => "no text from prompts, commands or output is sent",
-        }
+        },
+        set_by(
+            from_environment.upload_content != config.upload_content,
+            "SESSIONLY_CONTENT"
+        )
     );
     println!(
-        "Hashes:     {}",
-        if config.upload_line_hashes {
+        "Hashes:     {}{}",
+        if from_environment.upload_line_hashes {
             "on (hashes of the lines agents added are sent, for pull request reports)"
         } else {
             "off"
-        }
+        },
+        set_by(
+            from_environment.upload_line_hashes != config.upload_line_hashes,
+            "SESSIONLY_LINE_HASHES"
+        )
     );
+    if whole_commands {
+        println!(
+            "Commands:   on (in a cloud session, shell commands go whole to a server that names \
+             what each was doing and does not keep them)"
+        );
+    }
     println!(
         "Auto sync:  {}",
         if config.auto_sync {
@@ -1085,12 +1185,16 @@ fn print_settings(config: &config::Config) {
         }
     );
     println!(
-        "Outcomes:   {}",
-        if config.outcomes {
+        "Outcomes:   {}{}",
+        if from_environment.outcomes {
             "on (history is read for later fixes and reverts of agents' lines; only counts are sent)"
         } else {
             "off (history is not read and no counts are sent; those counted are kept here)"
-        }
+        },
+        set_by(
+            from_environment.outcomes != config.outcomes,
+            "SESSIONLY_OUTCOMES"
+        )
     );
     if let Some(words) = &config.outcomes_fix_words {
         println!("Fix words:  {}", words.join(", "));

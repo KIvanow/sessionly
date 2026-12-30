@@ -15,7 +15,9 @@ is no admin of everything.
 ## What you need
 
 - **A machine with Docker**, reachable on ports 80 and 443. 2 vCPU and 4 GB is plenty to
-  start with; the server is two small Node processes.
+  start with; the server is two small Node processes (each with a model of about 350 MB beside
+  it while it names [what shell commands were doing](#what-shell-commands-were-doing), if you
+  set that up).
 - **A domain name** pointing at it, for example `app.example.com`. Caddy gets its certificate
   from Let's Encrypt on the first start, which needs the DNS to be right already.
 - **A managed Postgres**, version 16 or later, in the same region, with a database and a user
@@ -331,6 +333,40 @@ docker run --rm -v infra_caddy-data:/from -v sessionly_caddy-data:/to caddy:2.11
 The second line keeps Caddy's certificate; without it Caddy asks for a new one at its start.
 Compose then warns that it did not make that volume itself, and uses it all the same.
 `docker volume rm infra_caddy-data infra_caddy-config` afterwards removes what is left.
+
+## What shell commands were doing
+
+Optional. A cloud session's sandbox is too short-lived to fetch a model into, so the server
+can name [what each shell command was doing](../docs-site/command-activity.md) for the
+sessions that send their commands (`SESSIONLY_COMMANDS=on` in the cloud environment). It
+keeps the names and never the command.
+
+1. Put the model's folder on the machine, outside this checkout, for example
+   `/opt/sessionly-activity`, with
+   `model.onnx`, `tokenizer.json`, `policy.json` and `libonnxruntime.so` in it (about 200 MB),
+   readable by everyone: the server runs as a user of its own (`chmod -R a+rX`).
+2. Set `SESSIONLY_ACTIVITY_DIR=/opt/sessionly-activity` in `.env`, and run `./update.sh`.
+   The server's log then says `What shell commands were doing is named here`, and a ping
+   answers with `activity`. That says the folder's files are there; the model is first loaded
+   when an upload brings a command. Run one cloud session and look in the log: a model that
+   cannot be loaded says why there, and the server stops asking for commands for five minutes
+   at a time.
+
+The worker that runs the model is in the image. Each copy of the server starts its own when
+an upload first brings a command, and stops it ten minutes after the last: about 350 MB a
+copy while it runs, inside the copy's 1 GB, and two processor threads. Reading takes about
+a tenth of a second for a short command and up to a few seconds for a long one. An upload
+waits at most 15 seconds for the model; what is left is read when the session is uploaded
+next, which a cloud session is at each turn's end. A single command that takes more than 10
+seconds is left without an answer and asked once more at the next upload, in case it was the
+worker that was slow (an earlier model's answer for it stays), and so is one too long for the
+model to read; then not again while that copy runs. Three slow ones in a row count as the
+worker failing. A worker given up on in the middle of a command is killed, and
+started again when next needed. When the worker fails (the log says why), the
+server stops asking for commands for five minutes, and then tries again. A new
+model goes in a new folder, named in `.env` in the old one's place: `./update.sh` starts new
+copies only when a setting or the image changes, not when a folder's files do. To stop:
+empty the setting and run `./update.sh`. What was named stays.
 
 ## What is kept where
 

@@ -60,7 +60,7 @@ sessionly disconnect                               # stop uploading, forget the 
 - Sessions from a cloud environment are stopped the same way: the server refuses them for the
   person they are filed under. A cloud session sends the folder it ran in as it is
   (`/tmp/notes` too), so a folder stopped there is told by the server. An environment's token
-  only uploads: it cannot ask what the
+  only uploads: a cloud sandbox does not ask which repositories are stopped or what the
   server still has, so a cloud session deleted this way comes back only if it goes on after
   its repository is allowed again.
 
@@ -71,7 +71,12 @@ The binary uses these endpoints, all with `Authorization: Bearer <token>`. The
 
 - `GET /api/v1/ping` answers 2xx if the token is accepted.
 - `PUT /api/v1/sessions/{machine_id}/{source}/{session_id}` stores or replaces one session. The
-  body is the payload described under [What an upload contains](upload-contents.md).
+  body is the payload described under [What an upload contains](upload-contents.md). One that
+  brings whole shell commands (a [cloud session's](command-activity.md#in-a-cloud-session)) goes
+  to `…/{session_id}/commands` instead, which only a server that reads them has. A server that
+  refuses that address (`404`, or `403` for an environment's token) is sent the session again
+  at the first, without its commands, and no other session of that run is sent with them. One
+  too large with them (`413`) is sent without them too, that session alone.
 - `DELETE /api/v1/sessions/{machine_id}/{source}/{session_id}` takes one back. The binary
   sends it only for a session that has become part of another (a Codex subagent's thread
   uploaded before its session was known), and only once the server has the session it is
@@ -81,7 +86,9 @@ The binary uses these endpoints, all with `Authorization: Bearer <token>`. The
   again at a later upload, and until then such a server keeps the extra copy.
 - `GET`, `PUT` and `DELETE /api/v1/repos/excluded` list the repositories you stopped, stop one
   (and delete the sessions you already submitted from it), or allow one again. Every upload
-  starts by reading the list, so a stopped repository's sessions are not sent at all.
+  from a person's machine starts by reading the list, so a stopped repository's sessions are
+  not sent at all. A cloud sandbox does not ask (its environment's token cannot): the server
+  refuses such a session when it is sent.
 - `GET /api/v1/sessions/held?machine={machine_id}` lists the sessions of yours the server has
   from this machine. It is asked once after a repository was allowed again, to find what
   stopping it deleted.

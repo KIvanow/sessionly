@@ -69,7 +69,9 @@ since.
 - **A ledger, not marks in your repo.** Nothing is written into your commits: no notes, no
   trailers. Pull requests are matched to sessions by hashes of the lines, on your server.
 - **Private by default.** Capture, parsing and redaction happen locally. Uploads are opt-in, the
-  default upload has no text from prompts, commands or files, and source code is never sent.
+  default upload has no text from prompts, commands or files, and source code is never sent from
+  your machine. One switch, for cloud sandboxes only and off by default, sends whole shell
+  commands for the server to read and discard.
 
 ## Install
 
@@ -151,7 +153,7 @@ More: [Cloud sessions](docs-site/cloud-sessions.md).
 
 A [GitHub Action](action/) reports each pull request to the server, which works out how much of
 it coding agents wrote, with which models, and how those lines fared in review. Both sides send
-hashes, never source code. More: [Pull requests](docs-site/pull-requests.md).
+hashes, never source code, for this. More: [Pull requests](docs-site/pull-requests.md).
 
 ## Team server
 

@@ -90,8 +90,9 @@
                 runs the published code, at DigitalOcean in Frankfurt, Germany (Annex III).
               </li>
               <li>
-                Full prompts, file contents, command output and source code are never uploaded.
-                What is stored is a record of each session, by default without any text, with the
+                Full prompts, file contents, command output and source code are never stored.
+                Whole shell commands are uploaded only from cloud sandboxes that switch it on, and
+                are read and not kept. What is stored is a record of each session, by default without any text, with the
                 security measures in Annex II.
               </li>
               <li>
@@ -208,7 +209,8 @@
               <strong>What stays on your engineers' machines.</strong> The
               <code>sessionly</code> program keeps its raw capture, its ledger and its
               configuration on the machine it runs on. That data, which includes full prompts and
-              file contents, never reaches me, and I do not process it.
+              file contents, never reaches me, and I do not process it, but for the whole shell
+              commands a cloud sandbox sends when its environment switches that on (Annex I).
             </li>
             <li>
               <strong>Coding agents and GitHub.</strong> The makers of the coding agents your
@@ -235,7 +237,8 @@
             their commits as states and counts; the
             Hosted Service stores both, matches them, and shows totals and individual sessions to
             the people in your org whose tokens allow it. Full prompts, file contents, command
-            output and source code are never uploaded.
+            output and source code are never stored. Whole shell commands are uploaded only from
+            cloud sandboxes that switch it on, and are read and not kept.
           </p>
 
           <h2 id="s4">4. My obligations as processor</h2>
@@ -592,6 +595,11 @@
               filed under the owner of the token that sent it.
             </li>
             <li>
+              Reading the whole shell commands a cloud sandbox sends, where its environment
+              switches that on, with a model on the server that names what each was doing;
+              keeping the names and discarding the commands.
+            </li>
+            <li>
               Matching the hashed lines of a pull request against the hashed lines of sessions by
               the people who committed to it; summing sessions per person, repository, model,
               agent and day; showing sessions, totals and pull requests in the dashboard and the
@@ -621,16 +629,22 @@
               GitHub Action, whether or not they use Sessionly.
             </li>
             <li>
-              <strong>Anyone mentioned in a preview</strong>, if the Customer uploads previews: a
-              prompt or command can name or describe any person.
+              <strong>Anyone mentioned in a preview or a whole shell command</strong>, if the
+              Customer uploads previews or switches on whole commands in a cloud sandbox: a prompt
+              or command can name or describe any person.
             </li>
           </ul>
           <h3>Categories of personal data</h3>
           <ul>
             <li>
-              <strong>Never uploaded:</strong> full prompts, the agent's replies, file contents,
-              the output of commands, source code, and absolute paths under a home directory. They
-              stay on the engineer's machine.
+              <strong>Never uploaded:</strong> full prompts, the agent's replies, the output of
+              commands, and absolute paths under a home directory (except as written in a whole
+              shell command, below). They stay on the engineer's machine.
+            </li>
+            <li>
+              <strong>Read and not kept:</strong> whole shell commands, only from a cloud sandbox
+              whose environment switches this on. They may contain any personal data typed on a
+              command line, including file contents, source code, paths and secrets.
             </li>
             <li>
               <strong>Session records (always):</strong> a random machine identifier; the agent,
@@ -650,9 +664,12 @@
               added and removed; the folder the session ran in and the repository's folder
               (shortened to <code>~/&hellip;</code> when under the home directory); the permission
               modes used and the paths of the instruction files loaded; models, token counts and
-              cost; the rewrite measurement per file; and how many later commits reverted, fixed
-              or reworked the agent's lines, and how many of those another agent's session made, as
-              counts by agent (no commit, message, file or session).
+              cost; the rewrite measurement per file; what a model said each shell command was
+              doing, where one was asked (the names of activities such as <code>test</code> or
+              <code>git</code>, how sure it was, and the model's name; not the command); and how
+              many later commits reverted, fixed or reworked the agent's lines, and how many of
+              those another agent's session made, as counts by agent (no commit, message, file or
+              session).
               Together these show when and on what a person worked with an agent.
             </li>
             <li>
@@ -753,7 +770,8 @@
               Full prompts, file contents and command output stay in the raw capture on the
               engineer's machine, in files and directories readable only by that user (modes 0600
               and 0700). The session record holds metadata and 200-character previews, not
-              content.
+              content; in a cloud sandbox that switches on whole shell commands, it holds those
+              too, for as long as the sandbox keeps it.
             </li>
             <li>
               Before upload, file paths are made relative to the repository or to the home
@@ -763,13 +781,20 @@
               separate, deliberate switch on the machine.
             </li>
             <li>
+              Whole shell commands are sent only from cloud sandboxes, are read only for sessions
+              that ran in one, are removed from the record before it is stored, and are never
+              written to logs.
+            </li>
+            <li>
               <code>sessionly export</code> prints the exact payload for any session, so an
               engineer can see what would be sent before connecting to a server. The payload's
               JSON Schema is published.
             </li>
             <li>
               Pull requests and sessions are compared as hashes of lines. No source code is sent
-              to the Hosted Service by the program or by the GitHub Action.
+              to the Hosted Service by the program or by the GitHub Action, except as part of a
+              whole shell command from a cloud sandbox that switches that on, which is read and
+              not kept.
             </li>
           </ul>
           <h3>Hosting</h3>

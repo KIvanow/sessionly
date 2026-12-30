@@ -26,6 +26,7 @@ session's `reviews`.
 - [Shell edits](shell-edits.md): what counts when an agent edits with the shell.
 - [Past sessions](past-sessions.md): `sessionly import`, for sessions from before the hooks.
 - [Cost and transcripts](cost.md): where a session's cost comes from.
+- [What commands were doing](command-activity.md): a model's reading of each shell command.
 - [Command reference](commands.md): every command, option and environment variable.
 
 ## Automatic sync

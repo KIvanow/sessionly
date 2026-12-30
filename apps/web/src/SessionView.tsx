@@ -1,6 +1,6 @@
 import type { SessionDetail } from "@sessionly/schema";
 import { useId } from "react";
-import { compact, cost, count, counted, dateTime, duration, keptAges, laterAges, percent, repoName, sessionCost, share, toolName, toolRows, usd } from "./format.ts";
+import { compact, cost, count, counted, activityRows, dateTime, duration, keptAges, laterAges, percent, repoName, sessionCost, share, toolName, toolRows, usd } from "./format.ts";
 import { reviewTarget } from "./pull.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
@@ -48,6 +48,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
       : `; covers ${count(s.cost.prompts_covered)} of ${counted(counts.prompts ?? 0, "prompt")}: only what the hooks saw`;
 
   const tools = toolRows(s.tool_calls);
+  const activities = activityRows(s.tool_calls);
   const changed = (s.files ?? []).filter((f) => (f.writes ?? 0) > 0);
   const kept = new Map((rewrite?.files ?? []).map((f) => [f.path, f]));
 
@@ -337,6 +338,42 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
               </tbody>
             </table>
           </div>
+        </section>
+      )}
+
+      {activities && (
+        <section className="card">
+          <h2>Shell commands</h2>
+          <p className="muted">
+            What each shell command was doing, as a model read it ({activities.models.join(", ") || "none answered"}): a reading, which can be
+            wrong, and not a measurement. A command can be in several rows. {count(activities.named)} of{" "}
+            {counted(activities.named + activities.unnamed, "command")} named
+            {activities.unnamed > 0 && `; the other ${count(activities.unnamed)} have no answer: the model was not sure of them, did not read them, or was not asked`}.
+          </p>
+          {activities.rows.length > 0 && (
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Activity</th>
+                    <th scope="col" className="num">Commands</th>
+                    <th scope="col" className="num">Failed</th>
+                    <th scope="col" className="num">Total time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activities.rows.map((row) => (
+                    <tr key={row.activity}>
+                      <th scope="row">{row.activity}</th>
+                      <td className="num">{count(row.commands)}</td>
+                      <td className="num">{count(row.failed)}</td>
+                      <td className="num">{duration(row.ms)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       )}
 

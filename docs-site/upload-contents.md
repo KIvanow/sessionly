@@ -15,10 +15,12 @@ sessionly export <session> --content previews  # the same, with previews kept
 sessionly schema upload                        # its JSON Schema
 ```
 
-`export` goes by the saved settings. Where `SESSIONLY_CONTENT`, `SESSIONLY_LINE_HASHES` or
+`export` goes by the saved settings (whole commands aside: below). Where `SESSIONLY_CONTENT`, `SESSIONLY_LINE_HASHES` or
 `SESSIONLY_OUTCOMES` is set in the environment, as in a [cloud sandbox](cloud-sessions.md), an upload follows those
 instead, and `export --content` shows that level. `SESSIONLY_OUTCOMES` also decides whether a
-command reads the history at all.
+command reads the history at all. With `SESSIONLY_COMMANDS=on` in a cloud sandbox an upload also
+carries each shell command whole (see [What commands were doing](command-activity.md#in-a-cloud-session)), and `export` shows
+them too: when the server it is connected to reads them, or when it is connected to none.
 
 The payload ([schema/upload.schema.json](https://github.com/KIvanow/sessionly/blob/main/schema/upload.schema.json)) is the session record plus
 the latest rewrite measurement, and that measurement as it was 1, 7 and 30 days after the
@@ -32,7 +34,9 @@ counts on your machine.
 Before a record leaves the machine:
 
 - **Paths are made relative** to the repository. The working directory and the repository's
-  folder are only shortened to `~/…`. No absolute path under your home directory is sent.
+  folder are only shortened to `~/…`. No absolute path under your home directory is sent, but
+  as written in a whole shell command of a [cloud session](command-activity.md#in-a-cloud-session)
+  that sends them.
 - **The working directory and the repository's folder are sent only under the home
   directory.** Anywhere else (a scratch directory in `/tmp`, whose name can hold your user
   name and the repository's folder, or a checkout or worktree in one, or `/srv/web`) the
@@ -101,6 +105,16 @@ Before a record leaves the machine:
 |---|---|
 | `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count, and the file and line each finding points at), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (under the home directory only, as `~/…`) and repository folder (as `~/…` under the home directory, by its last name elsewhere, with a short hash of its path when it has no remote; both as they are for a cloud session), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
 | `previews` | The above, plus the 200-character previews and the hashes. A preview can contain anything you typed or ran, including secrets. |
+
+**What a shell command was doing** (`explore`, `test`, `git`…), where [a model on the
+machine](command-activity.md) said, is sent at both levels: the names of the activities, how
+sure the model was and which model it was. Nothing of the command itself. A server keeps only
+that of an answer, and none that does not look like one.
+
+**Whole shell commands are a separate switch, off by default, and only for cloud sessions.**
+With `SESSIONLY_COMMANDS=on` in a cloud environment, each shell command of a session there is
+sent whole, at either level, to a server that says it names activities. The server does not
+keep it. A whole command can contain anything that was run, including file contents and secrets. See [What commands were doing](command-activity.md#in-a-cloud-session).
 
 **Line hashes are a separate switch, off by default.** `sessionly settings --line-hashes on`
 adds, per changed file and model, a hash of every line the agent added (the first 8 bytes of
