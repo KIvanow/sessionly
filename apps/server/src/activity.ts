@@ -66,7 +66,9 @@ const LEAST_MS = 1_000;
 const SLOW_IN_A_ROW = 3;
 /**
  * How long one command may take. One that takes longer is left without an
- * answer for good, so that it does not hold up every upload of its session.
+ * answer, and asked once more with its session's next upload (the worker may
+ * have been slow, and not the command); slow again, it is not asked again
+ * while the server runs, so that it does not hold up every upload.
  * The worker reads a command in at most four pieces, each about half a second
  * on a laptop's processor with nothing else to do.
  */
