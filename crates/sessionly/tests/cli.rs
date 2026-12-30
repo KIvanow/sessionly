@@ -2833,6 +2833,13 @@ fn a_whole_command_leaves_only_a_cloud_sandbox_that_asks_for_a_server_that_reads
             .iter()
             .filter(|r| r.path == "/api/v1/ping")
             .count();
+        // A sandbox's token cannot ask what is stopped (the server answers it
+        // 403), so a sandbox does not; a person's machine does.
+        let asked_stopped = server
+            .requests()
+            .iter()
+            .any(|r| r.path.starts_with("/api/v1/repos/excluded"));
+        assert_eq!(asked_stopped, !cloud, "cloud {cloud}");
         // `export` prints what was sent: the whole command exactly when it was.
         let mut export = with_env(sessionly(home.path()));
         let shown = export.args(["export", "s1"]).output().unwrap();

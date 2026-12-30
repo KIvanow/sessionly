@@ -13,7 +13,7 @@ described here, and as a hosted service many organisations sign up to, which
 
 ## Run it
 
-From a checkout, with Node 22.18 or later and pnpm:
+From a checkout, with Node 24 or later and pnpm (what CI and the image use; the tests need it):
 
 ```sh
 pnpm install

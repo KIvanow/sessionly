@@ -60,7 +60,7 @@ sessionly disconnect                               # stop uploading, forget the 
 - Sessions from a cloud environment are stopped the same way: the server refuses them for the
   person they are filed under. A cloud session sends the folder it ran in as it is
   (`/tmp/notes` too), so a folder stopped there is told by the server. An environment's token
-  only uploads: it cannot ask what the
+  only uploads: a cloud sandbox does not ask which repositories are stopped or what the
   server still has, so a cloud session deleted this way comes back only if it goes on after
   its repository is allowed again.
 

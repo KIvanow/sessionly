@@ -1980,8 +1980,11 @@ pub fn run(ledger: &mut Ledger, config: &Config, dry_run: bool) -> Result<Report
     // The server's list is what decides, and the server refuses a stopped
     // repository itself. Asking first keeps such a session from being sent
     // at all. A token that only uploads (a cloud environment's) may not
-    // ask, and is answered 403: it sends, and the server sorts it out.
-    let stopped = match client.stopped() {
+    // ask, and is answered 403: it sends, and the server sorts it out. A
+    // cloud sandbox's token is such a one, so a sandbox does not ask.
+    let sandbox =
+        config.machine_id == crate::runtime::CLOUD_MACHINE_ID && crate::runtime::in_cloud();
+    let stopped = match if sandbox { Ok(None) } else { client.stopped() } {
         Ok(stopped) => stopped,
         Err(SendError::Auth(message)) if message.starts_with("HTTP 403") => None,
         // Counting needs no server. Without one, nothing is known to be stopped.
