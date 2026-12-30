@@ -697,6 +697,22 @@ mod tests {
     use crate::session::*;
 
     #[test]
+    fn only_a_server_without_the_address_for_commands_is_sent_them_again_without() {
+        let refused = |e: SendError| no_address_for_commands(&e);
+        // An older server: no such address, or a token that may upload only at the other.
+        assert!(refused(SendError::Rejected("HTTP 404: not found".into())));
+        assert!(refused(SendError::Auth(
+            "HTTP 403: this token only uploads sessions".into()
+        )));
+        // About this upload (a 403 with a code of its own), or not an answer at all.
+        assert!(!refused(SendError::Rejected(
+            "HTTP 403: the person this session is filed under was removed".into()
+        )));
+        assert!(!refused(SendError::Rejected("HTTP 422: no".into())));
+        assert!(!refused(SendError::Unavailable("HTTP 503".into())));
+    }
+
+    #[test]
     fn makes_paths_relative() {
         let rel = |p: &str| relative_path(p, Some("/home/ann/src/web"), Some("/home/ann"));
         assert_eq!(rel("/home/ann/src/web/app/main.rs"), "app/main.rs");
@@ -1893,10 +1909,15 @@ fn brings_commands(upload: &Upload) -> bool {
 }
 
 /// A refusal of the address for whole commands by a server that has none:
-/// one from before it named them (or a copy of one, beside a newer one).
+/// one from before it named them (or a copy of one, beside a newer one). It
+/// answers 404, or 403 to an env token, with no code of its own: a 403 that
+/// has one (a person removed, the license) is about this upload, and is not.
 fn no_address_for_commands(err: &SendError) -> bool {
-    matches!(err, SendError::Auth(m) | SendError::Rejected(m)
-        if m.starts_with("HTTP 403") || m.starts_with("HTTP 404"))
+    match err {
+        SendError::Auth(m) => m.starts_with("HTTP 403"),
+        SendError::Rejected(m) => m.starts_with("HTTP 404"),
+        SendError::Unavailable(_) => false,
+    }
 }
 
 /// What a server made of being asked to take a session back.

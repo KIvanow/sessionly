@@ -124,6 +124,14 @@ fn activity_names(dir: &Path) -> Option<HashSet<String>> {
     Some(names)
 }
 
+/// What a model's name may be: what a server keeps a collector's answers under.
+fn is_model_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 /// What an activity's name looks like: lower case, at most 32 characters.
 fn looks_like_a_name(label: &str) -> bool {
     let mut chars = label.chars();
@@ -550,6 +558,13 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
             }
         }
         let model = installed(&new).context("policy.json names no model")?;
+        // Answers are uploaded under this name, and a server keeps them only under such a one.
+        if !is_model_name(&model) {
+            anyhow::bail!(
+                "the model's name in policy.json, {model:?}, is not one a server keeps answers under: \
+                 letters, digits, '.', '_' and '-', at most 64"
+            );
+        }
         let why = |stop: Stop| match stop {
             Stop::Late => anyhow!("the worker did not answer in two minutes"),
             Stop::Failed(why) => anyhow!(why),
@@ -838,6 +853,18 @@ done"#;
         let (_other, mut listed) = scripted(echoing, None);
         listed.dir = dir.path().to_path_buf();
         assert_eq!(listed.answer("git log"), None);
+        assert_eq!(listed.failed, None, "the worker started, and answered");
+        // A label the policy lists is kept.
+        let testing = r#"echo '{"model":"m1"}'
+while read -r line; do echo '{"labels":["test"],"confidence":0.6}'; done"#;
+        let (tests, mut kept) = scripted(testing, None);
+        std::fs::copy(
+            dir.path().join("policy.json"),
+            tests.path().join("policy.json"),
+        )
+        .unwrap();
+        let said = kept.answer("cargo test").expect("an answer");
+        assert_eq!(said.labels, Some(vec!["test".to_string()]));
     }
 
     #[cfg(unix)]
@@ -946,6 +973,14 @@ echo '{"labels":["git"],"confidence":0.5}'"#;
         let wrong = folder("m2", "m3");
         let err = install(data.path(), wrong.path()).unwrap_err().to_string();
         assert!(err.contains("not m2"), "{err}");
+        assert_eq!(installed(&there).as_deref(), Some("m1"));
+        // So is one whose name no server keeps answers under.
+        let odd = folder("acme/cmd:2", "acme/cmd:2");
+        let err = install(data.path(), odd.path()).unwrap_err().to_string();
+        assert!(
+            err.contains("not one a server keeps answers under"),
+            "{err}"
+        );
         assert_eq!(installed(&there).as_deref(), Some("m1"));
 
         let second = folder("m2", "m2");

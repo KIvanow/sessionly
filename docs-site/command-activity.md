@@ -72,7 +72,9 @@ sessionly model remove                    # what it said of past commands is kep
 The folder holds five files: `model.onnx` (161 MB), `tokenizer.json`, `policy.json`, the ONNX
 Runtime library (`libonnxruntime.so`, `libonnxruntime.dylib` on macOS, `onnxruntime.dll` on
 Windows) and the worker that runs them (`sessionly-activity`, `sessionly-activity.exe` on Windows). They are copied to `activity/` in [Sessionly's
-folder](files.md), and the model is asked one command to see that it answers.
+folder](files.md), and the model is asked one command to see that it answers. The model's name
+in `policy.json` is what its answers are uploaded under: letters, digits, `.`, `_` and `-`, at
+most 64, or it is not installed (a server keeps answers under no other).
 
 From then on a sync asks the model about the shell commands it has not seen, starting the
 worker when there is one to ask about (about 350 MB of memory while it runs, about a tenth of
