@@ -42,6 +42,27 @@ test("parallel attempts only see finished failures, successes and edits", () => 
   assert.equal(countRetries("codex", [slow, ok]).unchanged, 1);
 });
 
+test("one patch attempt can have multiple file edits, with or without a duration", () => {
+  const edit = (status: ToolCall["status"], id: string, start: number, duration_ms = 0) =>
+    call(status, { tool: "Write", tool_use_id: id, at: new Date(start).toISOString(), duration_ms });
+  for (const duration of [0, 10]) {
+    const patch = [
+      edit("failed", "a", 0, duration), edit("failed", "a#2", 0, duration),
+      edit("ok", "b", 20, duration), edit("ok", "b#2", 20, duration),
+    ];
+    const result = countRetries("codex", patch);
+    assert.deepEqual([result.unchanged, result.after_change], [1, 0]);
+    assert.equal(result.by_tool.Write!.unchanged, 1);
+    const open = countRetries("opencode", [
+      call("failed", { tool: "apply_patch" }),
+      edit("ok", "b:0", 20, duration), edit("ok", "b:1", 20 + duration),
+    ]);
+    assert.deepEqual([open.unchanged, open.after_change], [1, 0]);
+  }
+  // An ID suffix on its own does not make two calls one patch.
+  assert.equal(countRetries("codex", [edit("failed", "a", 0), edit("ok", "a#2", 1)]).unchanged, 1);
+});
+
 test("a chain belongs to one turn and agent even when calls interleave", () => {
   const child = { agent_id: "child" };
   const later = { prompt_id: "two" };

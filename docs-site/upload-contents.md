@@ -114,10 +114,10 @@ a shell argument list such as `["bash", "-lc", "make"]`, the collector hashes
 the exact script text (`make`). For other argument lists the collector hashes
 the list as JSON to keep argument boundaries.
 
-Codex and OpenCode can record one patch as several file edits. The first uses the whole input
-hash and later edits hash that value with their position in the patch. This keeps
-a failed patch from counting as a retry of itself. Grok file edits have no key. A key
-adds no command or input text. Equal inputs give equal hashes, and someone with
+Codex and OpenCode can record one patch as several file edits. They share the
+whole input hash. Each file edit is kept, and only the first can count as a
+retry of the patch. Grok file edits and MCP calls with only an arguments file
+have no key. A key adds no command or input text. Equal inputs give equal hashes, and someone with
 the hash can check a guess such as a short or common command. Older servers
 ignore this optional field when computing figures.
 

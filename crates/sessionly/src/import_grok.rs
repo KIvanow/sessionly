@@ -360,6 +360,7 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
     let mut prompt_id: Option<String> = None;
     let mut prompt_text = String::new();
     let mut prompt_started = 0;
+    let mut unindexed = 0;
 
     // The prompt last pushed and what has been said in answer to it since
     // the last tool call: a review's reply says how many findings it has.
@@ -430,8 +431,14 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
                     .map(|index| format!("subagent-p{index}"));
             }
             "user_message_chunk" => {
-                let index = update["_meta"]["promptIndex"].as_u64().unwrap_or(0);
-                let id = Some(format!("p{index}"));
+                let id = match update["_meta"]["promptIndex"].as_u64() {
+                    Some(index) => Some(format!("p{index}")),
+                    None if !prompt_text.is_empty() => prompt_id.clone(),
+                    None => {
+                        unindexed += 1;
+                        Some(format!("unindexed-{unindexed}"))
+                    }
+                };
                 if id != prompt_id {
                     if let Some(now) =
                         flush_prompt(out, &prompt_id, &mut prompt_text, prompt_started)
@@ -792,6 +799,47 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(remote.tool, "mcp__a_server__get");
         assert!(remote.input_summary.is_none());
+        assert!(remote.retry_key.is_some());
+    }
+
+    #[test]
+    fn unindexed_prompts_are_separate_and_file_only_arguments_have_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sample(dir.path());
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut at = 1794212750;
+        for id in ["one", "two"] {
+            for text in ["try ", "again"] {
+                let row = update(
+                    at,
+                    json!({"sessionUpdate":"user_message_chunk","content":{"text":text}}),
+                );
+                writeln!(f, "{row}").unwrap();
+            }
+            at += 1;
+            let row = update(
+                at,
+                json!({"sessionUpdate":"tool_call","title":"use_tool","toolCallId":id,
+                "rawInput":{"tool_name":"a_server__get","tool_input_file":"args"},"status":"failed"}),
+            );
+            writeln!(f, "{row}").unwrap();
+            at += 1;
+        }
+        let (events, facts) = session(&path, &[]).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), GROK).unwrap();
+        let calls: Vec<_> = s
+            .tool_calls
+            .iter()
+            .filter(|c| c.tool == "mcp__a_server__get")
+            .collect();
+        assert_eq!(calls.len(), 2);
+        assert_ne!(calls[0].prompt_id.as_deref(), Some("p0"));
+        assert_ne!(calls[0].prompt_id, calls[1].prompt_id);
+        for call in calls {
+            assert!(call.retry_key.is_none());
+            assert!(call.input_sha256.is_empty());
+        }
+        assert_eq!(s.prompts.last().unwrap().text.preview, "try again");
     }
 
     #[test]

@@ -89,6 +89,15 @@ pub fn build_with(
     let Some((mut session, reviews)) = assemble(&events, facts.as_ref(), source) else {
         return Ok(None);
     };
+    // An edit may have a captured end even if the rollout lost its
+    // outcome. Its lines only became visible when the command finished.
+    for call in &mut session.tool_calls {
+        if call.status == ToolStatus::NoResult && applied.contains(&call.tool_use_id) {
+            if let Some(end) = seen.completed_at.get(&call.tool_use_id) {
+                call.duration_ms = elapsed_ms(call.at, Some(end.to_utc()));
+            }
+        }
+    }
     session.counts.shell_capture = seen.coverage.clone().map(|mut stats| {
         stats.recovered = applied.intersection(&seen.missing).count() as u64;
         stats
@@ -345,7 +354,8 @@ pub(crate) fn assemble(
             }
             "UserPromptSubmit" => {
                 if source == crate::paths::CLAUDE_CODE && s.captured_by == CapturedBy::Hooks {
-                    active_claude_prompt = p["prompt_id"].as_str().filter(|id| !id.is_empty());
+                    active_claude_prompt =
+                        p["prompt_id"].as_str().filter(|id| !id.is_empty()).zip(at);
                 }
                 if let Some(id) = turn_of(p) {
                     cut.remove(&id);
@@ -415,7 +425,6 @@ pub(crate) fn assemble(
             "PostToolUse" => {
                 if let Some(call) = tool_call(&mut s, &mut tool_ix, p, at) {
                     call.status = ToolStatus::Ok;
-                    call.duration_ms = p["duration_ms"].as_u64();
                     let response = &p["tool_response"];
                     // An imported result is reduced and carries its original size.
                     call.output_bytes = Some(
@@ -454,7 +463,6 @@ pub(crate) fn assemble(
                     } else {
                         ToolStatus::Failed
                     };
-                    call.duration_ms = p["duration_ms"].as_u64();
                     call.error = p["error"].as_str().map(|e| truncate(e, PREVIEW_CHARS));
                 }
             }
@@ -507,9 +515,22 @@ pub(crate) fn assemble(
             }
             _ => {}
         }
+        if matches!(hook, "PostToolUse" | "PostToolUseFailure") {
+            if let Some(&i) = p["tool_use_id"].as_str().and_then(|id| tool_ix.get(id)) {
+                let call = &mut s.tool_calls[i];
+                let duration = p["duration_ms"].as_u64();
+                if i == before || call.at.is_none() {
+                    // With only a completion hook, the recorded time is
+                    // the end. Adding the duration to it delays the result.
+                    call.at = duration.and_then(|ms| start_time(at?, ms)).or(at);
+                }
+                call.duration_ms = duration.or_else(|| elapsed_ms(call.at, at));
+            }
+        }
         // Claude Code hooks can adopt a task notification's ID while
         // still answering the current prompt. Keep real prompt IDs intact.
-        if let Some(active) = active_claude_prompt {
+        if let (Some((active, last)), Some(now)) = (active_claude_prompt, at.filter(|_| worked)) {
+            active_claude_prompt = Some((active, now));
             for call in &mut s.tool_calls[before..] {
                 let Some(id) = call.prompt_id.as_deref() else {
                     continue;
@@ -520,6 +541,10 @@ pub(crate) fn assemble(
                         .iter()
                         .any(|prompt| prompt.prompt_id.as_deref() == Some(id))
                 {
+                    if (now - last).num_milliseconds() > PAUSE_MS {
+                        active_claude_prompt = None;
+                        break;
+                    }
                     call.prompt_id = Some(active.to_string());
                 }
             }
@@ -705,6 +730,17 @@ fn last_work(
     end
 }
 
+fn elapsed_ms(start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) -> Option<u64> {
+    let ms = (end? - start?).num_milliseconds();
+    (ms > 0).then_some(ms as u64)
+}
+
+pub(crate) fn start_time(end: DateTime<Utc>, duration_ms: u64) -> Option<DateTime<Utc>> {
+    end.checked_sub_signed(chrono::TimeDelta::try_milliseconds(
+        duration_ms.try_into().ok()?,
+    )?)
+}
+
 /// The turn a hook event belongs to. Claude Code names it `prompt_id`;
 /// Codex's hooks name it `turn_id`.
 fn turn_of(p: &Value) -> Option<String> {
@@ -803,7 +839,13 @@ fn tool_call<'a>(
                         crate::paths::CODEX | crate::paths::OPENCODE
                     ))
                 && !p["_retry_key"].is_string();
-            let input_sha256 = if input.is_null() || reduced {
+            // A Grok MCP wrapper can point to an arguments file whose
+            // contents may change between calls without changing its name.
+            let file_only = s.source == crate::paths::GROK
+                && input["tool_input"].is_null()
+                && (input["tool_input_file"].is_string()
+                    || (p["tool_name"] == "use_tool" && input["file"].is_string()));
+            let input_sha256 = if input.is_null() || reduced || file_only {
                 String::new()
             } else {
                 sha256_hex(input.to_string().as_bytes())
@@ -819,7 +861,7 @@ fn tool_call<'a>(
                     .iter()
                     .find_map(|k| input[*k].as_str())
                     .map(String::from),
-                retry_key: if reduced {
+                retry_key: if reduced || file_only {
                     None
                 } else {
                     retry_key(&s.source, &tool, p, input, &input_sha256)
@@ -1163,6 +1205,8 @@ mod tests {
         ];
         let s = from_events(&events, None, crate::paths::GROK).unwrap();
         assert_eq!(s.tool_calls[0].tool, "mcp__my_server__move");
+        assert!(s.tool_calls[0].retry_key.is_none());
+        assert!(s.tool_calls[0].input_sha256.is_empty());
         assert!(s.tool_calls[0].input_summary.is_none());
         let events = [tool(
             1,
@@ -1590,6 +1634,34 @@ mod tests {
     }
 
     #[test]
+    fn hook_times_fill_in_missing_starts_and_durations() {
+        let input = json!({"command":"make"});
+        let events = [
+            tool(1, "PreToolUse", "a", "Bash", input.clone(), json!({})),
+            tool(
+                5,
+                "PostToolUseFailure",
+                "a",
+                "Bash",
+                input.clone(),
+                json!({}),
+            ),
+            tool(
+                9,
+                "PostToolUse",
+                "b",
+                "Bash",
+                input,
+                json!({"duration_ms": 4000}),
+            ),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.tool_calls[0].duration_ms, Some(4000));
+        assert_eq!(s.tool_calls[1].duration_ms, Some(4000));
+        assert_eq!(s.tool_calls[1].at.unwrap().timestamp() % 60, 5);
+    }
+
+    #[test]
     fn task_notifications_in_an_open_claude_turn_keep_the_prompt() {
         let run = |t, id, prompt| {
             tool(
@@ -1730,6 +1802,7 @@ mod tests {
         ];
         let s = from_events(&events, None, "claude-code").unwrap();
         assert_eq!(s.active_ms, 2_000);
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("n1"));
         assert_eq!(s.prompts[0].outcome, None);
 
         events.insert(3, event(3, "Stop", n("p1")));

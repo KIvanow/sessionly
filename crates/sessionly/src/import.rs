@@ -195,18 +195,6 @@ pub(crate) fn edit_result(old: &str, new: &str, created: bool) -> Value {
     result
 }
 
-/// The first part is the original call. Later parts need distinct keys
-/// so a failed multi-file patch cannot match itself. Include the whole
-/// input in every key, hashing even a large patch only once.
-pub(crate) fn patch_key(key: Option<&str>, part: usize) -> Option<String> {
-    let key = key?;
-    if part == 0 {
-        Some(key.to_string())
-    } else {
-        crate::normalize::input_key(&json!({"patch_sha256": key, "part": part}))
-    }
-}
-
 /// Long strings in a tool's input, cut down: the import keeps what was asked
 /// for, not whole files.
 pub(crate) fn slim_input(input: &Value) -> Value {
@@ -277,7 +265,16 @@ fn read_file(
         }
         // A task notification has its own id, but work it sets going
         // belongs to the prompt still being answered or taken up again.
-        if agent.is_some() || asked.is_none() {
+        // Legacy slash commands have a turn ID even though the tagged
+        // text is excluded from the person's prompt previews.
+        let command = row["type"] == "user"
+            && row["turnOrigin"].is_null()
+            && row["isMeta"] != true
+            && row["isCompactSummary"] != true
+            && text_of(&row["message"]["content"])
+                .trim_start()
+                .starts_with("<command-name>");
+        if agent.is_some() || asked.is_none() || command {
             if let Some(id) = row["promptId"].as_str() {
                 prompt_id = Some(id.to_string());
             }
@@ -1782,6 +1779,32 @@ mod tests {
             Some(crate::session::Outcome::Completed)
         );
         assert_eq!(s.prompts[1].outcome, None);
+    }
+
+    #[test]
+    fn a_legacy_slash_command_starts_its_own_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/command.jsonl");
+        write_rows(
+            &path,
+            &[
+                user(1, "p1", json!("go"), json!({})),
+                tool_use(2, "t1", "Bash", json!({"command":"make"})),
+                result(3, "t1", json!({"is_error":true}), json!({})),
+                json!({"type":"system","subtype":"turn_duration","timestamp":ts(4)}),
+                user(
+                    5,
+                    "p2",
+                    json!("<command-name>/security-review</command-name>"),
+                    json!({}),
+                ),
+                tool_use(6, "t2", "Bash", json!({"command":"make"})),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.tool_calls[0].prompt_id.as_deref(), Some("p1"));
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("p2"));
     }
 
     #[test]

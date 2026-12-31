@@ -610,8 +610,7 @@ fn time_of(ms: &Value) -> Option<String> {
 fn item_start(payload: &Value, ended: &str) -> Option<String> {
     time_of(&payload["started_at_ms"]).or_else(|| {
         let ms = duration_ms(&payload["item"]["duration"])?;
-        let elapsed = chrono::TimeDelta::try_milliseconds(ms.try_into().ok()?)?;
-        let start = parse_time(ended)?.checked_sub_signed(elapsed)?;
+        let start = crate::normalize::start_time(parse_time(ended)?, ms)?;
         Some(start.to_rfc3339_opts(SecondsFormat::Millis, true))
     })
 }
@@ -662,7 +661,7 @@ fn file_parts(id: &str, changes: &Value, cwd: Option<&str>, like: &Part) -> Vec<
                 id: part_id(id, n),
                 tool: if kind == "add" { "Write" } else { "Edit" }.to_string(),
                 input: json!({ "file_path": resolve(path, cwd) }),
-                retry_key: crate::import::patch_key(key.as_deref(), n),
+                retry_key: key.clone(),
                 result: edited(&lines, kind == "add"),
                 at: like.at.clone(),
                 turn: like.turn.clone(),
@@ -1162,6 +1161,11 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
             .and_then(Vec::pop)
         {
             Some(part) => {
+                // The item may have rendered an argument vector as a
+                // single line, losing the original quoting or whitespace.
+                if let Some(key) = shell_key(&call.input["command"]) {
+                    part.retry_key = Some(key);
+                }
                 if !call.id.is_empty() {
                     part.id.clone_from(&call.id);
                 }
@@ -1481,7 +1485,7 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
                 tool.to_string(),
                 json!({ "file_path": edit.path }),
                 edited(&edit.lines, edit.created),
-                crate::import::patch_key(key.as_deref(), n),
+                key.clone(),
             )
         })
         .collect()
@@ -2978,6 +2982,12 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(call.retry_key, crate::normalize::command_key("make"));
         }
+        let paired = session
+            .tool_calls
+            .iter()
+            .find(|c| c.tool_use_id == "c4")
+            .unwrap();
+        assert_eq!(paired.retry_key, crate::normalize::command_key("rg TODO"));
         let mut events = events;
         let start = json!({"hook":"PreToolUse","received_at":ts(2),"payload":{"session_id":MAIN,"turn_id":"t1","tool_use_id":"c1","tool_name":"Bash"}});
         crate::changes::restore_starts(&mut events, &[start]);
@@ -3392,7 +3402,7 @@ pub(crate) mod tests {
             parts[0].retry_key,
             crate::normalize::input_key(&patch.input)
         );
-        assert_ne!(parts[0].retry_key, parts[1].retry_key);
+        assert_eq!(parts[0].retry_key, parts[1].retry_key);
         for (before, after) in parts.iter().zip(&corrected) {
             assert_ne!(before.retry_key, after.retry_key);
         }

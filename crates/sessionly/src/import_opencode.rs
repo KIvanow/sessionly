@@ -1397,7 +1397,7 @@ fn emit_calls(
                         id,
                         tool: file_tool_name(&call.name, diff.created).to_string(),
                         input: json!({ "file_path": file }),
-                        retry_key: crate::import::patch_key(retry_key.as_deref(), nth),
+                        retry_key: retry_key.clone(),
                         response: Some(patch_result(diff, bytes)),
                         changes: None,
                     },
@@ -3642,7 +3642,7 @@ mod tests {
             crate::normalize::input_key(&json!({ "patchText": "*** Begin Patch" }))
         );
         assert!(s.tool_calls[1].retry_key.is_some());
-        assert_ne!(s.tool_calls[0].retry_key, s.tool_calls[1].retry_key);
+        assert_eq!(s.tool_calls[0].retry_key, s.tool_calls[1].retry_key);
     }
 
     #[test]

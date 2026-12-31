@@ -104,7 +104,7 @@ Sessionly checks each agent and subagent separately. A file change by either can
 affect the next retry. Where timing is available, a failure must finish before
 the next call starts. A command already running in parallel cannot be a retry
 of that failure. Otherwise Sessionly uses the recorded order of calls.
-A denied, rejected, interrupted or unfinished call neither
+A call recorded as denied, rejected, interrupted or unfinished neither
 counts as a retry nor opens or closes a chain. A new turn starts fresh. A retry
 can be reasonable, for example when a service was temporarily unavailable.
 
@@ -132,11 +132,15 @@ a zero means the calls checked had no retries of that kind.
 
 - Claude Code, Codex and OpenCode support shell and other tools. A missing input or
   turn identifier can still leave a call out.
-- Grok also supports both, except for file edits where the record keeps only a file name.
+- Grok also supports both. File edits and MCP calls with only an arguments file
+  have no key. [Grok records denials as failures](cursor-and-grok.md), so repeating
+  a command Grok reported that way can count as a retry.
 - Cursor does not reliably record failures, so Sessionly leaves its retries unknown.
 - For older collectors the server uses the saved input hash for non-shell tools
-  when available. It cannot check shell commands without a command key. Older
-  metadata uploads may have no usable hashes at all.
+  when available. Some older imports kept less detail. For example, two OpenCode
+  reads of different ranges of one file can match if only the path was hashed.
+  Shell commands need a command key. Older metadata uploads may have no usable
+  hashes at all.
 
 ## Needs attention
 

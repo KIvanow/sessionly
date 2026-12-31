@@ -40,6 +40,28 @@ function events(calls: readonly ToolCall[]) {
   return ordered.reverse().sort((a, b) => a.at - b.at);
 }
 
+// Codex names file edits id, id#2, ... and OpenCode uses id:0, id:1, ...
+// They have one source input and outcome. Keep each file change and tool
+// record, but let only the first edit start or finish a retry chain.
+function extraPatchEdits(source: string, calls: readonly ToolCall[]) {
+  const extra = new Set<ToolCall>();
+  if (source !== "codex" && source !== "opencode") return extra;
+  const edits = new Map<string, ToolCall>();
+  for (const call of calls) {
+    if (!call?.retry_key || (call.tool !== "Edit" && call.tool !== "Write")) continue;
+    const id = call.tool_use_id;
+    if (typeof id !== "string" || !id) continue;
+    const first = source === "codex" ? id.replace(/#(?:[2-9]|[1-9]\d+)$/, "") : id.replace(/:[1-9]\d*$/, ":0");
+    const parent = edits.get(first);
+    if (first !== id && parent?.retry_key === call.retry_key && parent.status === call.status
+        && parent.prompt_id === call.prompt_id && parent.agent_id === call.agent_id) {
+      extra.add(call);
+    }
+    edits.set(id, call);
+  }
+  return extra;
+}
+
 export function countRetries(source: string, calls: readonly ToolCall[] = []): SessionRetries {
   const total = empty();
   const tools = new Map<string, RetryCounts>();
@@ -52,11 +74,12 @@ export function countRetries(source: string, calls: readonly ToolCall[] = []): S
     total.reasons.push(source === "cursor" ? "cursor" : "no_calls");
     return { ...total, by_tool: {}, by_activity: {} };
   }
+  const extra = extraPatchEdits(source, calls);
   for (const { call, finish } of events(calls)) {
     const tool = call.tool ?? "?";
     const input = identity(source, call, tool);
     const completed = call.status === "ok" || call.status === "failed";
-    const chain = completed && "key" in input ? JSON.stringify([call.agent_id ?? null, call.prompt_id, input.key]) : null;
+    const chain = completed && !extra.has(call) && "key" in input ? JSON.stringify([call.agent_id ?? null, call.prompt_id, input.key]) : null;
     if (finish) {
       // A file change by any agent matters, even with no input key.
       if ((call.lines_added ?? 0) > 0 || (call.lines_removed ?? 0) > 0 || (call.status === "ok" && WRITES.has(tool))) changes++;
