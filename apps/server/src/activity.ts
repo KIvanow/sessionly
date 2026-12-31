@@ -170,10 +170,10 @@ const notAgain = (key: string) => {
   if (NOT_AGAIN.size >= 10_000) NOT_AGAIN.clear();
   NOT_AGAIN.add(key);
 };
-const callKey = (org: string, upload: Upload, toolUseId: string, model: string) => {
+const callKey = (org: string, upload: Upload, call: Call, model: string) => {
   const s = upload.session;
   return createHash("sha256")
-    .update(JSON.stringify([org, s?.machine_id, s?.source, s?.session_id, toolUseId, model]))
+    .update(JSON.stringify([org, s?.machine_id, s?.source, s?.session_id, call.tool_use_id, call.retry_key, model]))
     .digest("base64url");
 };
 
@@ -423,6 +423,17 @@ const answerOf = (a: unknown): Named | undefined => {
  * (`withKept`), since another upload may have stored a newer one meanwhile.
  */
 const CARRIED = new WeakSet<Named>();
+
+type Kept = Map<string, { key: Call["retry_key"]; answer: Named }>;
+
+// A hook can rewrite a command after the first upload. Retain the ID-only
+// match for older sessions, where one of the two keys may be unavailable.
+function previousAnswer(kept: Kept, call: Call): Named | undefined {
+  const prior = typeof call.tool_use_id === "string" ? kept.get(call.tool_use_id) : undefined;
+  if (prior?.key && call.retry_key && prior.key !== call.retry_key) return undefined;
+  return prior?.answer;
+}
+
 /** The answer stored for a command the model took too long over: no labels, and a confidence of 0. */
 const unread = (a: Named | undefined) => a !== undefined && a.labels === null && a.confidence === 0;
 
@@ -464,7 +475,7 @@ export function withoutCommands(upload: Upload): Upload {
  */
 export async function named(
   upload: Upload,
-  kept: Map<string, Named>,
+  kept: Kept,
   activity: Activity | null,
   until = Date.now() + MOST_MS,
   org = "",
@@ -477,12 +488,12 @@ export async function named(
   const out: Call[] = calls.map((call, at) => {
     if (call == null || typeof call !== "object") return call;
     const { command, activity: sent, ...rest } = call;
-    const was = typeof call.tool_use_id === "string" ? kept.get(call.tool_use_id) : undefined;
+    const was = previousAnswer(kept, call);
     // What the collector's own model said is what it sent, if it looks like an answer (labels shaped as activities' names, never text of the
     // command), and only that of it. What does not is no answer.
     const own = sent === undefined ? undefined : answerOf(sent);
     if (own) return { ...rest, activity: own };
-    const tried = reads && was && NOT_AGAIN.has(callKey(org, upload, call.tool_use_id!, activity.model));
+    const tried = reads && was && NOT_AGAIN.has(callKey(org, upload, call, activity.model));
     // An answer of this model stands, but for one without labels or confidence, which is asked once more: it may not have been read in time
     // because of the worker, and not the command.
     const stands = was?.model === activity?.model && !unread(was);
@@ -502,10 +513,10 @@ export async function named(
       if (!answer) continue;
       const call = out[at] as Call;
       // Asked once more, and still not read (in time, or at all): not again. An answer is stored, and needs no such note.
-      if (again && unread(answer)) notAgain(callKey(org, upload, call.tool_use_id!, answer.model));
+      if (again && unread(answer)) notAgain(callKey(org, upload, call, answer.model));
       // A command that took too long has no answer to put in place of one given before, and is not asked again meanwhile.
       if (LATE.has(answer) && isNamed(call.activity)) {
-        notAgain(callKey(org, upload, call.tool_use_id!, answer.model));
+        notAgain(callKey(org, upload, call, answer.model));
         continue;
       }
       out[at] = { ...call, activity: answer };
@@ -521,13 +532,13 @@ export async function named(
  * upload of it may have stored answers while this one waited for the model,
  * and what replaces them must not have fewer, or older ones.
  */
-export function withKept<S extends NonNullable<Upload["session"]>>(session: S, kept: Map<string, Named>): S {
+export function withKept<S extends NonNullable<Upload["session"]>>(session: S, kept: Kept): S {
   const calls = session.tool_calls;
   if (!Array.isArray(calls) || kept.size === 0) return session;
   let changed = false;
   const out = calls.map((call) => {
     const stale = !isNamed(call?.activity) || CARRIED.has(call.activity);
-    const was = call && typeof call.tool_use_id === "string" && stale ? kept.get(call.tool_use_id) : undefined;
+    const was = call && stale ? previousAnswer(kept, call) : undefined;
     if (!was) return call;
     changed = true;
     return { ...call, activity: was };
@@ -536,13 +547,13 @@ export function withKept<S extends NonNullable<Upload["session"]>>(session: S, k
 }
 
 /** What was said of a kept session's calls, by tool call: read from its payload. */
-export function keptActivities(toolCalls: unknown): Map<string, Named> {
-  const kept = new Map<string, Named>();
+export function keptActivities(toolCalls: unknown): Kept {
+  const kept: Kept = new Map();
   // A driver may hand JSON over as text.
   if (typeof toolCalls === "string") toolCalls = JSON.parse(toolCalls);
   if (!Array.isArray(toolCalls)) return kept;
   for (const call of toolCalls as Call[]) {
-    if (call && typeof call.tool_use_id === "string" && isNamed(call.activity)) kept.set(call.tool_use_id, call.activity);
+    if (call && typeof call.tool_use_id === "string" && isNamed(call.activity)) kept.set(call.tool_use_id, { key: call.retry_key, answer: call.activity });
   }
   return kept;
 }

@@ -518,13 +518,11 @@ pub(crate) fn assemble(
         if matches!(hook, "PostToolUse" | "PostToolUseFailure") {
             if let Some(&i) = p["tool_use_id"].as_str().and_then(|id| tool_ix.get(id)) {
                 let call = &mut s.tool_calls[i];
-                // A hook can rewrite a command between the request and
-                // execution. Prefer the actual command when reported.
                 if s.captured_by == CapturedBy::Hooks
                     && crate::activity::SHELL.contains(&call.tool.as_str())
                 {
-                    if let Some(key) = p["tool_input"]["command"].as_str().and_then(command_key) {
-                        call.retry_key = Some(key);
+                    if let Some(command) = crate::activity::completed_command(record) {
+                        call.retry_key = command_key(command);
                     }
                 }
                 let duration = p["duration_ms"].as_u64();
@@ -1678,6 +1676,9 @@ mod tests {
         assert_eq!(s.tool_calls[0].retry_key, command_key("make a"));
         assert_eq!(s.tool_calls[1].retry_key, command_key("make b"));
         assert_eq!(s.tool_calls[2].retry_key, command_key("make a"));
+        let commands = crate::activity::commands(&events);
+        assert_eq!(commands["a"], "make a");
+        assert_eq!(commands["b"], "make b");
     }
 
     #[test]

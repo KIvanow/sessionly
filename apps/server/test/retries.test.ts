@@ -40,6 +40,11 @@ test("parallel attempts only see finished failures, successes and edits", () => 
   assert.equal(countRetries("codex", [timed(failed, 0, 2), edit, timed(ok, 5, 5)]).unchanged, 1);
   assert.equal(countRetries("codex", [timed(failed, 0, 2), edit, timed(ok, 8, 1)]).after_change, 1);
   assert.equal(countRetries("codex", [slow, ok]).unchanged, 1);
+  const precise = { ...failed, at: "2026-12-31T10:00:00.000900Z", duration_ms: 1000 };
+  const during = { ...ok, at: "2026-12-31T10:00:01.000100Z" };
+  const later = { ...ok, at: "2026-12-31T10:00:01.000900Z" };
+  assert.equal(countRetries("claude-code", [precise, during]).unchanged, 0);
+  assert.equal(countRetries("claude-code", [precise, later]).unchanged, 1);
 });
 
 test("one patch attempt can have multiple file edits, with or without a duration", () => {

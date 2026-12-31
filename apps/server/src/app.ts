@@ -13,7 +13,7 @@ import {
   type Role,
 } from "./auth.ts";
 import type { Db, OrgDb } from "./db.ts";
-import { keptActivities, mayNeedNaming, named, type Activity, type Named } from "./activity.ts";
+import { keptActivities, mayNeedNaming, named, type Activity } from "./activity.ts";
 import { attention } from "./attention.ts";
 import { compare, COMPARE_BY, type Age } from "./compare/index.ts";
 import { exportLines } from "./export.ts";
@@ -487,7 +487,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
     // doing, here and not in the transaction below, which holds the
     // organisation's uploads while it runs. What was said of the session's
     // commands before is read first, in a transaction of its own.
-    let kept = new Map<string, Named>();
+    let kept: ReturnType<typeof keptActivities> = new Map();
     // Commands are read only from the address for them: any sent to the other are taken out unread.
     let read = UPLOAD_WITH_COMMANDS.test(c.req.path) ? (options.activity ?? null) : null;
     // Without a model nothing is read, and `storeUpload` keeps what was said before.

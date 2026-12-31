@@ -673,6 +673,7 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
                 "tool_use_id": format!("{session_id}-{calls}"),
                 "tool_name": "Edit",
                 "tool_input": { "file_path": edit.path },
+                "_retry_key": null,
             });
             if let Some(model) = turn.model.as_deref() {
                 payload["model"] = json!(model);
@@ -1660,6 +1661,7 @@ mod tests {
         let s = crate::normalize::from_events(&events, facts.as_ref(), CURSOR).unwrap();
         assert_eq!(s.tool_calls.len(), 1);
         assert_eq!(s.tool_calls[0].tool, "Edit");
+        assert!(s.tool_calls[0].retry_key.is_none());
         assert_eq!((s.files[0].lines_added, s.files[0].lines_removed), (3, 1));
         assert!(!s.files[0].created);
     }

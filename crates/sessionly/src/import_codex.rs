@@ -879,7 +879,9 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                         else {
                             return;
                         };
-                        if paginated && kept_as_items(name, p) {
+                        // Keep direct exec_command starts until they have
+                        // been paired with their CommandExecution items.
+                        if paginated && name != "exec_command" && kept_as_items(name, p) {
                             return;
                         }
                         let input = match &p["arguments"] {
@@ -1155,7 +1157,7 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
     t.calls.retain(|call| {
         if !matches!(
             call.name.as_str(),
-            "shell" | "shell_command" | "local_shell" | "container.exec"
+            "shell" | "shell_command" | "local_shell" | "container.exec" | "exec_command"
         ) {
             return true;
         }
@@ -1168,7 +1170,7 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
             Some(part) => {
                 // The item may have rendered an argument vector as a
                 // single line, losing the original quoting or whitespace.
-                if let Some(key) = shell_key(&call.input["command"]) {
+                if let Some(key) = call_shell_key(call) {
                     part.retry_key = Some(key);
                 }
                 if let Some((end, _, ms @ None)) = &mut part.done {
@@ -1184,7 +1186,9 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
                 }
                 false
             }
-            _ => true,
+            // The paginated layout records exec_command outcomes only
+            // as items. Keep the existing behavior for unmatched calls.
+            _ => call.name != "exec_command",
         }
     });
 }
@@ -1273,6 +1277,15 @@ fn shell_key(command: &Value) -> Option<String> {
         }
     }
     crate::normalize::argv_key(words)
+}
+
+fn call_shell_key(call: &Call) -> Option<String> {
+    let field = if call.name == "exec_command" {
+        "cmd"
+    } else {
+        "command"
+    };
+    shell_key(&call.input[field])
 }
 
 fn command_line(command: &Value) -> Option<String> {
@@ -1471,12 +1484,7 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
         let bytes = call.output.as_ref().map_or(0, |(_, text)| text.len());
         let key = if tool == "Bash" {
             // The model's own text, including a literal shell wrapper.
-            let field = if call.name == "exec_command" {
-                "cmd"
-            } else {
-                "command"
-            };
-            shell_key(&call.input[field])
+            call_shell_key(call)
         } else {
             crate::normalize::input_key(&call.input)
         };
@@ -2912,6 +2920,43 @@ pub(crate) mod tests {
                     .into()
             })
             .collect()
+    }
+
+    #[test]
+    fn paginated_exec_commands_preserve_their_overlapping_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("rollout-2026-11-16T12-00-00-{MAIN}.jsonl"));
+        let done = |second, id, code| {
+            event(
+                second,
+                "item_completed",
+                json!({
+                    "thread_id":MAIN,"turn_id":"t1","item":{"id":id,"type":"CommandExecution",
+                        "command":["bash","-lc","make"],"status":"completed","exit_code":code}
+                }),
+            )
+        };
+        write(
+            &path,
+            &[
+                meta(MAIN, json!({"history_mode":"paginated"})),
+                event(0, "task_started", json!({"turn_id":"t1"})),
+                function(1, "c1", "exec_command", json!({"cmd":"make"})),
+                function(2, "c2", "exec_command", json!({"cmd":"make"})),
+                done(3, "i1", 1),
+                done(4, "i2", 0),
+            ],
+        );
+        let (events, _) = session(&path, &[], None).unwrap();
+        let s = crate::normalize::from_events(&events, None, CODEX).unwrap();
+        assert_eq!(s.tool_calls.len(), 2);
+        for (i, c) in s.tool_calls.iter().enumerate() {
+            assert_eq!(c.at, parse_time(&ts(i as u32 + 1)));
+            assert_eq!(c.duration_ms, Some(2000));
+            assert_eq!(c.retry_key, crate::normalize::command_key("make"));
+        }
     }
 
     #[test]

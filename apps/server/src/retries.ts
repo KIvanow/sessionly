@@ -31,10 +31,13 @@ function events(calls: readonly ToolCall[]) {
   for (let i = calls.length - 1; i >= 0; i--) {
     const call = calls[i];
     if (!call || typeof call !== "object") continue;
-    const at = call.at ? Date.parse(call.at) : NaN;
+    // Hooks record microseconds. Date.parse stops at milliseconds,
+    // which would turn a short overlap into a tie.
+    const micros = typeof call.at === "string" ? /\.\d{3}(\d{1,3})/.exec(call.at)?.[1] : undefined;
+    const at = call.at ? Date.parse(call.at) * 1000 + Number(micros?.padEnd(3, "0") ?? 0) : NaN;
     const timed = Number.isFinite(at);
     if (timed) next = at;
-    const end = timed ? at + (call.duration_ms ?? 0) : next;
+    const end = timed ? at + (call.duration_ms ?? 0) * 1000 : next;
     ordered.push({ call, at: end, finish: true }, { call, at: next, finish: false });
   }
   return ordered.reverse().sort((a, b) => a.at - b.at);

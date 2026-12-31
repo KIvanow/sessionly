@@ -133,7 +133,9 @@ the background. Until it reaches a session, its retries are pending. Once counte
 a zero means the calls checked had no retries of that kind.
 
 - Claude Code, Codex and OpenCode support shell and other tools. A missing input or
-  turn identifier can still leave a call out.
+  turn identifier can still leave a call out. [OpenCode](opencode.md) records
+  changes for a whole turn. Sessionly assigns unmatched changes to the last
+  shell command, so an earlier shell edit can go undetected between attempts.
 - Grok also supports both. File edits and MCP calls with only an arguments file
   have no key. [Grok records denials as failures](cursor-and-grok.md), so repeating
   a command Grok reported that way can count as a retry.
