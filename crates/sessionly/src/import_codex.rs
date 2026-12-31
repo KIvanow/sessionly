@@ -456,8 +456,6 @@ struct Part {
 /// One file of an `apply_patch` call.
 struct FileEdit {
     path: String,
-    /// The entire patch section for this file, including context.
-    input: String,
     created: bool,
     /// `+added` and `-removed` lines.
     lines: Vec<String>,
@@ -623,6 +621,17 @@ fn part_id(id: &str, n: usize) -> String {
     }
 }
 
+/// The first part is the original call. Later parts need distinct keys
+/// so a failed multi-file patch cannot match itself. Include the whole
+/// input in every key, hashing even a large patch only once.
+fn patch_key(key: &str, part: usize) -> Option<String> {
+    if part == 0 {
+        Some(key.to_string())
+    } else {
+        crate::normalize::input_key(&json!({"patch_sha256": key, "part": part}))
+    }
+}
+
 /// The files of a patch as Codex wrote them down once it was applied: a map
 /// from path to `{type: add, content}`, `{type: delete, content}` or
 /// `{type: update, unified_diff, move_path}`. Each becomes an edit of its own.
@@ -631,6 +640,7 @@ fn file_parts(id: &str, changes: &Value, cwd: Option<&str>, like: &Part) -> Vec<
         let content = content.as_str().unwrap_or_default();
         content.lines().map(|l| format!("{sign}{l}")).collect()
     };
+    let key = crate::normalize::input_key(changes);
     let files = changes.as_object().into_iter().flatten().enumerate();
     files
         .map(|(n, (path, change))| {
@@ -652,7 +662,7 @@ fn file_parts(id: &str, changes: &Value, cwd: Option<&str>, like: &Part) -> Vec<
                 id: part_id(id, n),
                 tool: if kind == "add" { "Write" } else { "Edit" }.to_string(),
                 input: json!({ "file_path": resolve(path, cwd) }),
-                retry_key: crate::normalize::input_key(&json!({ path: change })),
+                retry_key: key.as_deref().and_then(|key| patch_key(key, n)),
                 result: edited(&lines, kind == "add"),
                 at: like.at.clone(),
                 turn: like.turn.clone(),
@@ -704,6 +714,7 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
                 .as_str()
                 .map(|d| d.trim_start_matches("file://"));
             like.tool = "Bash".into();
+            like.retry_key = argv_key(&item["command"]);
             like.input = json!({ "command": command_line(&item["command"]), "workdir": dir });
             like.result = json!({ "_bytes": output.len() });
             vec![like]
@@ -725,6 +736,7 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
             like.done = end(Outcome::Ok);
             like.tool = "WebSearch".into();
             like.input = json!({ "query": item["query"] });
+            like.retry_key = crate::normalize::input_key(&like.input);
             vec![like]
         }
         "CollabAgentToolCall" if item["tool"] == "spawn_agent" => {
@@ -1167,13 +1179,11 @@ fn resolve(path: &str, cwd: Option<&str>) -> String {
 /// and removes. A deleted file has none: the patch does not hold its content.
 fn patch_edits(patch: &str, cwd: Option<&str>) -> Vec<FileEdit> {
     let mut edits: Vec<FileEdit> = Vec::new();
-    for raw in patch.split_inclusive('\n') {
-        let line = raw.trim_end_matches(['\r', '\n']);
+    for line in patch.lines() {
         if line.starts_with("***") {
             let line = line.trim_end();
             let file = |path: &str, created| FileEdit {
                 path: resolve(path.trim(), cwd),
-                input: String::new(),
                 created,
                 lines: Vec::new(),
             };
@@ -1193,9 +1203,6 @@ fn patch_edits(patch: &str, cwd: Option<&str>) -> Vec<FileEdit> {
             if let Some(edit) = edits.last_mut() {
                 edit.lines.push(line.to_string());
             }
-        }
-        if let Some(edit) = edits.last_mut() {
-            edit.input.push_str(raw);
         }
     }
     edits
@@ -1227,6 +1234,18 @@ fn script_of<'a>(shell: &str, flag: &str, script: &'a str) -> Option<&'a str> {
         }
     }
     Some(script)
+}
+
+/// A shell wrapper holds the exact script. Other argument vectors have
+/// no command text: keep argument boundaries lost by the display string.
+fn argv_key(command: &Value) -> Option<String> {
+    let words = command.as_array()?;
+    if let [shell, flag, script] = words.as_slice() {
+        if script_of(shell.as_str()?, flag.as_str()?, script.as_str()?).is_some() {
+            return crate::normalize::command_key(script.as_str()?);
+        }
+    }
+    crate::normalize::argv_key(words)
 }
 
 fn command_line(command: &Value) -> Option<String> {
@@ -1424,7 +1443,12 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
         let (tool, input) = canonical(call);
         let bytes = call.output.as_ref().map_or(0, |(_, text)| text.len());
         let key = if tool == "Bash" {
-            None // The command is already whole.
+            // The model's own text, including a literal shell wrapper.
+            let command = &call.input["command"];
+            command
+                .as_str()
+                .and_then(crate::normalize::command_key)
+                .or_else(|| argv_key(command))
         } else {
             crate::normalize::input_key(&call.input)
         };
@@ -1436,9 +1460,7 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
             key,
         )];
     }
-    // A patch becomes one call per file. Identical keys on those calls
-    // would make a failed patch a retry of itself.
-    let many = edits.len() > 1;
+    let key = crate::normalize::input_key(&call.input);
     let edits = edits.into_iter().enumerate();
     edits
         .map(|(n, edit)| {
@@ -1448,13 +1470,7 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
                 tool.to_string(),
                 json!({ "file_path": edit.path }),
                 edited(&edit.lines, edit.created),
-                if many {
-                    crate::normalize::input_key(
-                        &json!({"file_path": edit.path, "patch": edit.input}),
-                    )
-                } else {
-                    crate::normalize::input_key(&call.input)
-                },
+                key.as_deref().and_then(|key| patch_key(key, n)),
             )
         })
         .collect()
@@ -3319,6 +3335,36 @@ pub(crate) mod tests {
         assert_eq!(moved[0].lines, ["-x", "+y"]);
 
         let patch = call("apply_patch", json!(PATCH));
+        let parts = call_parts(&patch, None);
+        let corrected = call_parts(
+            &call("apply_patch", json!(PATCH.replace("new_one", "fixed"))),
+            None,
+        );
+        assert_eq!(
+            parts[0].retry_key,
+            crate::normalize::input_key(&patch.input)
+        );
+        assert_ne!(parts[0].retry_key, parts[1].retry_key);
+        for (before, after) in parts.iter().zip(&corrected) {
+            assert_ne!(before.retry_key, after.retry_key);
+        }
+        let moved = |from: &str| {
+            file_parts(
+                "m",
+                &json!({(from): {"move_path":"c", "type":"update"}}),
+                None,
+                &parts[0],
+            )
+        };
+        assert_ne!(moved("a")[0].retry_key, moved("b")[0].retry_key);
+        assert_ne!(
+            argv_key(&json!(["cat", "a b"])),
+            argv_key(&json!(["cat", "a", "b"]))
+        );
+        assert_eq!(
+            argv_key(&json!(["bash", "-lc", " test  "])),
+            crate::normalize::command_key(" test  ")
+        );
         assert!(matches!(
             outcome(&patch, None, "patch does not apply", true).0,
             Outcome::Failed(_)

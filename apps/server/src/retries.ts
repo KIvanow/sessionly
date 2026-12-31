@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
 import type { RetryCounts, RetryCoverage, RetryReason, SessionRetries, ToolCall } from "@sessionly/schema";
 
-const WRITES = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+const WRITES = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch", "patch"]);
+// Older previews hashed a missing input as JSON null.
+const NULL_INPUT = createHash("sha256").update("null").digest("hex");
 const shell = (tool: string) => tool === "Bash" || tool === "Shell";
 const empty = (): RetryCounts => ({ unchanged: null, after_change: null, calls: 0, reasons: [] });
 
@@ -9,58 +12,84 @@ function identity(source: string, call: ToolCall, tool: string): { key: string }
   if (source === "grok" && WRITES.has(tool)) return { reason: "grok_edit" };
   // Older uploads may have an input hash, but for a shell that includes
   // descriptions and timeouts. Never substitute it or a command preview.
-  const key = call.retry_key || (!shell(tool) && call.input_sha256);
+  const key = call.retry_key || (!shell(tool) && call.input_sha256 !== NULL_INPUT && call.input_sha256);
   if (!key || typeof key !== "string") return { reason: shell(tool) ? "missing_command_key" : "missing_input" };
   if (typeof call.prompt_id !== "string" || !call.prompt_id) return { reason: "missing_turn" };
   return { key };
 }
 
 /**
- * Each open chain remembers the last file change as of its latest failure.
- * A change by any call can matter, even one whose own input is unknown.
- * Only changes strictly between the two attempts count.
+ * A retry is decided when a call starts. Its outcome and file changes
+ * take effect when it finishes. Calls arrive in start order, so only
+ * overlapping groups need sorting. Equal times retain the recorded order.
+ * Missing or decreasing timestamps end a group. Without duration, use
+ * the call's position as both its start and finish.
  */
+function* events(calls: readonly ToolCall[]) {
+  type Event = { call: ToolCall; at: number; finish: boolean };
+  const group: Event[] = [];
+  let last = -Infinity;
+  let end = -Infinity;
+  for (const call of calls) {
+    if (!call || typeof call !== "object") continue;
+    const at = call.at ? Date.parse(call.at) : NaN;
+    if (group.length && !(at >= last && at < end)) {
+      if (group.length > 2) group.sort((a, b) => a.at - b.at);
+      yield* group;
+      group.length = 0;
+      end = -Infinity;
+    }
+    const until = at + (call.duration_ms ?? 0);
+    group.push({ call, at, finish: false }, { call, at: until, finish: true });
+    last = at;
+    end = Math.max(end, until);
+  }
+  yield* group.sort((a, b) => a.at - b.at);
+}
+
 export function countRetries(source: string, calls: readonly ToolCall[] = []): SessionRetries {
   const total = empty();
   const tools = new Map<string, RetryCounts>();
   const activities = new Map<string, RetryCounts>();
   const bucket = (map: Map<string, RetryCounts>, name: string) => map.get(name) ?? map.set(name, empty()).get(name)!;
+  // Each open chain remembers the number of file changes at its latest failure.
   const failed = new Map<string, number>();
   let changes = 0;
   if (!Array.isArray(calls) || !calls.length) {
     total.reasons.push(source === "cursor" ? "cursor" : "no_calls");
     return { ...total, by_tool: {}, by_activity: {} };
   }
-  for (const call of calls) {
-    if (!call || typeof call !== "object") continue;
+  for (const { call, finish } of events(calls)) {
     const tool = call.tool ?? "?";
+    const input = identity(source, call, tool);
+    const completed = call.status === "ok" || call.status === "failed";
+    const chain = completed && "key" in input ? JSON.stringify([call.agent_id ?? null, call.prompt_id, input.key]) : null;
+    if (finish) {
+      // A file change by any agent matters, even with no input key.
+      if ((call.lines_added ?? 0) > 0 || (call.lines_removed ?? 0) > 0 || (call.status === "ok" && WRITES.has(tool))) changes++;
+      if (chain && call.status === "ok") failed.delete(chain);
+      if (chain && call.status === "failed") failed.set(chain, changes);
+      continue;
+    }
     const rows = [total, bucket(tools, tool)];
     const labels = call.activity?.labels;
     if (shell(tool) && Array.isArray(labels)) {
       for (const label of new Set(labels)) if (typeof label === "string") rows.push(bucket(activities, label));
     }
-
-    const input = identity(source, call, tool);
-    const changed = (call.lines_added ?? 0) > 0 || (call.lines_removed ?? 0) > 0 || (call.status === "ok" && WRITES.has(tool));
     if ("reason" in input) {
       for (const row of rows) if (!row.reasons.includes(input.reason)) row.reasons.push(input.reason);
-    } else {
-      const completed = call.status === "ok" || call.status === "failed";
-      const chain = JSON.stringify([call.agent_id ?? null, call.prompt_id, input.key]);
-      const previous = completed ? failed.get(chain) : undefined;
-      for (const row of rows) {
-        row.calls++;
-        row.unchanged ??= 0;
-        row.after_change ??= 0;
-        if (previous !== undefined) {
-          if (previous === changes) row.unchanged++;
-          else row.after_change++;
-        }
-      }
-      if (call.status === "ok") failed.delete(chain);
-      if (call.status === "failed") failed.set(chain, changes + Number(changed));
+      continue;
     }
-    if (changed) changes++;
+    const previous = chain ? failed.get(chain) : undefined;
+    for (const row of rows) {
+      row.calls++;
+      row.unchanged ??= 0;
+      row.after_change ??= 0;
+      if (previous !== undefined) {
+        if (previous === changes) row.unchanged++;
+        else row.after_change++;
+      }
+    }
   }
   return { ...total, by_tool: Object.fromEntries(tools), by_activity: Object.fromEntries(activities) };
 }

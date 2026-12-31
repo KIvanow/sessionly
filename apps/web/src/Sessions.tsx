@@ -90,10 +90,10 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
               {count(offset + 1)}–{count(Math.min(offset + PAGE, total))} of {count(total)}
             </span>
             <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-              Newer
+              {byRetries ? "Previous" : "Newer"}
             </button>
             <button disabled={offset + PAGE >= total} onClick={() => setOffset(offset + PAGE)}>
-              Older
+              {byRetries ? "Next" : "Older"}
             </button>
           </div>
         </>

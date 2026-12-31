@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,21 @@ test("success counts once, closes the chain and leaves a later failure to start 
   assert.equal(countRetries("codex", [failed, call("ok", { retry_key: other })]).unchanged, 0);
 });
 
+test("parallel attempts only see finished failures, successes and edits", () => {
+  const timed = (base: ToolCall, start: number, duration: number): ToolCall => ({
+    ...base, at: new Date(start * 1000).toISOString(), duration_ms: duration * 1000,
+  });
+  const slow = timed(failed, 0, 10);
+  const overlap = timed(ok, 1, 1);
+  const edit = timed(call("ok", { tool: "Edit", retry_key: other }), 3, 5);
+  assert.equal(countRetries("codex", [slow, overlap]).unchanged, 0);
+  assert.equal(countRetries("codex", [slow, overlap, timed(ok, 10, 1)]).unchanged, 1);
+  assert.equal(countRetries("codex", [slow, edit, timed(ok, 11, 1)]).unchanged, 1);
+  assert.equal(countRetries("codex", [timed(failed, 0, 2), edit, timed(ok, 5, 5)]).unchanged, 1);
+  assert.equal(countRetries("codex", [timed(failed, 0, 2), edit, timed(ok, 8, 1)]).after_change, 1);
+  assert.equal(countRetries("codex", [slow, ok]).unchanged, 1);
+});
+
 test("a chain belongs to one turn and agent even when calls interleave", () => {
   const child = { agent_id: "child" };
   const later = { prompt_id: "two" };
@@ -40,6 +56,8 @@ test("calls without an outcome neither open, count in, nor close a retry chain",
 
 test("only changes between attempts count, and each failure resets the reference point", () => {
   for (const change of [
+    call("ok", { tool: "apply_patch", retry_key: other }),
+    call("ok", { tool: "patch", retry_key: other }),
     call("ok", { tool: "NotebookEdit", retry_key: other }),
     call("ok", { tool: "Write", retry_key: undefined }),
     call("failed", { retry_key: other, lines_added: 1, agent_id: "child" }),
@@ -58,6 +76,10 @@ test("missing identities are unknown, including Grok edits and older shell calls
     assert.equal(result.unchanged, null);
     assert.equal(result.by_tool[tool]!.after_change, null);
   }
+  const missing = { tool: "Read", retry_key: undefined, input_sha256: createHash("sha256").update("null").digest("hex") };
+  const unknown = countRetries("codex", [call("failed", missing), call("ok", missing)]);
+  assert.equal(unknown.unchanged, null);
+  assert.deepEqual(unknown.reasons, ["missing_input"]);
   assert.equal(countRetries("cursor", [failed, ok]).unchanged, null);
   assert.equal(countRetries("codex", [{ tool: "Read", input_sha256: "" }]).unchanged, null);
 });
@@ -145,6 +167,33 @@ test("backfill distinguishes pending from unavailable and counts only eligible c
   assert.deepEqual(result.reasons, ["missing_command_key"]);
   assert.deepEqual((await summary()).retry_coverage, { pending: 0, uncounted: 0, partial: 1 });
   assert.equal((await summary()).unchanged_retries_per_100, 50);
+});
+
+test("backfill cannot overwrite a concurrent replacement or lose counts when only outcomes change", async () => {
+  const path = await put("race", [ok], "race");
+  const change = async (calls: ToolCall[]) => db.query(
+    "UPDATE sessions SET payload = jsonb_set(payload, '{session,tool_calls}', $1::jsonb) WHERE session_id = 'race'",
+    [JSON.stringify(calls)],
+  );
+  await change([failed, ok]);
+  // Pause just after the read, while an older server replaces the calls.
+  let replaced = false;
+  const racing: Db = {
+    ...db,
+    async query<T>(sql: string, params?: unknown[]) {
+      const rows = await db.query<T>(sql, params);
+      if (!replaced && rows.some(row => row && typeof row === "object" && "calls" in row)) {
+        replaced = true;
+        await change([failed, failed, ok]);
+      }
+      return rows;
+    },
+  };
+  assert.deepEqual(await readRetries(racing), { read: 0, failed: 1 });
+  assert.equal((await get<SessionDetail>(path)).retries, null);
+  assert.deepEqual(await readRetries(db), { read: 1, failed: 0 });
+  await db.query("UPDATE sessions SET payload = jsonb_set(payload, '{outcomes}', '[]'::jsonb) WHERE session_id = 'race'");
+  assert.equal((await get<SessionDetail>(path)).retries?.unchanged, 2);
 });
 
 test("summary and Compare pool calls within the selected people, repositories, agents and models", async () => {

@@ -429,7 +429,11 @@ pub(crate) fn assemble(
                     // ends here too (a subagent's is stopped with the call
                     // that ran it).
                     let own = p["agent_id"].is_null();
-                    if let Some(id) = turn_of(p).filter(|_| interrupted && own) {
+                    // OpenCode also marks tools interrupted when cleaning
+                    // up a step. Only the reply tells how its turn ended.
+                    if let Some(id) = turn_of(p)
+                        .filter(|_| interrupted && own && source != crate::paths::OPENCODE)
+                    {
                         interrupts.extend(at.map(|at| (id.clone(), at)));
                         cut.insert(id);
                     }
@@ -691,6 +695,13 @@ pub(crate) fn command_key(command: &str) -> Option<String> {
     (!command.is_empty()).then(|| sha256_hex(command.as_bytes()))
 }
 
+/// Where only an argument vector was recorded, hash its JSON representation
+/// so that a space within an argument is distinct from an argument boundary.
+pub(crate) fn argv_key(words: &[Value]) -> Option<String> {
+    (!words.is_empty() && words.iter().all(Value::is_string))
+        .then(|| sha256_hex(serde_json::to_string(words).unwrap().as_bytes()))
+}
+
 /// A different rule for matching attempts needs a new field. In particular
 /// neither a command preview nor the JSON around a command is its key.
 fn retry_key(source: &str, tool: &str, p: &Value, input: &Value, hash: &str) -> Option<String> {
@@ -717,7 +728,7 @@ fn retry_key(source: &str, tool: &str, p: &Value, input: &Value, hash: &str) -> 
         }
         return command_key(command);
     }
-    (!input.is_null()).then(|| hash.to_string())
+    (!hash.is_empty()).then(|| hash.to_string())
 }
 
 /// Find or create the tool call a tool event refers to.
@@ -754,7 +765,18 @@ fn tool_call<'a>(
                 input
             };
             let tool = renamed.or_else(|| text("tool_name")).unwrap_or_default();
-            let input_sha256 = sha256_hex(input.to_string().as_bytes());
+            // Older imports may outlive their source. A reduced input
+            // such as a read's path cannot recover the original range.
+            // Leave no fallback hash on previews in this case either.
+            let reduced = s.captured_by == CapturedBy::Transcript
+                && s.source != crate::paths::CLAUDE_CODE
+                && !crate::activity::SHELL.contains(&tool.as_str())
+                && !p["_retry_key"].is_string();
+            let input_sha256 = if input.is_null() || reduced {
+                String::new()
+            } else {
+                sha256_hex(input.to_string().as_bytes())
+            };
             s.tool_calls.push(ToolCall {
                 tool_use_id: id.to_string(),
                 prompt_id: turn_of(p),
@@ -1040,6 +1062,27 @@ mod tests {
         );
         assert_ne!(calls[3].retry_key, calls[4].retry_key);
         assert_eq!(calls[5].retry_key, None);
+    }
+
+    #[test]
+    fn missing_inputs_and_reduced_old_imports_have_no_retry_identity() {
+        let missing = tool(1, "PreToolUse", "a", "Read", Value::Null, json!({}));
+        let mut old = tool(
+            2,
+            "PreToolUse",
+            "b",
+            "Read",
+            json!({"file_path":"a"}),
+            json!({}),
+        );
+        old["origin"] = json!("transcript");
+        for call in from_events(&[missing, old], None, "opencode")
+            .unwrap()
+            .tool_calls
+        {
+            assert!(call.retry_key.is_none());
+            assert!(call.input_sha256.is_empty());
+        }
     }
 
     #[test]

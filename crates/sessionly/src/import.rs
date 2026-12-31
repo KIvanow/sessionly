@@ -263,14 +263,19 @@ fn read_file(
         if facts.cwd.is_none() {
             facts.cwd = row["cwd"].as_str().map(String::from);
         }
-        if let Some(id) = row["promptId"].as_str() {
-            prompt_id = Some(id.to_string());
+        // A task notification has its own id, but work it sets going
+        // belongs to the prompt still being answered or taken up again.
+        if agent.is_some() || asked.is_none() {
+            if let Some(id) = row["promptId"].as_str() {
+                prompt_id = Some(id.to_string());
+            }
         }
         match row["type"].as_str() {
             Some("user") if is_prompt(&row) && agent.is_none() => {
                 if let (Some(id), Some(done)) = (open_turn.take(), answered_at.take()) {
                     out.push(&done, "Stop", json!({ "prompt_id": id }));
                 }
+                prompt_id = row["promptId"].as_str().map(String::from);
                 open_turn = Some(row["promptId"].clone());
                 asked = open_turn.clone();
                 taken_up = false;
@@ -1807,6 +1812,7 @@ mod tests {
             Some(crate::session::Outcome::Completed)
         );
         assert_eq!(s.prompts[0].ended_at.unwrap().timestamp() % 60, 8);
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("p1"));
     }
 
     #[test]

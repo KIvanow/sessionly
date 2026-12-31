@@ -109,7 +109,11 @@ Before a record leaves the machine:
 **Retry keys** are sent at both levels. To count [retries](dashboard.md#retries),
 the collector adds a `retry_key` to each tool call where it can distinguish attempts.
 This is the SHA-256 hash in hexadecimal of the exact command text for a shell call,
-or of the full JSON input for another tool. It leaves out Grok file edits. A key
+or of the full JSON input for another tool. If the record has only a command's
+argument list, the collector hashes that list as JSON to keep argument boundaries.
+Codex can record one patch as several file edits. The first uses the whole input
+hash and later edits hash that value with their position in the patch. This keeps
+a failed patch from counting as a retry of itself. Grok file edits have no key. A key
 adds no command or input text. Equal inputs give equal hashes, and someone with
 the hash can check a guess such as a short or common command. Older servers
 ignore this optional field when computing figures.

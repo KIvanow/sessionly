@@ -1252,6 +1252,8 @@ fn parent_of(data: &Value) -> String {
 #[derive(Clone, Copy)]
 struct Scope<'a> {
     prompt_id: &'a str,
+    /// A synthetic continuation shares the prompt but has its own diffs.
+    message_id: &'a str,
     /// When the message the calls answer was written.
     prompt_at: i64,
     agent: Option<(&'a str, &'a str)>,
@@ -1273,7 +1275,11 @@ fn push_event(out: &mut Builder, call: &Call, event: ToolEvent, scope: &Scope) {
         "tool_name": event.tool,
         "tool_input": event.input,
         "_retry_key": if is_shell(&call.name) {
-            crate::normalize::command_key(&text_of(&call.input["command"]))
+            match &call.input["command"] {
+                Value::Array(words) => crate::normalize::argv_key(words),
+                Value::String(text) => crate::normalize::command_key(text),
+                _ => None,
+            }
         } else {
             crate::normalize::input_key(&call.input)
         },
@@ -1294,6 +1300,9 @@ fn push_event(out: &mut Builder, call: &Call, event: ToolEvent, scope: &Scope) {
         base["duration_ms"] = json!(ms);
     }
     let hook = if call.status == CallStatus::Failed {
+        if call.metadata["interrupted"] == true {
+            base["is_interrupt"] = json!(true);
+        }
         base["error"] = json!(call.error.clone().unwrap_or_else(|| "failed".to_string()));
         "PostToolUseFailure"
     } else {
@@ -1426,7 +1435,7 @@ fn emit_calls(
     for (nth, diff_index) in leftovers.into_iter().enumerate() {
         let diff = &diffs[diff_index];
         let tool = if diff.created { "Write" } else { "Edit" };
-        let id = scoped_id(&format!("diff:{}:{nth}", scope.prompt_id), scope.agent);
+        let id = scoped_id(&format!("diff:{}:{nth}", scope.message_id), scope.agent);
         let call = Call {
             id: id.clone(),
             name: tool.to_string(),
@@ -1534,8 +1543,12 @@ fn emit_session(
         .iter()
         .map(|user| agent.is_none() && !prompt_text(&user.parts).is_empty())
         .collect();
+    let mut prompt_id = "";
     for (index, user) in users.iter().enumerate() {
         let text = prompt_text(&user.parts);
+        if !text.is_empty() || prompt_id.is_empty() {
+            prompt_id = &user.id;
+        }
         if typed[index] {
             out.push(
                 &time_of(user.at),
@@ -1572,7 +1585,8 @@ fn emit_session(
             .and_then(|reply| assistant_model(&reply.data))
             .map(|model| model.name);
         let scope = Scope {
-            prompt_id: &user.id,
+            prompt_id,
+            message_id: &user.id,
             prompt_at: user.at,
             agent,
             model: turn_model.as_deref(),
@@ -1642,6 +1656,7 @@ fn emit_session(
         };
         let scope = Scope {
             prompt_id,
+            message_id: &reply.id,
             prompt_at: reply.at,
             agent,
             model: reply_model.as_deref(),
@@ -3459,6 +3474,56 @@ mod tests {
             .unwrap();
         assert!(made.created);
         assert_eq!(s.tool_calls.len(), 2);
+    }
+
+    #[test]
+    fn interrupted_tools_and_synthetic_continuations_keep_the_human_turn() {
+        let (_dir, path) = fresh();
+        let conn = write(&path);
+        add_session(&conn, "s", None, "build", "test", 10, json!({}));
+        for (i, (user, reply, status)) in [
+            ("u", "a", "error"),
+            ("carry", "b", "completed"),
+            ("next", "c", "completed"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = 10 + 50 * i as i64;
+            add_message(&conn, user, "s", at, json!({ "role": "user" }));
+            let mut text = text_part("test");
+            text["synthetic"] = json!(i == 1);
+            add_part(&conn, &format!("text-{i}"), user, "s", at, text);
+            add_message(
+                &conn,
+                reply,
+                "s",
+                at + 10,
+                assistant(user, "ollama/qwen2.5:7b", 0.0, 0, 0),
+            );
+            let mut part = tool("bash", reply, json!({"command":"make"}), status, at + 10);
+            if i == 0 {
+                part["state"]["metadata"]["interrupted"] = json!(true);
+            }
+            add_part(&conn, &format!("tool-{i}"), reply, "s", at + 10, part);
+        }
+        drop(conn);
+        let s = normalized(&path, "s");
+        assert_eq!(
+            s.tool_calls[0].status,
+            crate::session::ToolStatus::Interrupted
+        );
+        assert_eq!(s.counts.tool_failures, 0);
+        let ids: Vec<_> = s
+            .tool_calls
+            .iter()
+            .map(|c| c.prompt_id.as_deref().unwrap())
+            .collect();
+        assert_eq!(ids, ["u", "u", "next"]);
+        assert_eq!(
+            s.prompts[0].outcome,
+            Some(crate::session::Outcome::Completed)
+        );
     }
 
     #[test]

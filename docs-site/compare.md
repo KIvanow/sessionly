@@ -8,8 +8,8 @@ parent: Server
 
 The dashboard's **Compare** page sets the agents side by side on what their sessions did: what
 they cost, how large the work was, and how much of what they wrote was still there later. Every
-figure has its sample size beside it. It is made from what every upload already has, and nothing
-more is collected for it.
+figure has its sample size beside it. The retry rate uses the [retry keys](upload-contents.md)
+included in uploads. Older sessions can contribute where enough information was recorded.
 
 It is a comparison, not a verdict. The page never ranks the agents, picks one, or colours a
 figure good or bad. The rows are in the order of how many sessions each has.
@@ -36,8 +36,8 @@ So compare within one person or one repository, and look at the sample size besi
   most common repository, lines added a session (its mean and median), the share that ran in
   the cloud, and the cost basis. It comes first: when one agent's sessions are one person's work
   in one repository and another's are the team's, every figure after it differs for that alone.
-- **Sessions:** spend, cost per session, lines kept at the age chosen, cost per kept line, files
-  rewritten, and lines kept now.
+- **Sessions** shows spend, cost per session, unchanged retries per 100 calls, lines kept at the
+  age chosen, cost per kept line, files rewritten, and lines kept now.
 - **How to read this:** what the figures cannot see, closed until opened.
 
 A row is an agent, or with **Group by** an agent and its sessions' main model, or an agent and the

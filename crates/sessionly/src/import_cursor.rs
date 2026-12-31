@@ -148,7 +148,10 @@ fn keep_input_key(payload: &mut Value, input: &Value) {
     } else {
         (&payload["tool_name"], input)
     };
-    payload["_retry_key"] = if matches!(tool.as_str(), Some("Bash" | "Shell")) {
+    payload["_retry_key"] = if tool
+        .as_str()
+        .is_some_and(|name| crate::activity::SHELL.contains(&name))
+    {
         json!(input["command"]
             .as_str()
             .and_then(crate::normalize::command_key))

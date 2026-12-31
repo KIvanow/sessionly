@@ -241,9 +241,11 @@
               <strong>Previews</strong> (<code>sessionly settings --content previews</code>): the
               first 200 characters of each prompt, a one-line summary of each tool call (the shell
               command, search pattern or URL, cut to 200 characters), the first 200 characters of
-              an error, the session's title, and SHA-256 hashes of prompts and tool inputs. A
-              preview can contain anything that was typed or run, including personal information
-              or a secret.
+              an error, the session's title, SHA-256 hashes of prompts and the
+              <code>input_sha256</code> field for recorded tool inputs. For tools other than
+              shells this field can match the retry key already sent with metadata. A preview
+              can contain anything that was typed or run, including personal information or a
+              secret.
             </li>
             <li>
               <strong>Line hashes</strong> (<code>sessionly settings --line-hashes on</code>): for

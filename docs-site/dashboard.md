@@ -101,13 +101,18 @@ ends the chain. Running the command again after that starts fresh.
   again. If that run also fails, the next retry is measured from that failure.
 
 Sessionly checks each agent and subagent separately. A file change by either can
-affect the next retry. A denied, rejected, interrupted or unfinished call neither
+affect the next retry. Where timing is available, a failure must finish before
+the next call starts. A command already running in parallel cannot be a retry
+of that failure. Otherwise Sessionly uses the recorded order of calls.
+A denied, rejected, interrupted or unfinished call neither
 counts as a retry nor opens or closes a chain. A new turn starts fresh. A retry
 can be reasonable, for example when a service was temporarily unavailable.
 
 For a shell command the text must match exactly, including whitespace. Changing a
 description or timeout makes no difference. For other tools, including MCP tools,
 the whole input must match. A read with a different range is a different input.
+The comparison uses the input alone. Two different MCP tools given identical
+arguments in the same turn by the same agent can therefore match.
 See [what an upload contains](upload-contents.md) for how the collector makes the key.
 
 Open **Sessions** and select **Retries** to bring the most unchanged retries to

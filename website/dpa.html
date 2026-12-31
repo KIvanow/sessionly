@@ -678,8 +678,9 @@
               <strong>Previews (only if switched on):</strong> the first 200 characters of each
               prompt; a one-line summary of each tool call (shell command, search pattern or URL,
               cut to 200 characters); the first 200 characters of an error; the session's title;
-              SHA-256 hashes of prompts and tool inputs. Free text, which may contain any personal
-              data the engineer typed.
+              SHA-256 hashes of prompts and the <code>input_sha256</code> field for recorded tool
+              inputs. For a non-shell tool this field can match the retry key included in metadata.
+              Free text may contain any personal data the engineer typed.
             </li>
             <li>
               <strong>Line hashes (only if switched on):</strong> per changed file and model, the

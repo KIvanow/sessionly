@@ -1324,14 +1324,14 @@ const MIGRATIONS: string[] = [
   // looked and found no usable calls. Keep the breakdown off the summary path.
   `ALTER TABLE sessions ADD COLUMN unchanged_retries integer, ADD COLUMN retries_after_change integer,
      ADD COLUMN retry_calls integer, ADD COLUMN retry_reasons jsonb, ADD COLUMN retry_breakdown jsonb`,
-  `CREATE INDEX sessions_unread_retries ON sessions (org_id, machine_id, source, session_id) WHERE retry_calls IS NULL`,
   // An older server may replace a payload during a rolling upgrade. Only
   // an upsert that also recomputed the counts marks its replacement fresh.
   `CREATE FUNCTION sessions_retry_counts() RETURNS trigger LANGUAGE plpgsql AS $f$
    BEGIN
      IF NEW.retry_breakdown ? 'fresh' THEN
        NEW.retry_breakdown := NEW.retry_breakdown - 'fresh';
-     ELSIF OLD.retry_calls IS NOT NULL AND NEW.payload IS DISTINCT FROM OLD.payload THEN
+     ELSIF OLD.retry_calls IS NOT NULL AND
+           (NEW.payload #> '{session,tool_calls}') IS DISTINCT FROM (OLD.payload #> '{session,tool_calls}') THEN
        NEW.unchanged_retries := NULL;
        NEW.retries_after_change := NULL;
        NEW.retry_calls := NULL;
@@ -1728,34 +1728,53 @@ function rolesRace(err: unknown): boolean {
   );
 }
 
-/** Only pull one list of calls into memory at a time. A concurrent upload
- * either holds its row already or supplies its own counts when it replaces it. */
-export function readRetries(db: Db, atOnce = 10) {
-  return inBatches(
-    db,
-    atOnce,
-    { column: "retry_calls", first: [""], unread: (id) => `Could not count retries for session ${id}` },
-    async (tx, free) => {
-      let read = 0;
-      for (const key of free) {
+/**
+ * Walk the existing primary key in batches. Building an index of all pending
+ * rows in the migration would hold up uploads for the whole initial scan.
+ * Read one session's calls at a time outside any transaction. Only lock the
+ * unchanged row (same xmin) for the final update. A concurrent upload wins,
+ * and a row still pending after a race will be tried on the next pass.
+ */
+export async function readRetries(db: Db, atOnce = 100): Promise<{ read: number; failed: number }> {
+  let read = 0;
+  let failed = 0;
+  let last: SessionKey | undefined;
+  const pending = "org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4 AND retry_calls IS NULL";
+  for (;;) {
+    const keys = await db.query<SessionKey>(
+      `SELECT org_id, machine_id, source, session_id FROM sessions
+       WHERE retry_calls IS NULL
+         AND ($1::jsonb IS NULL OR (org_id, machine_id, source, session_id) >
+               ($1::jsonb->>'org_id', $1::jsonb->>'machine_id', $1::jsonb->>'source', $1::jsonb->>'session_id'))
+       ORDER BY org_id, machine_id, source, session_id LIMIT $2`,
+      [last ? JSON.stringify(last) : null, atOnce],
+    );
+    if (!keys.length) return { read, failed };
+    for (const key of keys) {
+      try {
         const params = [key.org_id, key.machine_id, key.source, key.session_id];
-        const where = "org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4 AND retry_calls IS NULL";
-        const [row] = await tx.query<{ calls: string | null }>(
-          `SELECT (payload #> '{session,tool_calls}')::text AS calls FROM sessions WHERE ${where}`,
+        const [row] = await db.query<{ calls: string | null; version: string }>(
+          `SELECT (payload #> '{session,tool_calls}')::text AS calls, xmin::text AS version FROM sessions WHERE ${pending}`,
           params,
         );
         if (!row) continue;
         const counts = retryColumns(key.source, row.calls ? JSON.parse(row.calls) : []);
-        await tx.query(
+        const updated = await db.query(
           `UPDATE sessions SET unchanged_retries = $5, retries_after_change = $6, retry_calls = $7,
-             retry_reasons = $8::jsonb, retry_breakdown = $9::jsonb WHERE ${where}`,
-          [...params, counts.unchanged_retries, counts.retries_after_change, counts.retry_calls, counts.retry_reasons, counts.retry_breakdown],
+             retry_reasons = $8::jsonb, retry_breakdown = $9::jsonb
+           WHERE ctid = (SELECT ctid FROM sessions WHERE ${pending} AND xmin = $10::xid FOR UPDATE SKIP LOCKED)
+           RETURNING 1`,
+          [...params, counts.unchanged_retries, counts.retries_after_change, counts.retry_calls, counts.retry_reasons, counts.retry_breakdown, row.version],
         );
-        read++;
+        if (updated.length) read++;
+        else failed++;
+      } catch (err) {
+        console.error(`Could not count retries for session ${key.session_id}`, err);
+        failed++;
       }
-      return read;
-    },
-  );
+    }
+    last = keys[keys.length - 1];
+  }
 }
 
 /**
