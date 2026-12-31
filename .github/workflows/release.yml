@@ -183,7 +183,17 @@ jobs:
           for file in policy.json tokenizer.json model.onnx; do
             curl -fsSL -o "check/$file" "$base/$file"
           done
-          curl -fsSL "$base/SHA256SUMS" | grep -E ' (policy\.json|tokenizer\.json|model\.onnx)$' > model.sums
+          # Against the checksums the binary pins (MODEL_FILES), not the
+          # repository's own list: a revision named without its pins fails here.
+          python3 - > model.sums <<'PINS'
+          import re
+          source = open("crates/sessionly/src/activity.rs").read()
+          pins = source[source.index("const MODEL_FILES"):]
+          pins = pins[: pins.index("];")]
+          for name, digest in re.findall(r'"([a-z_.]+)",\s*"([0-9a-f]{64})"', pins):
+              print(f"{digest}  {name}")
+          PINS
+          test "$(wc -l < model.sums)" -eq 3
           (cd check && shasum -a 256 -c ../model.sums)
           printf '"git status"\n' | check/sessionly-activity "$PWD/check" | tee answer.txt
           grep -q '"labels":\["git"\]' answer.txt

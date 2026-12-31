@@ -1609,14 +1609,15 @@ fn agent() -> ureq::Agent {
 
 /// One for a large download (a model of 161 MB): no limit on the whole of
 /// it, which on a slow line would end it partway, but on connecting, on the
-/// answer starting, and an hour for the body (about 360 kbit/s for the model).
+/// answer starting, and on each read: one that stalls for a minute ends it.
 fn download_agent() -> ureq::Agent {
     agent_with(
         ureq::Agent::config_builder()
             .timeout_global(None)
             .timeout_connect(Some(Duration::from_secs(30)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_recv_body(Some(Duration::from_secs(60 * 60))),
+            .timeout_recv_body(None)
+            .timeout_per_read(Some(Duration::from_secs(60))),
     )
 }
 

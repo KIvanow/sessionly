@@ -3173,8 +3173,12 @@ fn a_worker_that_goes_away_leaves_commands_unnamed_and_the_sync_whole() {
 /// `activity::runtime_archive` does; None where there is none.
 #[cfg(unix)]
 fn runtime_archive() -> Option<String> {
+    let has = |path: &str| Path::new(path).exists();
+    let musl = has(&format!("/lib/ld-musl-{}.so.1", std::env::consts::ARCH))
+        && !has("/lib64/ld-linux-x86-64.so.2")
+        && !has("/lib/ld-linux-aarch64.so.1");
     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", arch @ ("x86_64" | "aarch64")) => format!("{arch}-unknown-linux-gnu"),
+        ("linux", arch @ ("x86_64" | "aarch64")) if !musl => format!("{arch}-unknown-linux-gnu"),
         ("macos", "aarch64") => "aarch64-apple-darwin".to_string(),
         _ => return None,
     };
@@ -3212,7 +3216,7 @@ fn model_install_installs_nothing_that_is_not_what_this_build_names() {
     let worker = pack.join("sessionly-activity");
     fs::write(
         &worker,
-        "#!/bin/sh\necho '{\"model\":\"m1\"}'\nwhile read -r line; do echo '{\"labels\":[\"git\"],\"confidence\":0.5}'; done\n",
+        "#!/bin/sh\n[ -f \"$1/policy.json\" ] || { echo 'policy.json could not be read' >&2; exit 1; }\necho '{\"model\":\"m1\"}'\nwhile read -r line; do echo '{\"labels\":[\"git\"],\"confidence\":0.5}'; done\n",
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -3273,11 +3277,11 @@ fn model_install_installs_nothing_that_is_not_what_this_build_names() {
         assert!(left.is_empty(), "{left:?}");
     };
     // A worker archive that is not the one the release names.
-    refused(install(), "does not match its checksum");
+    refused(install(), &format!("{archive} does not match its checksum"));
     // The archive as named, and a model that is not the published one: the
     // checksums this build names are what counts, wherever the files are.
     fs::write(&sums, format!("{}  {archive}\n", sum(&packed))).unwrap();
-    refused(install(), "does not match its checksum");
+    refused(install(), "policy.json does not match its checksum");
     // A release without this machine's worker says so.
     fs::write(&sums, "").unwrap();
     refused(install(), &format!("has no {archive}"));

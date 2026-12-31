@@ -147,16 +147,53 @@ struct Sources<'a> {
     runtime_sums: Option<&'a str>,
 }
 
+/// What `download` did.
+#[derive(Debug)]
+pub enum Downloaded {
+    /// Installed this model.
+    Installed(String),
+    /// This model, with the same files, was installed already.
+    Already(String),
+}
+
+/// What an installed model was downloaded as, kept in its folder
+/// (`source`): its files' checksums and its worker archive's. None for one
+/// put in from a folder of one's own.
+fn source_of(model_files: &[(&str, &str)], archive: &str, worker: &str) -> String {
+    let mut text: String = model_files
+        .iter()
+        .map(|(file, sum)| format!("{sum}  {file}\n"))
+        .collect();
+    text.push_str(&format!("{worker}  {archive}\n"));
+    text
+}
+
+/// Whether the model installed in `data_dir` is not the one this build of
+/// sessionly downloads: Some(true) when it is another, None when that
+/// cannot be told (one put in from a folder, or a build that names no
+/// worker checksum of its own and the model's files are the same).
+pub fn outdated(data_dir: &Path) -> Option<bool> {
+    let kept = std::fs::read_to_string(dir(data_dir).join("source")).ok()?;
+    let archive = runtime_archive()?;
+    let model_same = MODEL_FILES
+        .iter()
+        .all(|(file, sum)| kept.lines().any(|line| line == format!("{sum}  {file}")));
+    if !model_same {
+        return Some(true);
+    }
+    let worker = crate::update::checksum_of(RUNTIME_SUMS?, &archive)?;
+    Some(kept != source_of(&MODEL_FILES, &archive, &worker))
+}
+
 /// Download the published model, and the worker and ONNX Runtime that
 /// release `version` has for this machine, check each against the
 /// checksums this build names, and install them as `install` does a folder.
-/// Returns the model's name.
 ///
 /// The model comes from `MODEL_BASE`, the worker and runtime from where
 /// `sessionly update` gets releases. `SESSIONLY_MODEL_BASE` and
 /// `SESSIONLY_RELEASE_BASE` name other places with the same files (a mirror,
 /// or a folder as `file://`): they are checked as these are.
-pub fn download(data_dir: &Path, version: &str) -> Result<String> {
+pub fn download(data_dir: &Path, version: &str) -> Result<Downloaded> {
     let setting = |name: &str| {
         std::env::var(name)
             .ok()
@@ -173,7 +210,7 @@ pub fn download(data_dir: &Path, version: &str) -> Result<String> {
     download_with(data_dir, version, &sources)
 }
 
-fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<String> {
+fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Downloaded> {
     let archive = runtime_archive().with_context(|| {
         format!(
             "no worker is released for {} on {}{}; install a folder of your own with --from",
@@ -197,7 +234,7 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<St
     private
         .create(&work)
         .with_context(|| format!("could not make {}", work.display()))?;
-    let done = (|| -> Result<String> {
+    let done = (|| -> Result<Downloaded> {
         // The worker and the runtime: this release's.
         let want = match sources.runtime_sums {
             Some(sums) => crate::update::checksum_of(sums, &archive).with_context(|| {
@@ -205,13 +242,25 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<St
             })?,
             None => {
                 let sums_url = crate::repo::checksums_url(release, version);
-                let sums =
-                    crate::upload::fetch_bytes(&sums_url, 1024 * 1024).with_context(|| {
-                        format!(
-                        "could not get the checksums of sessionly {version} from {sums_url} (is \
-                         {version} a release? `sessionly update` moves to one)"
+                // A build from source: the release's own list, as `sessionly update` takes it.
+                eprintln!(
+                    "  (this build of sessionly names no worker checksums of its own: the \
+                     worker is checked against {sums_url})"
+                );
+                let sums = crate::upload::fetch_bytes(&sums_url, 1024 * 1024).map_err(|err| {
+                    let missing = err.to_string().contains("HTTP 404")
+                        || err
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
+                    let hint = if missing {
+                        format!(" (is {version} a release? `sessionly update` moves to one)")
+                    } else {
+                        String::new()
+                    };
+                    anyhow!(
+                        "could not get the checksums of sessionly {version} from {sums_url}{hint}: {err}"
                     )
-                    })?;
+                })?;
                 crate::update::checksum_of(&String::from_utf8_lossy(&sums), &archive).with_context(
                     || {
                         format!(
@@ -222,6 +271,13 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<St
                 )?
             }
         };
+        let source = source_of(sources.model_files, &archive, &want);
+        let there = dir(data_dir);
+        if let Some(model) = installed(&there) {
+            if std::fs::read_to_string(there.join("source")).is_ok_and(|kept| kept == source) {
+                return Ok(Downloaded::Already(model));
+            }
+        }
         let url = format!("{release}/v{version}/{archive}");
         eprintln!("  the worker and ONNX Runtime: {url}");
         let packed = work.join(&archive);
@@ -231,20 +287,25 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<St
             got == want,
             "the download from {url} does not match its checksum; nothing was installed"
         );
-        let unpacked = Command::new("tar")
-            .arg("-xzf")
-            .arg(&packed)
-            .arg("-C")
-            .arg(&work)
-            .args([WORKER, LIBRARY])
-            .args(NOTICES)
-            .output()
-            .context("running tar to unpack the worker")?;
+        // As this user, whoever owned the files where the archive was made.
+        let unpack = |members: &[&str]| {
+            Command::new("tar")
+                .arg("--no-same-owner")
+                .arg("-xzf")
+                .arg(&packed)
+                .arg("-C")
+                .arg(&work)
+                .args(members)
+                .output()
+        };
+        let unpacked = unpack(&[WORKER, LIBRARY]).context("running tar to unpack the worker")?;
         ensure!(
             unpacked.status.success(),
             "could not unpack {archive}: {}",
             String::from_utf8_lossy(&unpacked.stderr).trim()
         );
+        // The notices, where the archive has them (every release's does).
+        let _ = unpack(&NOTICES);
         // Files, and nothing that points elsewhere: what is installed is what was checked.
         for file in [WORKER, LIBRARY] {
             let kind = std::fs::symlink_metadata(work.join(file))
@@ -253,6 +314,27 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<St
             ensure!(
                 kind.is_file(),
                 "{file} in {archive} is not a file; nothing was installed"
+            );
+        }
+        // Before the model is fetched: can this machine run the worker at
+        // all? Started without a model it says it has no policy; one this
+        // system cannot load (glibc too old, a system with none where it is
+        // looked for) does not get that far.
+        let tried = Command::new(work.join(WORKER))
+            .arg(&work)
+            .stdin(Stdio::null())
+            .output();
+        let runs = tried
+            .as_ref()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stderr).contains("policy.json"));
+        if !runs {
+            let why = match &tried {
+                Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                Err(err) => err.to_string(),
+            };
+            anyhow::bail!(
+                "this machine cannot run the worker (it needs glibc 2.34 or later and \
+                 libstdc++): {why}; nothing was installed"
             );
         }
         // The model: the files this build names, each as it must be.
@@ -266,7 +348,10 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<St
                 "the download from {url} does not match its checksum; nothing was installed"
             );
         }
-        install(data_dir, &work)
+        let model = install(data_dir, &work)?;
+        // What it was downloaded as, for telling later whether a newer sessionly names another.
+        std::fs::write(dir(data_dir).join("source"), &source)?;
+        Ok(Downloaded::Installed(model))
     })();
     let _ = std::fs::remove_dir_all(&work);
     done
@@ -847,6 +932,7 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
 
 /// Take the model away again. False if there was none.
 pub fn remove(data_dir: &Path) -> Result<bool> {
+    let _ = std::fs::remove_dir_all(data_dir.join("activity.download"));
     let dir = dir(data_dir);
     if !dir.exists() {
         return Ok(false);
@@ -1071,8 +1157,9 @@ done"#;
         // A worker archive, as a release has it, with its notices.
         let pack = places.path().join("pack");
         std::fs::create_dir_all(&pack).unwrap();
+        // As the real one, it says so when started without a model.
         let (worker, _) = scripted(
-            "echo '{\"model\":\"m1\"}'\nwhile read -r line; do echo '{\"labels\":[\"git\"],\"confidence\":0.5}'; done",
+            "[ -f \"$1/policy.json\" ] || { echo 'policy.json could not be read' >&2; exit 1; }\necho '{\"model\":\"m1\"}'\nwhile read -r line; do echo '{\"labels\":[\"git\"],\"confidence\":0.5}'; done",
             None,
         );
         std::fs::copy(worker.path().join(WORKER), pack.join(WORKER)).unwrap();
@@ -1122,18 +1209,34 @@ done"#;
         std::fs::create_dir_all(data.join("activity.download")).unwrap();
         std::fs::write(data.join("activity.download/model.onnx"), "half").unwrap();
         let ok = sources(&runtime);
-        assert_eq!(download_with(&data, version, &ok).unwrap(), "m1");
+        assert!(matches!(
+            download_with(&data, version, &ok).unwrap(),
+            Downloaded::Installed(model) if model == "m1"
+        ));
         let there = dir(&data);
         assert!(there.join(WORKER).is_file());
-        assert!(there.join("ONNXRUNTIME-ThirdPartyNotices.txt").is_file());
+        for notice in NOTICES {
+            assert!(there.join(notice).is_file(), "{notice}");
+        }
         assert!(!data.join("activity.download").exists());
+        // The same again: nothing is downloaded.
+        assert!(matches!(
+            download_with(&data, version, &ok).unwrap(),
+            Downloaded::Already(_)
+        ));
+        // A model file that is not the one the build names is not installed.
+        std::fs::write(model.join("model.onnx"), "other weights").unwrap();
+        std::fs::remove_file(there.join("source")).unwrap();
+        let err = download_with(&data, version, &ok).unwrap_err().to_string();
+        assert!(err.contains("model.onnx does not match"), "{err}");
+        std::fs::write(model.join("model.onnx"), "weights").unwrap();
 
         // An archive that is not the one the build names is not installed;
         // the model there stays.
         std::fs::write(pack.join(LIBRARY), "other").unwrap();
         tar(&all);
         let err = download_with(&data, version, &ok).unwrap_err().to_string();
-        assert!(err.contains("does not match its checksum"), "{err}");
+        assert!(err.contains(&format!("{archive} does not match")), "{err}");
         assert_eq!(installed(&there).as_deref(), Some("m1"));
 
         // Nor one whose worker points elsewhere, checksum or not.
@@ -1147,6 +1250,27 @@ done"#;
             .to_string();
         assert!(err.contains("is not a file"), "{err}");
         assert!(!data.join("activity.download").exists());
+
+        // Nor one this machine cannot run (a glibc too old): found out
+        // before the model is downloaded.
+        std::fs::remove_file(pack.join(WORKER)).unwrap();
+        std::fs::write(
+            pack.join(WORKER),
+            "#!/bin/sh\necho 'version `GLIBC_2.34` not found' >&2\nexit 1\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(pack.join(WORKER), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        tar(&all);
+        let unrunnable = format!("{}  {archive}\n", sum(&packed));
+        let mut away = sources(&unrunnable);
+        away.model = "file:///nowhere".to_string();
+        let err = download_with(&data, version, &away)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cannot run the worker"), "{err}");
+        assert!(err.contains("GLIBC_2.34"), "{err}");
     }
 
     #[cfg(unix)]

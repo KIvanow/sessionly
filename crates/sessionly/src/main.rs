@@ -798,22 +798,48 @@ fn run(command: Command) -> Result<()> {
                             "Each sync names what the new shell commands were doing; `sessionly \
                              sync --force` names the earlier ones too. Commands stay on this machine."
                         );
+                        if activity::outdated(&data_dir) == Some(true) {
+                            println!(
+                                "sessionly {} downloads another model or worker than this one: \
+                                 sessionly model install",
+                                env!("CARGO_PKG_VERSION")
+                            );
+                        }
                     }
                     None => {
                         println!("Model:  not installed (no shell command is looked at)");
-                        println!("Install it with: sessionly model install");
+                        if activity::runtime_archive().is_some() {
+                            println!("Install it with: sessionly model install");
+                        } else {
+                            println!(
+                                "No worker is released for this machine; a folder of your own: \
+                                 sessionly model install --from <folder>"
+                            );
+                        }
                     }
                 },
                 ModelAction::Install { from } => {
                     let model = match from {
                         Some(from) => activity::install(&data_dir, &from)?,
                         None => {
-                            eprintln!(
-                                "Downloading the model (161 MB) and the worker that runs it, \
-                                 each checked against the checksums sessionly {} names:",
-                                env!("CARGO_PKG_VERSION")
-                            );
-                            activity::download(&data_dir, env!("CARGO_PKG_VERSION"))?
+                            if activity::runtime_archive().is_some() {
+                                eprintln!(
+                                    "Downloading the model (161 MB) and the worker that runs \
+                                     it, each checked against the checksums sessionly {} names:",
+                                    env!("CARGO_PKG_VERSION")
+                                );
+                            }
+                            match activity::download(&data_dir, env!("CARGO_PKG_VERSION"))? {
+                                activity::Downloaded::Installed(model) => model,
+                                activity::Downloaded::Already(model) => {
+                                    println!(
+                                        "{model} is installed already, as sessionly {} \
+                                         downloads it: nothing to do.",
+                                        env!("CARGO_PKG_VERSION")
+                                    );
+                                    return Ok(());
+                                }
+                            }
                         }
                     };
                     println!(
