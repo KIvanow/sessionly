@@ -253,12 +253,12 @@ enum LicenseAction {
 enum ModelAction {
     /// Show whether the model is installed
     Status,
-    /// Install the model from a folder that holds it
+    /// Install the model: download the published one, or put in a folder that holds one
     Install {
-        /// The folder: the model, its tokenizer and policy, the ONNX Runtime
-        /// library and the worker that runs them
+        /// A folder of your own instead: the model, its tokenizer and
+        /// policy, the ONNX Runtime library and the worker that runs them
         #[arg(long, value_name = "FOLDER")]
-        from: PathBuf,
+        from: Option<PathBuf>,
     },
     /// Remove the model. What it said of past commands is kept
     Remove,
@@ -801,11 +801,21 @@ fn run(command: Command) -> Result<()> {
                     }
                     None => {
                         println!("Model:  not installed (no shell command is looked at)");
-                        println!("Install it with: sessionly model install --from <folder>");
+                        println!("Install it with: sessionly model install");
                     }
                 },
                 ModelAction::Install { from } => {
-                    let model = activity::install(&data_dir, &from)?;
+                    let model = match from {
+                        Some(from) => activity::install(&data_dir, &from)?,
+                        None => {
+                            eprintln!(
+                                "Downloading the model (161 MB, from Hugging Face) and the worker \
+                                 that runs it (from sessionly {}'s release)…",
+                                env!("CARGO_PKG_VERSION")
+                            );
+                            activity::download(&data_dir, env!("CARGO_PKG_VERSION"))?
+                        }
+                    };
                     println!(
                         "Installed {model} in {}.",
                         activity::dir(&data_dir).display()

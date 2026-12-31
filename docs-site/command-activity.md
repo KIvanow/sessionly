@@ -26,7 +26,7 @@ doing, as one or more of ten activities:
 A command that does several things has several: `npm install && npm test` is `install` and
 `test`.
 
-**This is a preview, and the model is not published yet.** Without the model nothing changes:
+The model is [published on Hugging Face](https://huggingface.co/sessionly/sessionly-command-activity-v1) under Apache-2.0. Without it nothing changes:
 no command is looked at, and every other figure is as it was.
 
 ## How far to trust it
@@ -64,15 +64,24 @@ record (the names of the activities, how sure it was and the model's name), and 
 level](upload-contents.md).
 
 ```sh
-sessionly model install --from <folder>   # the folder that holds the model
+sessionly model install                   # download the model and the worker that runs it
 sessionly model                           # whether one is installed
 sessionly model remove                    # what it said of past commands is kept
 ```
 
-The folder holds five files: `model.onnx` (161 MB), `tokenizer.json`, `policy.json`, the ONNX
-Runtime library (`libonnxruntime.so`, `libonnxruntime.dylib` on macOS, `onnxruntime.dll` on
-Windows) and the worker that runs them (`sessionly-activity`, `sessionly-activity.exe` on Windows). They are copied to `activity/` in [Sessionly's
-folder](files.md), and the model is asked one command to see that it answers. The model's name
+`sessionly model install` downloads the model's three files (`model.onnx`, 161 MB,
+`tokenizer.json` and `policy.json`) from [its repository](https://huggingface.co/sessionly/sessionly-command-activity-v1), at the revision this release
+of Sessionly names, and the worker that runs it with the ONNX Runtime library from this
+release's own files on GitHub. Each is checked against its `SHA256SUMS` before anything is
+installed. There is a worker for Linux on x86-64 and ARM, and for Macs with Apple silicon:
+ONNX Runtime publishes none for Intel Macs. `SESSIONLY_MODEL_BASE` and
+`SESSIONLY_RELEASE_BASE` name other places with the same files, for a mirror.
+
+`sessionly model install --from <folder>` puts in a folder of your own instead: the same five
+files, the ONNX Runtime library being `libonnxruntime.so` (`libonnxruntime.dylib` on macOS,
+`onnxruntime.dll` on Windows) and the worker `sessionly-activity` (`.exe` on Windows). Either
+way they are copied to `activity/` in [Sessionly's folder](files.md), and the model is asked one
+command to see that it answers. The model's name
 in `policy.json` is what its answers are uploaded under: letters, digits, `.`, `_` and `-`, at
 most 64, or it is not installed (a server keeps answers under no other). So are the names of
 the activities its policy lists: lower case letters, digits, `_` and `-`, at most 32 and

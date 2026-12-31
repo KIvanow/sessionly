@@ -52,7 +52,7 @@ pub fn newer(found: &str, this: &str) -> bool {
 }
 
 /// The checksum `sums` (a release's `SHA256SUMS`) gives for `file`.
-fn checksum_of(sums: &str, file: &str) -> Option<String> {
+pub(crate) fn checksum_of(sums: &str, file: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let mut words = line.split_whitespace();
         let hash = words.next()?;

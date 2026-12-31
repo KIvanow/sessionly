@@ -1648,6 +1648,47 @@ pub fn fetch_bytes(url: &str, limit: u64) -> Result<Vec<u8>> {
         .read_to_vec()?)
 }
 
+/// Download `url` into the file `to`, no more than `limit` bytes, and say
+/// the SHA-256 of what was written, as hex. Written as it arrives, so a
+/// large file (a model) is never held whole. `file://` reads a local file.
+pub fn fetch_to_file(url: &str, to: &std::path::Path, limit: u64) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let mut from: Box<dyn Read> = if let Some(path) = url.strip_prefix("file://") {
+        let size = std::fs::metadata(path)?.len();
+        if size > limit {
+            anyhow::bail!("{size} bytes, which is more than the {limit} expected");
+        }
+        Box::new(std::fs::File::open(path)?)
+    } else {
+        let response = agent().get(url).call()?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            anyhow::bail!("HTTP {status}");
+        }
+        Box::new(
+            response
+                .into_body()
+                .into_with_config()
+                .limit(limit)
+                .reader(),
+        )
+    };
+    let mut file = std::fs::File::create(to)?;
+    let mut hash = Sha256::new();
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let read = from.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&chunk[..read]);
+        file.write_all(&chunk[..read])?;
+    }
+    file.flush()?;
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Where the page at `url` sends on to, if it does: its `Location`, with the
 /// redirect not followed.
 pub fn redirect_of(url: &str) -> Result<Option<String>> {

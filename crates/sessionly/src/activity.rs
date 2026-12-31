@@ -69,6 +69,116 @@ const FILES: [&str; 5] = [
     WORKER,
 ];
 
+/// The published model: its files at one revision of its repository on
+/// Hugging Face, so that what a name downloads never changes. A newer model
+/// is a newer revision named here, in a newer release.
+const MODEL_BASE: &str = "https://huggingface.co/sessionly/sessionly-command-activity-v1/resolve/efef535b33317c8483f434cce95ad3c5174f5a58";
+
+/// The model's own files, as its repository has them.
+const MODEL_FILES: [&str; 3] = ["policy.json", "tokenizer.json", "model.onnx"];
+
+/// The most a download may be: the model is 161 MB, the runtime less.
+const MOST_DOWNLOAD: u64 = 512 * 1024 * 1024;
+
+/// The archive a release has with the worker and the ONNX Runtime library
+/// for this kind of machine, if it has one. ONNX Runtime is published for
+/// Linux on x86-64 and ARM, and for Apple silicon; not for Intel Macs.
+pub fn runtime_archive() -> Option<String> {
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", arch @ ("x86_64" | "aarch64")) => format!("{arch}-unknown-linux-gnu"),
+        ("macos", "aarch64") => "aarch64-apple-darwin".to_string(),
+        _ => return None,
+    };
+    Some(format!("sessionly-activity-{target}.tar.gz"))
+}
+
+/// Download the published model, and the worker and ONNX Runtime that
+/// release `version` has for this machine, check each against its
+/// checksums, and install them as `install` does a folder. Returns the
+/// model's name.
+///
+/// The model comes from `MODEL_BASE`, the worker and runtime from where
+/// `sessionly update` gets releases. `SESSIONLY_MODEL_BASE` and
+/// `SESSIONLY_RELEASE_BASE` name other places with the same files and their
+/// `SHA256SUMS` (a mirror, or a folder as `file://`).
+pub fn download(data_dir: &Path, version: &str) -> Result<String> {
+    let archive = runtime_archive().with_context(|| {
+        format!(
+            "no worker is released for {} on {}; install a folder of your own with --from",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
+    let setting = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let release = setting("SESSIONLY_RELEASE_BASE")
+        .unwrap_or_else(|| crate::repo::DEFAULT_RELEASE_BASE.to_string());
+    let model = setting("SESSIONLY_MODEL_BASE").unwrap_or_else(|| MODEL_BASE.to_string());
+    std::fs::create_dir_all(data_dir)?;
+    let work = data_dir.join(format!("activity.download-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    // For this user alone: what is unpacked here is run.
+    crate::paths::create_private_dir(&work)?;
+    let done = (|| -> Result<String> {
+        // The worker and the runtime: this release's, as its SHA256SUMS gives them.
+        let sums_url = crate::repo::checksums_url(&release, version);
+        let sums = crate::upload::fetch_bytes(&sums_url, 1024 * 1024).with_context(|| {
+            format!("could not get the checksums of sessionly {version} from {sums_url}")
+        })?;
+        let want = crate::update::checksum_of(&String::from_utf8_lossy(&sums), &archive)
+            .with_context(|| {
+                format!(
+                    "sessionly {version} has no {archive}: run `sessionly update`, or install a \
+                     folder of your own with --from"
+                )
+            })?;
+        let url = format!("{release}/v{version}/{archive}");
+        let packed = work.join(&archive);
+        let got = crate::upload::fetch_to_file(&url, &packed, MOST_DOWNLOAD)
+            .with_context(|| format!("could not download {url}"))?;
+        ensure!(
+            got == want,
+            "the download from {url} does not match its checksum; nothing was installed"
+        );
+        let unpacked = Command::new("tar")
+            .arg("-xzf")
+            .arg(&packed)
+            .arg("-C")
+            .arg(&work)
+            .args([WORKER, LIBRARY])
+            .output()
+            .context("running tar to unpack the worker")?;
+        ensure!(
+            unpacked.status.success(),
+            "could not unpack {archive}: {}",
+            String::from_utf8_lossy(&unpacked.stderr).trim()
+        );
+        // The model: its files at the revision named, as its SHA256SUMS there gives them.
+        let sums_url = format!("{model}/SHA256SUMS");
+        let sums = crate::upload::fetch_bytes(&sums_url, 1024 * 1024)
+            .with_context(|| format!("could not get the model's checksums from {sums_url}"))?;
+        let sums = String::from_utf8_lossy(&sums);
+        for file in MODEL_FILES {
+            let want = crate::update::checksum_of(&sums, file)
+                .with_context(|| format!("the model's checksums do not name {file}"))?;
+            let url = format!("{model}/{file}");
+            let got = crate::upload::fetch_to_file(&url, &work.join(file), MOST_DOWNLOAD)
+                .with_context(|| format!("could not download {url}"))?;
+            ensure!(
+                got == want,
+                "the download from {url} does not match its checksum; nothing was installed"
+            );
+        }
+        install(data_dir, &work)
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    done
+}
+
 /// Where the model is kept on this machine.
 pub fn dir(data_dir: &Path) -> PathBuf {
     data_dir.join("activity")

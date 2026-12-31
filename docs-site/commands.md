@@ -31,7 +31,7 @@ binary itself, and `sessionly --version` the version.
 | `sessionly transcript <session>` | Tokens and cost per model, read from Claude Code's transcript. Takes a session or a path to a transcript file; `--json`. See [Cost and transcripts](cost.md). |
 | `sessionly watch` | Print hook events as they arrive. |
 | `sessionly sync` | Bring the ledger up to date. `--force` rebuilds every session, not only those that changed. See [The session record](session-record.md). |
-| `sessionly model`, `sessionly model install --from FOLDER`, `sessionly model remove` | The model that names what each shell command was doing, on this machine. See [What commands were doing](command-activity.md). |
+| `sessionly model`, `sessionly model install [--from FOLDER]`, `sessionly model remove` | The model that names what each shell command was doing, on this machine. See [What commands were doing](command-activity.md). |
 | `sessionly import [SESSION…]` | Bring in sessions the agents still have files for: all of them, or those whose id starts with what is given. `--tool TOOL` (`claude-code`, `cursor`, `grok`, `codex` or `opencode`; may be given more than once) keeps to an agent. See [Past sessions](past-sessions.md). |
 
 The filters of `list` and `summary`: `--repo`, `--user`, `--model`, `--tool`, `--file`,
