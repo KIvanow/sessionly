@@ -403,16 +403,36 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Do
         // all? Started without a model it says it has no policy; one this
         // system cannot load (glibc too old, a system with none where it is
         // looked for) does not get that far.
-        let tried = Command::new(work.join(WORKER))
-            .arg(&work)
-            .stdin(Stdio::null())
-            .output();
+        // A minute at most: a start that hangs (the system checking a new
+        // program, say) is stopped, not waited on without a word.
+        let tried = (|| -> std::io::Result<String> {
+            let mut child = Command::new(work.join(WORKER))
+                .arg(&work)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let until = Instant::now() + Duration::from_secs(60);
+            while child.try_wait()?.is_none() {
+                if Instant::now() > until {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok("it did not start in a minute".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut said = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
+            }
+            Ok(said)
+        })();
         let runs = tried
             .as_ref()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stderr).contains("policy.json"));
+            .is_ok_and(|said| said.contains("policy.json"));
         if !runs {
             let why = match &tried {
-                Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                Ok(said) => said.trim().to_string(),
                 Err(err) => err.to_string(),
             };
             anyhow::bail!(
@@ -1010,8 +1030,14 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
     // The model there is moved aside, not deleted, until the new one is in
     // its place: one that cannot be moved (a sync's worker holds it open, on
     // Windows) is left as it was, and so is it when the new one cannot be.
-    let old = to.with_extension(format!("old-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&old);
+    // Never one already there: it may be a model that could not be put back
+    // (by a process whose number this one has again).
+    let mut old = to.with_extension(format!("old-{}", std::process::id()));
+    let mut again = 0;
+    while old.exists() {
+        again += 1;
+        old = to.with_extension(format!("old-{}-{again}", std::process::id()));
+    }
     let had = to.exists();
     if had {
         if let Err(err) = std::fs::rename(&to, &old) {
@@ -1603,6 +1629,17 @@ echo '{"labels":["git"],"confidence":0.5}'"#;
         assert_eq!(install(data.path(), second.path()).unwrap(), "m2");
         assert_eq!(installed(&there).as_deref(), Some("m2"));
         // Nothing of the move is left beside it.
+        // A model that could not be put back once, under this process's
+        // number, is not removed by an install with that number again.
+        let rescued = there.with_extension(format!("old-{}", std::process::id()));
+        std::fs::create_dir_all(&rescued).unwrap();
+        std::fs::write(rescued.join("model.onnx"), "rescued").unwrap();
+        assert_eq!(install(data.path(), second.path()).unwrap(), "m2");
+        assert_eq!(
+            std::fs::read(rescued.join("model.onnx")).unwrap(),
+            b"rescued"
+        );
+        std::fs::remove_dir_all(&rescued).unwrap();
         let aside = std::fs::read_dir(data.path())
             .unwrap()
             .flatten()

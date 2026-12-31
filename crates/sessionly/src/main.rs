@@ -800,8 +800,8 @@ fn run(command: Command) -> Result<()> {
                         );
                         if activity::outdated(&data_dir) == Some(true) {
                             println!(
-                                "sessionly {} downloads a newer model than the one installed: \
-                                 sessionly model install",
+                                "sessionly {} downloads another model than the one installed: \
+                                 sessionly model install puts it in",
                                 env!("CARGO_PKG_VERSION")
                             );
                         }
