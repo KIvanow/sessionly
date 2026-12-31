@@ -1604,10 +1604,26 @@ fn root_certs(file: Option<&std::path::Path>) -> ureq::tls::RootCerts {
 }
 
 fn agent() -> ureq::Agent {
+    agent_with(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))))
+}
+
+/// One for a large download (a model of 161 MB): no limit on the whole of
+/// it, which on a slow line would end it partway, but on connecting, on the
+/// answer starting, and an hour for the body (about 360 kbit/s for the model).
+fn download_agent() -> ureq::Agent {
+    agent_with(
+        ureq::Agent::config_builder()
+            .timeout_global(None)
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_recv_body(Some(Duration::from_secs(60 * 60))),
+    )
+}
+
+fn agent_with(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> ureq::Agent {
     let cert_file = std::env::var_os("SSL_CERT_FILE").filter(|v| !v.is_empty());
     let roots = root_certs(cert_file.as_deref().map(std::path::Path::new));
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+    config
         .http_status_as_error(false)
         .user_agent(USER_AGENT)
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots).build())
@@ -1661,7 +1677,7 @@ pub fn fetch_to_file(url: &str, to: &std::path::Path, limit: u64) -> Result<Stri
         }
         Box::new(std::fs::File::open(path)?)
     } else {
-        let response = agent().get(url).call()?;
+        let response = download_agent().get(url).call()?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             anyhow::bail!("HTTP {status}");

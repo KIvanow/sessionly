@@ -71,11 +71,15 @@ sessionly model remove                    # what it said of past commands is kep
 
 `sessionly model install` downloads the model's three files (`model.onnx`, 161 MB,
 `tokenizer.json` and `policy.json`) from [its repository](https://huggingface.co/sessionly/sessionly-command-activity-v1), at the revision this release
-of Sessionly names, and the worker that runs it with the ONNX Runtime library from this
-release's own files on GitHub. Each is checked against its `SHA256SUMS` before anything is
-installed. There is a worker for Linux on x86-64 and ARM, and for Macs with Apple silicon:
-ONNX Runtime publishes none for Intel Macs. `SESSIONLY_MODEL_BASE` and
-`SESSIONLY_RELEASE_BASE` name other places with the same files, for a mirror.
+of Sessionly names, and the worker that runs it with the ONNX Runtime library (and their
+notices) from this release's own files on GitHub. Each must have the checksum this release of
+Sessionly names before anything is installed: `SESSIONLY_MODEL_BASE` and
+`SESSIONLY_RELEASE_BASE` name a mirror, which can serve those files or fail, but never others.
+An install that is stopped leaves nothing behind once the next one starts.
+
+There is a worker for Linux on x86-64 and ARM with glibc 2.34 or later (Debian 12, Ubuntu
+22.04, RHEL 9 and newer), and for Macs with Apple silicon. There is none for Intel Macs (ONNX
+Runtime publishes no build for them) nor for Linux without glibc (Alpine).
 
 `sessionly model install --from <folder>` puts in a folder of your own instead: the same five
 files, the ONNX Runtime library being `libonnxruntime.so` (`libonnxruntime.dylib` on macOS,

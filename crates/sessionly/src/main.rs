@@ -809,8 +809,8 @@ fn run(command: Command) -> Result<()> {
                         Some(from) => activity::install(&data_dir, &from)?,
                         None => {
                             eprintln!(
-                                "Downloading the model (161 MB, from Hugging Face) and the worker \
-                                 that runs it (from sessionly {}'s release)…",
+                                "Downloading the model (161 MB) and the worker that runs it, \
+                                 each checked against the checksums sessionly {} names:",
                                 env!("CARGO_PKG_VERSION")
                             );
                             activity::download(&data_dir, env!("CARGO_PKG_VERSION"))?

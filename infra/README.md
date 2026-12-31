@@ -347,7 +347,8 @@ keeps the names and never the command.
    readable by everyone: the server runs as a user of its own (`chmod -R a+rX`). The model is
    [on Hugging Face](https://huggingface.co/sessionly/sessionly-command-activity-v1), at the
    revision `sessionly model install` downloads; the library is in each release's
-   `sessionly-activity-x86_64-unknown-linux-gnu.tar.gz`. Each checked against its checksums:
+   `sessionly-activity-x86_64-unknown-linux-gnu.tar.gz` (`aarch64` in place of `x86_64` on an
+   ARM server). Each checked against its checksums:
 
    ```sh
    mkdir -p /opt/sessionly-activity && cd /opt/sessionly-activity

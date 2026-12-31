@@ -74,69 +74,156 @@ const FILES: [&str; 5] = [
 /// is a newer revision named here, in a newer release.
 const MODEL_BASE: &str = "https://huggingface.co/sessionly/sessionly-command-activity-v1/resolve/efef535b33317c8483f434cce95ad3c5174f5a58";
 
-/// The model's own files, as its repository has them.
-const MODEL_FILES: [&str; 3] = ["policy.json", "tokenizer.json", "model.onnx"];
+/// The model's own files, and the SHA-256 of each at that revision. Kept
+/// here, not read from where the files are: a mirror (`SESSIONLY_MODEL_BASE`)
+/// can serve these files or fail, never others.
+const MODEL_FILES: [(&str, &str); 3] = [
+    (
+        "policy.json",
+        "d911f0136e2020e101e00cbdb4d7fd48bb6914c8208337e8265234a5d4f3ace8",
+    ),
+    (
+        "tokenizer.json",
+        "b01c78a902aa4facb2f47f95449f48e2f7bbfea5d2472ee2f6ce92323c6f86e5",
+    ),
+    (
+        "model.onnx",
+        "02a9054c90827a61f566f55fdaa04a24ee380493640a004d2bd86d0be5a76d26",
+    ),
+];
+
+/// The SHA-256 of each worker archive of this release, as its build wrote
+/// them in (`SESSIONLY_RUNTIME_SHA256`, lines as a `SHA256SUMS` has them):
+/// the release workflow builds the archives first. A build without them
+/// (from source, `cargo install`) takes the release's own `SHA256SUMS`, as
+/// `sessionly update` does.
+const RUNTIME_SUMS: Option<&str> = option_env!("SESSIONLY_RUNTIME_SHA256");
+
+/// The notices that come with the worker and the ONNX Runtime library, kept
+/// beside them where an archive or a folder has them.
+const NOTICES: [&str; 4] = [
+    "LICENSE",
+    "NOTICE",
+    "ONNXRUNTIME-LICENSE",
+    "ONNXRUNTIME-ThirdPartyNotices.txt",
+];
 
 /// The most a download may be: the model is 161 MB, the runtime less.
 const MOST_DOWNLOAD: u64 = 512 * 1024 * 1024;
 
 /// The archive a release has with the worker and the ONNX Runtime library
 /// for this kind of machine, if it has one. ONNX Runtime is published for
-/// Linux on x86-64 and ARM, and for Apple silicon; not for Intel Macs.
+/// Linux on x86-64 and ARM, against glibc (2.34 or later for the worker),
+/// and for Apple silicon; not for Intel Macs, nor for Linux without glibc
+/// (Alpine).
 pub fn runtime_archive() -> Option<String> {
     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", arch @ ("x86_64" | "aarch64")) => format!("{arch}-unknown-linux-gnu"),
+        ("linux", arch @ ("x86_64" | "aarch64")) if !musl() => {
+            format!("{arch}-unknown-linux-gnu")
+        }
         ("macos", "aarch64") => "aarch64-apple-darwin".to_string(),
         _ => return None,
     };
     Some(format!("sessionly-activity-{target}.tar.gz"))
 }
 
+/// Whether this Linux has musl's loader and no glibc's (Alpine): the worker
+/// and ONNX Runtime are glibc programs.
+fn musl() -> bool {
+    let has = |path: &str| Path::new(path).exists();
+    let loader = format!("/lib/ld-musl-{}.so.1", std::env::consts::ARCH);
+    has(&loader) && !has("/lib64/ld-linux-x86-64.so.2") && !has("/lib/ld-linux-aarch64.so.1")
+}
+
+/// Where `download` gets what it installs, and what each must be.
+struct Sources<'a> {
+    /// Where releases are, as `sessionly update` has it.
+    release: String,
+    /// Where the model's files are.
+    model: String,
+    /// The model's files and their SHA-256.
+    model_files: &'a [(&'a str, &'a str)],
+    /// The worker archives' SHA-256, if this build has them; else the release's.
+    runtime_sums: Option<&'a str>,
+}
+
 /// Download the published model, and the worker and ONNX Runtime that
-/// release `version` has for this machine, check each against its
-/// checksums, and install them as `install` does a folder. Returns the
-/// model's name.
+/// release `version` has for this machine, check each against the
+/// checksums this build names, and install them as `install` does a folder.
+/// Returns the model's name.
 ///
 /// The model comes from `MODEL_BASE`, the worker and runtime from where
 /// `sessionly update` gets releases. `SESSIONLY_MODEL_BASE` and
-/// `SESSIONLY_RELEASE_BASE` name other places with the same files and their
-/// `SHA256SUMS` (a mirror, or a folder as `file://`).
+/// `SESSIONLY_RELEASE_BASE` name other places with the same files (a mirror,
+/// or a folder as `file://`): they are checked as these are.
 pub fn download(data_dir: &Path, version: &str) -> Result<String> {
-    let archive = runtime_archive().with_context(|| {
-        format!(
-            "no worker is released for {} on {}; install a folder of your own with --from",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )
-    })?;
     let setting = |name: &str| {
         std::env::var(name)
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_string())
             .filter(|value| !value.is_empty())
     };
-    let release = setting("SESSIONLY_RELEASE_BASE")
-        .unwrap_or_else(|| crate::repo::DEFAULT_RELEASE_BASE.to_string());
-    let model = setting("SESSIONLY_MODEL_BASE").unwrap_or_else(|| MODEL_BASE.to_string());
-    std::fs::create_dir_all(data_dir)?;
-    let work = data_dir.join(format!("activity.download-{}", std::process::id()));
+    let sources = Sources {
+        release: setting("SESSIONLY_RELEASE_BASE")
+            .unwrap_or_else(|| crate::repo::DEFAULT_RELEASE_BASE.to_string()),
+        model: setting("SESSIONLY_MODEL_BASE").unwrap_or_else(|| MODEL_BASE.to_string()),
+        model_files: &MODEL_FILES,
+        runtime_sums: RUNTIME_SUMS,
+    };
+    download_with(data_dir, version, &sources)
+}
+
+fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<String> {
+    let archive = runtime_archive().with_context(|| {
+        format!(
+            "no worker is released for {} on {}{}; install a folder of your own with --from",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            if musl() { " without glibc" } else { "" }
+        )
+    })?;
+    let (release, model) = (&sources.release, &sources.model);
+    crate::paths::create_private_dir(data_dir)?;
+    // One name: what an install that was stopped left behind is cleared by the next.
+    let work = data_dir.join("activity.download");
     let _ = std::fs::remove_dir_all(&work);
-    // For this user alone: what is unpacked here is run.
-    crate::paths::create_private_dir(&work)?;
+    // For this user alone, and made here, not found: what is unpacked in it is run.
+    let mut private = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        private.mode(0o700);
+    }
+    private
+        .create(&work)
+        .with_context(|| format!("could not make {}", work.display()))?;
     let done = (|| -> Result<String> {
-        // The worker and the runtime: this release's, as its SHA256SUMS gives them.
-        let sums_url = crate::repo::checksums_url(&release, version);
-        let sums = crate::upload::fetch_bytes(&sums_url, 1024 * 1024).with_context(|| {
-            format!("could not get the checksums of sessionly {version} from {sums_url}")
-        })?;
-        let want = crate::update::checksum_of(&String::from_utf8_lossy(&sums), &archive)
-            .with_context(|| {
-                format!(
-                    "sessionly {version} has no {archive}: run `sessionly update`, or install a \
-                     folder of your own with --from"
-                )
-            })?;
+        // The worker and the runtime: this release's.
+        let want = match sources.runtime_sums {
+            Some(sums) => crate::update::checksum_of(sums, &archive).with_context(|| {
+                format!("this build of sessionly names no checksum for {archive}")
+            })?,
+            None => {
+                let sums_url = crate::repo::checksums_url(release, version);
+                let sums =
+                    crate::upload::fetch_bytes(&sums_url, 1024 * 1024).with_context(|| {
+                        format!(
+                        "could not get the checksums of sessionly {version} from {sums_url} (is \
+                         {version} a release? `sessionly update` moves to one)"
+                    )
+                    })?;
+                crate::update::checksum_of(&String::from_utf8_lossy(&sums), &archive).with_context(
+                    || {
+                        format!(
+                            "sessionly {version} has no {archive}: run `sessionly update`, or \
+                             install a folder of your own with --from"
+                        )
+                    },
+                )?
+            }
+        };
         let url = format!("{release}/v{version}/{archive}");
+        eprintln!("  the worker and ONNX Runtime: {url}");
         let packed = work.join(&archive);
         let got = crate::upload::fetch_to_file(&url, &packed, MOST_DOWNLOAD)
             .with_context(|| format!("could not download {url}"))?;
@@ -150,6 +237,7 @@ pub fn download(data_dir: &Path, version: &str) -> Result<String> {
             .arg("-C")
             .arg(&work)
             .args([WORKER, LIBRARY])
+            .args(NOTICES)
             .output()
             .context("running tar to unpack the worker")?;
         ensure!(
@@ -157,19 +245,24 @@ pub fn download(data_dir: &Path, version: &str) -> Result<String> {
             "could not unpack {archive}: {}",
             String::from_utf8_lossy(&unpacked.stderr).trim()
         );
-        // The model: its files at the revision named, as its SHA256SUMS there gives them.
-        let sums_url = format!("{model}/SHA256SUMS");
-        let sums = crate::upload::fetch_bytes(&sums_url, 1024 * 1024)
-            .with_context(|| format!("could not get the model's checksums from {sums_url}"))?;
-        let sums = String::from_utf8_lossy(&sums);
-        for file in MODEL_FILES {
-            let want = crate::update::checksum_of(&sums, file)
-                .with_context(|| format!("the model's checksums do not name {file}"))?;
+        // Files, and nothing that points elsewhere: what is installed is what was checked.
+        for file in [WORKER, LIBRARY] {
+            let kind = std::fs::symlink_metadata(work.join(file))
+                .with_context(|| format!("{archive} has no {file}"))?
+                .file_type();
+            ensure!(
+                kind.is_file(),
+                "{file} in {archive} is not a file; nothing was installed"
+            );
+        }
+        // The model: the files this build names, each as it must be.
+        for (file, want) in sources.model_files {
             let url = format!("{model}/{file}");
+            eprintln!("  {file}: {url}");
             let got = crate::upload::fetch_to_file(&url, &work.join(file), MOST_DOWNLOAD)
                 .with_context(|| format!("could not download {url}"))?;
             ensure!(
-                got == want,
+                got == *want,
                 "the download from {url} does not match its checksum; nothing was installed"
             );
         }
@@ -671,6 +764,11 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
                 std::fs::set_permissions(new.join(file), std::fs::Permissions::from_mode(mode))?;
             }
         }
+        // The notices of the worker and the library, where the folder has them.
+        for notice in NOTICES.iter().filter(|notice| from.join(notice).is_file()) {
+            std::fs::copy(from.join(notice), new.join(notice))
+                .with_context(|| format!("{notice} could not be copied"))?;
+        }
         let model = installed(&new).context("policy.json names no model")?;
         // Answers are uploaded under this name, and a server keeps them only under such a one.
         if !is_model_name(&model) {
@@ -954,6 +1052,101 @@ done"#;
         assert_eq!(local.failed, None);
         // Not asked again in this run.
         assert_eq!(local.answers.get("an odd one"), Some(&None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_is_installed_only_as_the_checksums_this_build_names() {
+        use sha2::{Digest, Sha256};
+        let Some(archive) = runtime_archive() else {
+            return;
+        };
+        let sum = |path: &Path| -> String {
+            Sha256::digest(std::fs::read(path).unwrap())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let places = tempfile::tempdir().unwrap();
+        // A worker archive, as a release has it, with its notices.
+        let pack = places.path().join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        let (worker, _) = scripted(
+            "echo '{\"model\":\"m1\"}'\nwhile read -r line; do echo '{\"labels\":[\"git\"],\"confidence\":0.5}'; done",
+            None,
+        );
+        std::fs::copy(worker.path().join(WORKER), pack.join(WORKER)).unwrap();
+        std::fs::write(pack.join(LIBRARY), "").unwrap();
+        for notice in NOTICES {
+            std::fs::write(pack.join(notice), notice).unwrap();
+        }
+        let version = "9.9.9";
+        let release = places.path().join("release");
+        let packed = release.join(format!("v{version}")).join(&archive);
+        std::fs::create_dir_all(packed.parent().unwrap()).unwrap();
+        let tar = |members: &[&str]| {
+            assert!(Command::new("tar")
+                .arg("-czf")
+                .arg(&packed)
+                .arg("-C")
+                .arg(&pack)
+                .args(members)
+                .status()
+                .unwrap()
+                .success());
+        };
+        let all: Vec<&str> = [WORKER, LIBRARY].into_iter().chain(NOTICES).collect();
+        tar(&all);
+        // The model's files, and the checksums a build would name for them.
+        let model = places.path().join("model");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::write(model.join("policy.json"), r#"{"model":"m1"}"#).unwrap();
+        std::fs::write(model.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(model.join("model.onnx"), "weights").unwrap();
+        let pins: Vec<(String, String)> = ["policy.json", "tokenizer.json", "model.onnx"]
+            .iter()
+            .map(|file| (file.to_string(), sum(&model.join(file))))
+            .collect();
+        let pinned: Vec<(&str, &str)> =
+            pins.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+        let runtime = format!("{}  {archive}\n", sum(&packed));
+        let sources = |runtime_sums| Sources {
+            release: format!("file://{}", release.display()),
+            model: format!("file://{}", model.display()),
+            model_files: &pinned,
+            runtime_sums: Some(runtime_sums),
+        };
+
+        let data = places.path().join("data");
+        // What an install that was stopped left behind.
+        std::fs::create_dir_all(data.join("activity.download")).unwrap();
+        std::fs::write(data.join("activity.download/model.onnx"), "half").unwrap();
+        let ok = sources(&runtime);
+        assert_eq!(download_with(&data, version, &ok).unwrap(), "m1");
+        let there = dir(&data);
+        assert!(there.join(WORKER).is_file());
+        assert!(there.join("ONNXRUNTIME-ThirdPartyNotices.txt").is_file());
+        assert!(!data.join("activity.download").exists());
+
+        // An archive that is not the one the build names is not installed;
+        // the model there stays.
+        std::fs::write(pack.join(LIBRARY), "other").unwrap();
+        tar(&all);
+        let err = download_with(&data, version, &ok).unwrap_err().to_string();
+        assert!(err.contains("does not match its checksum"), "{err}");
+        assert_eq!(installed(&there).as_deref(), Some("m1"));
+
+        // Nor one whose worker points elsewhere, checksum or not.
+        std::fs::remove_file(pack.join(WORKER)).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", pack.join(WORKER)).unwrap();
+        tar(&all);
+        let relinked = format!("{}  {archive}\n", sum(&packed));
+        let linked = sources(&relinked);
+        let err = download_with(&data, version, &linked)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is not a file"), "{err}");
+        assert!(!data.join("activity.download").exists());
     }
 
     #[cfg(unix)]

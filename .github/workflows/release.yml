@@ -51,7 +51,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build:
-    needs: version
+    # After the workers: each binary is built with their checksums in it.
+    needs: [version, runtime]
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +80,21 @@ jobs:
       - name: Install the musl C compiler
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: sessionly-activity-*
+          merge-multiple: true
+          path: runtime
+      - name: The workers' checksums, for `sessionly model install`
+        # It installs only the archive whose checksum the binary names
+        # (crates/sessionly/src/activity.rs, RUNTIME_SUMS).
+        run: |
+          {
+            echo 'SESSIONLY_RUNTIME_SHA256<<END_OF_SUMS'
+            (cd runtime && shasum -a 256 sessionly-activity-*.tar.gz)
+            echo 'END_OF_SUMS'
+          } >> "$GITHUB_ENV"
+          (cd runtime && shasum -a 256 sessionly-activity-*.tar.gz)
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: The binary runs
         # The Intel build cannot run on the Apple silicon machine that builds it.
@@ -102,8 +118,9 @@ jobs:
   # The worker that runs the command-activity model on a person's machine,
   # with the ONNX Runtime library it loads: what `sessionly model install`
   # downloads beside the model. Built against glibc, since the runtime is a
-  # glibc library, on the oldest runners there are. ONNX Runtime is not built
-  # here: it is the release Microsoft publishes, checked against its digest.
+  # glibc library, on ubuntu-22.04, so the worker needs glibc 2.34 or later
+  # (the library itself, 2.28). ONNX Runtime is not built here: it is the
+  # release Microsoft publishes, checked against its digest.
   # It has no build for Intel Macs, so neither has this.
   runtime:
     needs: version

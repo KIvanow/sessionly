@@ -3183,7 +3183,7 @@ fn runtime_archive() -> Option<String> {
 
 #[cfg(unix)]
 #[test]
-fn model_install_downloads_the_model_and_this_releases_worker_and_checks_both() {
+fn model_install_installs_nothing_that_is_not_what_this_build_names() {
     use sha2::{Digest, Sha256};
     let Some(archive) = runtime_archive() else {
         return;
@@ -3195,12 +3195,18 @@ fn model_install_downloads_the_model_and_this_releases_worker_and_checks_both() 
             .collect()
     };
     let places = tempfile::tempdir().unwrap();
-    // A release of this version with this machine's worker and runtime.
+    // A release of this version with this machine's worker archive.
     let library = if cfg!(target_os = "macos") {
         "libonnxruntime.dylib"
     } else {
         "libonnxruntime.so"
     };
+    let notices = [
+        "LICENSE",
+        "NOTICE",
+        "ONNXRUNTIME-LICENSE",
+        "ONNXRUNTIME-ThirdPartyNotices.txt",
+    ];
     let pack = places.path().join("pack");
     fs::create_dir_all(&pack).unwrap();
     let worker = pack.join("sessionly-activity");
@@ -3212,6 +3218,9 @@ fn model_install_downloads_the_model_and_this_releases_worker_and_checks_both() 
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(pack.join(library), "").unwrap();
+    for notice in notices {
+        fs::write(pack.join(notice), notice).unwrap();
+    }
     let release = places.path().join("release");
     let version_dir = release.join(format!("v{}", env!("CARGO_PKG_VERSION")));
     fs::create_dir_all(&version_dir).unwrap();
@@ -3221,26 +3230,20 @@ fn model_install_downloads_the_model_and_this_releases_worker_and_checks_both() 
         .arg(&packed)
         .arg("-C")
         .arg(&pack)
-        .args(["sessionly-activity", library])
+        .arg("sessionly-activity")
+        .arg(library)
+        .args(notices)
         .status()
         .unwrap()
         .success());
-    fs::write(
-        version_dir.join("SHA256SUMS"),
-        format!("{}  {archive}\n", sum(&packed)),
-    )
-    .unwrap();
-    // The model's repository: its three files and their checksums.
+    let sums = version_dir.join("SHA256SUMS");
+    fs::write(&sums, format!("{}  {archive}\n", "0".repeat(64))).unwrap();
+    // A model's files: not the published model's.
     let model = places.path().join("model");
     fs::create_dir_all(&model).unwrap();
     fs::write(model.join("policy.json"), r#"{"model":"m1"}"#).unwrap();
     fs::write(model.join("tokenizer.json"), "{}").unwrap();
     fs::write(model.join("model.onnx"), "weights").unwrap();
-    let sums = ["policy.json", "tokenizer.json", "model.onnx"]
-        .iter()
-        .map(|file| format!("{}  {file}\n", sum(&model.join(file))))
-        .collect::<String>();
-    fs::write(model.join("SHA256SUMS"), sums).unwrap();
 
     let home = tempfile::tempdir().unwrap();
     let install = || {
@@ -3256,39 +3259,26 @@ fn model_install_downloads_the_model_and_this_releases_worker_and_checks_both() 
         .args(["model", "install"]);
         cmd.output().unwrap()
     };
-    let out = install();
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stdout(out).contains("Installed m1"));
-    let status = stdout(run(home.path(), &["model"]));
-    assert!(status.contains("Model:  m1"), "{status}");
-    // Nothing of the download is left beside the model.
-    let left: Vec<_> = fs::read_dir(home.path().join("data"))
-        .unwrap()
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("activity."))
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
-
-    // A model file that is not what its checksums say is not installed,
-    // and the one there stays.
-    fs::write(model.join("model.onnx"), "other weights").unwrap();
-    let out = install();
-    assert!(!out.status.success());
-    assert!(
-        stderr(&out).contains("does not match its checksum"),
-        "{}",
-        stderr(&out)
-    );
-    assert!(stdout(run(home.path(), &["model"])).contains("Model:  m1"));
-
+    let refused = |out: Output, why: &str| {
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains(why), "{}", stderr(&out));
+        // Nothing installed, and nothing of the download left.
+        assert!(stdout(run(home.path(), &["model"])).contains("not installed"));
+        let left: Vec<_> = fs::read_dir(home.path().join("data"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("activity"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    };
+    // A worker archive that is not the one the release names.
+    refused(install(), "does not match its checksum");
+    // The archive as named, and a model that is not the published one: the
+    // checksums this build names are what counts, wherever the files are.
+    fs::write(&sums, format!("{}  {archive}\n", sum(&packed))).unwrap();
+    refused(install(), "does not match its checksum");
     // A release without this machine's worker says so.
-    fs::write(version_dir.join("SHA256SUMS"), "").unwrap();
-    let out = install();
-    assert!(!out.status.success());
-    assert!(
-        stderr(&out).contains(&format!("has no {archive}")),
-        "{}",
-        stderr(&out)
-    );
+    fs::write(&sums, "").unwrap();
+    refused(install(), &format!("has no {archive}"));
 }

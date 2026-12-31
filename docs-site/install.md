@@ -8,7 +8,9 @@ nav_order: 2
 Each [release](https://github.com/KIvanow/sessionly/releases) has a binary for Linux (x86_64
 and arm64, statically linked) and macOS (Apple silicon and Intel), as
 `sessionly-<target>.tar.gz`, with their SHA-256 checksums in `SHA256SUMS`. Unpack one and put
-`sessionly` on your `PATH`. Or install it from crates.io, which needs Rust 1.89 or later:
+`sessionly` on your `PATH`. Beside them, `sessionly-activity-<target>.tar.gz` is the worker that
+runs the [command-activity model](command-activity.md), which `sessionly model install`
+downloads itself. Or install it from crates.io, which needs Rust 1.89 or later:
 
 ```sh
 cargo install sessionly                  # from a checkout: cargo install --path crates/sessionly
@@ -94,7 +96,8 @@ approve them again. What it does not do:
   points to is replaced.
 
 `SESSIONLY_RELEASE_BASE` names another place to download from, as for `install --repo`: under
-it, a release is `v<version>/SHA256SUMS` and `v<version>/sessionly-<target>.tar.gz`.
+it, a release is `v<version>/SHA256SUMS` and `v<version>/sessionly-<target>.tar.gz` (and
+`v<version>/sessionly-activity-<target>.tar.gz`, for `model install`).
 `SESSIONLY_RELEASE_LATEST` names another place to ask for the newest version: an address that
 answers with JSON whose `tag_name` is the release's tag. For `update`, either can be a
 `file://` address.

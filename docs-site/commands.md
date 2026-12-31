@@ -87,7 +87,8 @@ These are run by the agents, not by you:
 | `SESSIONLY_OUTCOMES` | `on` or `off`: whether history is read for later reverts and fixes, and the counts uploaded, in place of the saved setting. |
 | `SESSIONLY_COMMANDS` | `on` or `off`: in a cloud session, whether each shell command is sent whole to a server that names what it was doing and does not keep it. Off by default, and never on a person's own machine. See [What commands were doing](command-activity.md#in-a-cloud-session). |
 | `SESSIONLY_NO_AUTO` | Set to anything, the hooks start no automatic sync. |
-| `SESSIONLY_RELEASE_BASE` | Where `update` and `install --repo` download releases from, in place of this project's GitHub releases. |
+| `SESSIONLY_RELEASE_BASE` | Where `update`, `install --repo` and `model install` download releases from, in place of this project's GitHub releases. |
+| `SESSIONLY_MODEL_BASE` | Where `model install` downloads the model's files from, in place of its Hugging Face repository. They must be the files this release names. |
 | `SESSIONLY_RELEASE_LATEST` | Where `update`, and the daily check, ask for the newest version. |
 | `SSL_CERT_FILE` | A file of root certificates (PEM) to trust for the server, in place of the built-in ones. |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code's transcripts are looked for (`projects/` under it), in place of `~/.claude`. The hooks are written to `~/.claude/settings.json` all the same. |
