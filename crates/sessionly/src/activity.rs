@@ -168,21 +168,63 @@ fn source_of(model_files: &[(&str, &str)], archive: &str, worker: &str) -> Strin
     text
 }
 
-/// Whether the model installed in `data_dir` is not the one this build of
-/// sessionly downloads: Some(true) when it is another, None when that
-/// cannot be told (one put in from a folder, or a build that names no
-/// worker checksum of its own and the model's files are the same).
-pub fn outdated(data_dir: &Path) -> Option<bool> {
-    let kept = std::fs::read_to_string(dir(data_dir).join("source")).ok()?;
-    let archive = runtime_archive()?;
-    let model_same = MODEL_FILES
+/// Whether `kept` (an installed model's `source`) names these model files.
+fn same_model(kept: &str, model_files: &[(&str, &str)]) -> bool {
+    model_files
         .iter()
-        .all(|(file, sum)| kept.lines().any(|line| line == format!("{sum}  {file}")));
-    if !model_same {
-        return Some(true);
+        .all(|(file, sum)| kept.lines().any(|line| line == format!("{sum}  {file}")))
+}
+
+/// Whether the model installed in `data_dir` is not the one this build of
+/// sessionly downloads: None when that cannot be told (one put in from a
+/// folder). The worker is not compared: every release packs its own, whose
+/// archive differs from the last however little changed, and an install
+/// brings the release's along.
+pub fn outdated(data_dir: &Path) -> Option<bool> {
+    outdated_with(data_dir, &MODEL_FILES)
+}
+
+fn outdated_with(data_dir: &Path, model_files: &[(&str, &str)]) -> Option<bool> {
+    let kept = std::fs::read_to_string(dir(data_dir).join("source")).ok()?;
+    Some(!same_model(&kept, model_files))
+}
+
+/// Clear what downloads that were stopped left in `data_dir`: a download
+/// folder of a process that is gone, or of the one name earlier builds used.
+fn clear_stopped_downloads(data_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix("activity.download") else {
+            continue;
+        };
+        let running = rest
+            .strip_prefix('-')
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .is_some_and(alive);
+        if !running {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
-    let worker = crate::update::checksum_of(RUNTIME_SUMS?, &archive)?;
-    Some(kept != source_of(&MODEL_FILES, &archive, &worker))
+}
+
+/// Whether a process `pid` is running.
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // Signal 0 only asks; refused (EPERM) is a process of someone else's.
+        let asked = unsafe { libc::kill(pid, 0) };
+        asked == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        pid == std::process::id()
+    }
 }
 
 /// Download the published model, and the worker and ONNX Runtime that
@@ -221,8 +263,9 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Do
     })?;
     let (release, model) = (&sources.release, &sources.model);
     crate::paths::create_private_dir(data_dir)?;
-    // One name: what an install that was stopped left behind is cleared by the next.
-    let work = data_dir.join("activity.download");
+    // Its own folder, while what downloads that were stopped left is cleared.
+    clear_stopped_downloads(data_dir);
+    let work = data_dir.join(format!("activity.download-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     // For this user alone, and made here, not found: what is unpacked in it is run.
     let mut private = std::fs::DirBuilder::new();
@@ -273,11 +316,29 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Do
         };
         let source = source_of(sources.model_files, &archive, &want);
         let there = dir(data_dir);
-        if let Some(model) = installed(&there) {
-            if std::fs::read_to_string(there.join("source")).is_ok_and(|kept| kept == source) {
-                return Ok(Downloaded::Already(model));
+        let present = installed(&there);
+        let kept = present
+            .as_ref()
+            .and(std::fs::read_to_string(there.join("source")).ok());
+        if let (Some(model), Some(kept)) = (&present, &kept) {
+            if *kept == source {
+                return Ok(Downloaded::Already(model.clone()));
             }
         }
+        // The same model as the one installed (a newer release, the same
+        // model): its files are taken from there, checked as a download is.
+        let keep_model = kept
+            .as_deref()
+            .is_some_and(|kept| same_model(kept, sources.model_files));
+        eprintln!(
+            "Downloading the worker that runs the model{}, each checked against the checksums \
+             sessionly {version} names:",
+            if keep_model {
+                " (the model installed is the same, and is kept)"
+            } else {
+                ", and the model (161 MB)"
+            }
+        );
         let url = format!("{release}/v{version}/{archive}");
         eprintln!("  the worker and ONNX Runtime: {url}");
         let packed = work.join(&archive);
@@ -333,14 +394,19 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Do
                 Err(err) => err.to_string(),
             };
             anyhow::bail!(
-                "this machine cannot run the worker (it needs glibc 2.34 or later and \
-                 libstdc++): {why}; nothing was installed"
+                "this machine cannot run the worker (on Linux it needs glibc 2.34 or later): \
+                 {why}; nothing was installed"
             );
         }
         // The model: the files this build names, each as it must be.
         for (file, want) in sources.model_files {
-            let url = format!("{model}/{file}");
-            eprintln!("  {file}: {url}");
+            let url = if keep_model {
+                format!("file://{}", there.join(file).display())
+            } else {
+                let url = format!("{model}/{file}");
+                eprintln!("  {file}: {url}");
+                url
+            };
             let got = crate::upload::fetch_to_file(&url, &work.join(file), MOST_DOWNLOAD)
                 .with_context(|| format!("could not download {url}"))?;
             ensure!(
@@ -350,7 +416,12 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Do
         }
         let model = install(data_dir, &work)?;
         // What it was downloaded as, for telling later whether a newer sessionly names another.
-        std::fs::write(dir(data_dir).join("source"), &source)?;
+        if let Err(err) = std::fs::write(dir(data_dir).join("source"), &source) {
+            eprintln!(
+                "  (installed; what it was downloaded as could not be kept ({err}), so the \
+                 next install downloads it again)"
+            );
+        }
         Ok(Downloaded::Installed(model))
     })();
     let _ = std::fs::remove_dir_all(&work);
@@ -932,7 +1003,7 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
 
 /// Take the model away again. False if there was none.
 pub fn remove(data_dir: &Path) -> Result<bool> {
-    let _ = std::fs::remove_dir_all(data_dir.join("activity.download"));
+    clear_stopped_downloads(data_dir);
     let dir = dir(data_dir);
     if !dir.exists() {
         return Ok(false);
@@ -1205,9 +1276,23 @@ done"#;
         };
 
         let data = places.path().join("data");
-        // What an install that was stopped left behind.
-        std::fs::create_dir_all(data.join("activity.download")).unwrap();
-        std::fs::write(data.join("activity.download/model.onnx"), "half").unwrap();
+        // What installs that were stopped left behind: one of an earlier
+        // build, and one of a process that is gone.
+        for stopped in ["activity.download", "activity.download-4194000"] {
+            std::fs::create_dir_all(data.join(stopped)).unwrap();
+            std::fs::write(data.join(stopped).join("model.onnx"), "half").unwrap();
+        }
+        let leftovers = || {
+            std::fs::read_dir(&data)
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("activity.download")
+                })
+                .count()
+        };
         let ok = sources(&runtime);
         assert!(matches!(
             download_with(&data, version, &ok).unwrap(),
@@ -1218,12 +1303,28 @@ done"#;
         for notice in NOTICES {
             assert!(there.join(notice).is_file(), "{notice}");
         }
-        assert!(!data.join("activity.download").exists());
+        assert_eq!(leftovers(), 0);
+        assert_eq!(outdated_with(&data, &pinned), Some(false));
+        assert_eq!(outdated_with(&data, &[("model.onnx", "0")]), Some(true));
         // The same again: nothing is downloaded.
         assert!(matches!(
             download_with(&data, version, &ok).unwrap(),
             Downloaded::Already(_)
         ));
+        // A newer worker with the same model: the model installed is kept,
+        // not downloaded (it is nowhere to be downloaded from here).
+        std::fs::write(pack.join(LIBRARY), "newer").unwrap();
+        tar(&all);
+        let newer = format!("{}  {archive}\n", sum(&packed));
+        let mut worker_only = sources(&newer);
+        worker_only.model = "file:///nowhere".to_string();
+        assert!(matches!(
+            download_with(&data, version, &worker_only).unwrap(),
+            Downloaded::Installed(_)
+        ));
+        assert_eq!(std::fs::read(there.join(LIBRARY)).unwrap(), b"newer");
+        assert_eq!(std::fs::read(there.join("model.onnx")).unwrap(), b"weights");
+        let ok = sources(&newer);
         // A model file that is not the one the build names is not installed.
         std::fs::write(model.join("model.onnx"), "other weights").unwrap();
         std::fs::remove_file(there.join("source")).unwrap();
@@ -1238,6 +1339,7 @@ done"#;
         let err = download_with(&data, version, &ok).unwrap_err().to_string();
         assert!(err.contains(&format!("{archive} does not match")), "{err}");
         assert_eq!(installed(&there).as_deref(), Some("m1"));
+        assert_eq!(std::fs::read(there.join(LIBRARY)).unwrap(), b"newer");
 
         // Nor one whose worker points elsewhere, checksum or not.
         std::fs::remove_file(pack.join(WORKER)).unwrap();
@@ -1249,7 +1351,7 @@ done"#;
             .unwrap_err()
             .to_string();
         assert!(err.contains("is not a file"), "{err}");
-        assert!(!data.join("activity.download").exists());
+        assert_eq!(leftovers(), 0);
 
         // Nor one this machine cannot run (a glibc too old): found out
         // before the model is downloaded.

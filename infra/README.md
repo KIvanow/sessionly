@@ -348,18 +348,25 @@ keeps the names and never the command.
    [on Hugging Face](https://huggingface.co/sessionly/sessionly-command-activity-v1), at the
    revision `sessionly model install` downloads; the library is in each release's
    `sessionly-activity-x86_64-unknown-linux-gnu.tar.gz` (`aarch64` in place of `x86_64` on an
-   ARM server). Each checked against its checksums:
+   ARM server). Each checked against its checksums; the block stops at the first that is not
+   what it should be:
 
    ```sh
-   mkdir -p /opt/sessionly-activity && cd /opt/sessionly-activity
-   model=https://huggingface.co/sessionly/sessionly-command-activity-v1/resolve/efef535b33317c8483f434cce95ad3c5174f5a58
-   for file in model.onnx tokenizer.json policy.json SHA256SUMS; do curl -fsSLO "$model/$file"; done
-   grep -E ' (model\.onnx|tokenizer\.json|policy\.json)$' SHA256SUMS | sha256sum -c && rm SHA256SUMS
-   release=https://github.com/KIvanow/sessionly/releases/download/vX.Y.Z   # the release you run (one after 0.16.0)
-   archive=sessionly-activity-x86_64-unknown-linux-gnu.tar.gz
-   curl -fsSLO "$release/$archive" && curl -fsSL "$release/SHA256SUMS" | grep " $archive\$" | sha256sum -c
-   tar -xzf "$archive" libonnxruntime.so && rm "$archive"
-   chmod -R a+rX .
+   (
+     set -eu
+     mkdir -p /opt/sessionly-activity && cd /opt/sessionly-activity
+     model=https://huggingface.co/sessionly/sessionly-command-activity-v1/resolve/efef535b33317c8483f434cce95ad3c5174f5a58
+     for file in model.onnx tokenizer.json policy.json SHA256SUMS; do curl -fsSLO "$model/$file"; done
+     grep -E ' (model\.onnx|tokenizer\.json|policy\.json)$' SHA256SUMS | sha256sum -c
+     rm SHA256SUMS
+     release=https://github.com/KIvanow/sessionly/releases/download/vX.Y.Z   # the release you run (one after 0.16.0)
+     archive=sessionly-activity-x86_64-unknown-linux-gnu.tar.gz
+     curl -fsSLO "$release/$archive"
+     curl -fsSL "$release/SHA256SUMS" | grep " $archive\$" | sha256sum -c
+     tar -xzf "$archive" libonnxruntime.so
+     rm "$archive"
+     chmod -R a+rX .
+   )
    ```
 2. Set `SESSIONLY_ACTIVITY_DIR=/opt/sessionly-activity` in `.env`, and run `./update.sh`.
    The server's log then says `What shell commands were doing is named here`, and a ping

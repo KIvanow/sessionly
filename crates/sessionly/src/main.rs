@@ -800,8 +800,8 @@ fn run(command: Command) -> Result<()> {
                         );
                         if activity::outdated(&data_dir) == Some(true) {
                             println!(
-                                "sessionly {} downloads another model or worker than this one: \
-                                 sessionly model install",
+                                "sessionly {} downloads another model than this one: sessionly \
+                                 model install",
                                 env!("CARGO_PKG_VERSION")
                             );
                         }
@@ -821,26 +821,18 @@ fn run(command: Command) -> Result<()> {
                 ModelAction::Install { from } => {
                     let model = match from {
                         Some(from) => activity::install(&data_dir, &from)?,
-                        None => {
-                            if activity::runtime_archive().is_some() {
-                                eprintln!(
-                                    "Downloading the model (161 MB) and the worker that runs \
-                                     it, each checked against the checksums sessionly {} names:",
+                        None => match activity::download(&data_dir, env!("CARGO_PKG_VERSION"))? {
+                            activity::Downloaded::Installed(model) => model,
+                            activity::Downloaded::Already(model) => {
+                                println!(
+                                    "{model} is installed already, as sessionly {} \
+                                         downloads it: nothing to do. To put it in again: \
+                                         sessionly model remove, then sessionly model install.",
                                     env!("CARGO_PKG_VERSION")
                                 );
+                                return Ok(());
                             }
-                            match activity::download(&data_dir, env!("CARGO_PKG_VERSION"))? {
-                                activity::Downloaded::Installed(model) => model,
-                                activity::Downloaded::Already(model) => {
-                                    println!(
-                                        "{model} is installed already, as sessionly {} \
-                                         downloads it: nothing to do.",
-                                        env!("CARGO_PKG_VERSION")
-                                    );
-                                    return Ok(());
-                                }
-                            }
-                        }
+                        },
                     };
                     println!(
                         "Installed {model} in {}.",
