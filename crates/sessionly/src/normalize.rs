@@ -104,6 +104,11 @@ pub fn build_with(
     if blank && !reviewed {
         return Ok(None);
     }
+    // Cursor's hooks never say what a chat is called; its editor knows.
+    if source == crate::paths::CURSOR && session.title.is_none() {
+        session.title = crate::paths::cursor_state_db()
+            .and_then(|db| crate::import_cursor::chat_name(&db, &session.session_id));
+    }
     let runtime = crate::runtime::Seen::of(&events);
     add_local_context(&mut session, facts.as_ref(), runtime.as_ref());
     // After the repository is known: a review's runs are read against it.
@@ -846,6 +851,10 @@ fn files_touched(
 
 fn apply_facts(s: &mut Session, facts: &Facts, sub_ix: &mut HashMap<String, usize>) {
     s.starting_context = facts.starting_context;
+    // The transcript has the latest name; the hooks never say one.
+    if facts.title.is_some() {
+        s.title = facts.title.clone();
+    }
     s.agent_version = facts.version.clone();
     s.entrypoint = facts.entrypoint.clone();
     s.cost = facts.cost.clone();
@@ -1760,6 +1769,43 @@ mod tests {
         assert_eq!(cost_of(), Some(20.0));
         std::fs::remove_file(&transcript).unwrap();
         assert_eq!(cost_of(), Some(20.0), "kept from the saved facts");
+    }
+
+    #[test]
+    fn a_live_session_is_called_what_its_transcript_says_even_after_it_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("t/s1.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let rows = [
+            json!({ "type": "assistant", "timestamp": "2026-11-13T10:00:00Z",
+                    "message": { "id": "m1", "model": "claude-opus-5-5",
+                                 "usage": { "output_tokens": 10 } } }),
+            json!({ "type": "ai-title", "aiTitle": "Fix the login page" }),
+        ];
+        let text: Vec<String> = rows.iter().map(Value::to_string).collect();
+        std::fs::write(&transcript, text.join("\n")).unwrap();
+        let raw = dir.path().join("raw/s1.jsonl");
+        std::fs::create_dir_all(raw.parent().unwrap()).unwrap();
+        // The hooks never say a name.
+        let mut start = event(0, "SessionStart", json!({ "source": "startup" }));
+        start["payload"]["transcript_path"] = json!(transcript);
+        std::fs::write(&raw, format!("{start}\n")).unwrap();
+        let facts_dir = dir.path().join("facts");
+
+        let title = || {
+            build_from_raw(&raw, &facts_dir, "claude-code")
+                .unwrap()
+                .unwrap()
+                .session
+                .title
+        };
+        assert_eq!(title().as_deref(), Some("Fix the login page"));
+        std::fs::remove_file(&transcript).unwrap();
+        assert_eq!(
+            title().as_deref(),
+            Some("Fix the login page"),
+            "kept from the saved facts"
+        );
     }
 
     #[test]

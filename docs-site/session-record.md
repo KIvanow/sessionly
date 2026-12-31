@@ -43,6 +43,17 @@ The record holds metadata and short previews, not full content:
   arguments. The agent writes that field: what is in it is kept only when it has the shape
   of a name (letters, digits, `_ - : .`, at most 100 characters).
 - **Review runs** (`reviews`): see [below](#review-runs).
+- **Title:** what the session is called, where the agent's own files say. `sessionly list`
+  shows it in place of the first prompt, and the dashboard as the session's name. It is text
+  like a preview: an upload at the default `metadata` level leaves it out.
+
+  | Agent | Where the name comes from |
+  |---|---|
+  | Claude Code | The transcript: the name given with `/rename`, else the one Claude Code gave the session. The latest counts. Kept when the transcript is deleted. |
+  | Codex | `session_index.jsonl` in Codex's folder: the thread's latest name. |
+  | Cursor | The editor's database (`User/globalStorage/state.vscdb` in Cursor's settings folder), read without writing to it: the chat's name. Only that one value is read. |
+  | Grok | Its session summary: the generated title. |
+  | OpenCode | The session's title. |
 - Full prompts, file contents and successful command output stay in the raw capture.
 
 The previews and paths are still sensitive: a command can contain a token, a path contains a

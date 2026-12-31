@@ -49,6 +49,25 @@ fn subagent_files(transcript: &Path) -> Vec<PathBuf> {
 }
 
 /// Combined size of the files a session is imported from.
+/// The name Cursor gave a chat, or the one it was renamed to, from the
+/// editor's database (`paths::cursor_state_db`). Nothing when the database or
+/// the chat is not there, or cannot be read: a name is never worth failing a
+/// sync over. Only the one name is read, not the chat it sits beside.
+pub fn chat_name(db: &Path, chat: &str) -> Option<String> {
+    if !db.is_file() {
+        return None;
+    }
+    let conn = crate::import_opencode::open(db).ok()?;
+    let name: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(CAST(value AS TEXT), '$.name') FROM cursorDiskKV WHERE key = ?1",
+            [format!("composerData:{chat}")],
+            |row| row.get(0),
+        )
+        .ok()?;
+    name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 pub fn session_bytes(transcript: &Path) -> u64 {
     std::iter::once(transcript.to_path_buf())
         .chain(subagent_files(transcript))
@@ -714,6 +733,37 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn a_chat_is_called_what_cursors_editor_named_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.vscdb");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+             INSERT INTO cursorDiskKV VALUES
+               ('composerData:named', '{\"name\":\"  Code review for #701 \",\"conversation\":[]}'),
+               ('composerData:blank', '{\"name\":\"\"}'),
+               ('composerData:unnamed', '{\"createdAt\":1}'),
+               ('composerData:broken', 'not json');
+             INSERT INTO cursorDiskKV VALUES
+               ('composerData:as-blob', CAST('{\"name\":\"Kept as bytes\"}' AS BLOB));",
+        )
+        .unwrap();
+        drop(conn);
+        let name = |chat: &str| chat_name(&db, chat);
+        assert_eq!(name("named").as_deref(), Some("Code review for #701"));
+        assert_eq!(name("as-blob").as_deref(), Some("Kept as bytes"));
+        for chat in ["blank", "unnamed", "broken", "not-there"] {
+            assert_eq!(name(chat), None, "{chat}");
+        }
+        assert_eq!(chat_name(&dir.path().join("none.vscdb"), "named"), None);
+        assert_eq!(
+            chat_name(dir.path(), "named"),
+            None,
+            "a folder is no database"
+        );
+    }
 
     #[test]
     fn turns_the_hooks_saw_get_their_times_model_and_tokens() {
