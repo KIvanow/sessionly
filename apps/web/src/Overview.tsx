@@ -4,7 +4,7 @@ import { query } from "./api.ts";
 import { scopeParams, type Pick, type Scope } from "./App.tsx";
 import { DEFAULTS, settingsQuery } from "./comparison.ts";
 import { CostChart } from "./CostChart.tsx";
-import { activeTime, atLeast, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, headlineCost, keptAt, keptOf, linesKept, MIN_SESSIONS, modelName, percent, repoName, revertedAt, rewriteRate, share, toolName, usd } from "./format.ts";
+import { activeTime, atLeast, compact, costRates, count, counted, dateTime, duration, fixedAt, fixedPerThousand, fixesBy, groupCost, headlineCost, keptAt, keptOf, linesKept, MIN_SESSIONS, modelName, percent, repoName, retryCoverage, retryRate, revertedAt, rewriteRate, share, toolName, usd } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { NeedsAttention } from "./NeedsAttention.tsx";
 import { useApi } from "./useApi.ts";
@@ -175,6 +175,10 @@ function Headline({ total }: { total: Totals }) {
           label="Tool calls"
           value={compact(total.tool_calls)}
           note={`${percent(share(total.tool_failures, total.tool_calls))} failed`}
+          aside={total.retry_coverage && {
+            text: `${retryRate(total.unchanged_retries_per_100)} unchanged retries per 100 calls`,
+            why: `Same input after a failure in the same turn by the same agent, with no file change between. Based on ${counted(total.retry_calls, "call")}. ${retryCoverage(total.retry_coverage)}`,
+          }}
         />
         <Tile
           label="Tokens"

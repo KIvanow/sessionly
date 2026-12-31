@@ -881,6 +881,7 @@ export function createApp(ownerDb: Db, options: Options = {}): Hono<Env> {
   api.get("/sessions", async (c) => {
     const query = c.req.query();
     const page = {
+      retries: query.sort === "retries",
       limit: wholeNumber(query.limit, 50, 500, "limit"),
       offset: wholeNumber(query.offset, 0, Number.MAX_SAFE_INTEGER, "offset"),
     };

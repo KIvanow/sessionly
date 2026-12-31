@@ -14,6 +14,7 @@ import {
   type OutcomesBy,
   type RewriteCheckpoint,
   type Session,
+  type SessionDetail,
   type SessionPlace,
   type SessionRow,
   type Totals,
@@ -24,6 +25,7 @@ import type { Principal } from "./auth.ts";
 import type { OrgDb } from "./db.ts";
 import { asKeptVersion } from "./kept-version.ts";
 import { holdPullSessions, matchedBy, spentBy } from "./pulls.ts";
+import { RETRY_TOTALS, retriesPer100, retryColumns, retryCoverage } from "./retries.ts";
 import { SEEN_AT } from "./seen-at.ts";
 import { compareVersions, parseVersion } from "./versions.ts";
 import { GOES_UP, OUTSIDE_REPO, withinRepository } from "./within-repo.ts";
@@ -468,6 +470,7 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
     prompts: counts.prompts ?? 0,
     tool_calls: counts.tool_calls ?? 0,
     tool_failures: counts.tool_failures ?? 0,
+    ...retryColumns(s.source!, payload.session?.tool_calls),
     subagents: counts.subagents ?? 0,
     // A collector that counts an agent's review runs sends the count, 0 too;
     // one that does not read that agent's review commands sends none.
@@ -502,6 +505,8 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const casts: Record<string, string> = {
     models: "::jsonb",
     payload: "::jsonb",
+    retry_breakdown: "::jsonb",
+    retry_reasons: "::jsonb",
     checkpoints: "::jsonb",
     outcomes: "::jsonb",
     review_pulls: "::jsonb",
@@ -511,7 +516,11 @@ export async function storeUpload(db: OrgDb, sent: Upload, uploader: Principal, 
   const updates = names
     .filter((name) => !["org_id", "machine_id", "source", "session_id"].includes(name))
     // As said here, not as the row to insert was kept: that is true already.
-    .map((name) => (name === "paths_checked" ? `${name} = false` : `${name} = EXCLUDED.${name}`));
+    .map((name) => {
+      if (name === "paths_checked") return "paths_checked = false";
+      if (name === "retry_breakdown") return `retry_breakdown = EXCLUDED.retry_breakdown || '{"fresh":true}'::jsonb`;
+      return `${name} = EXCLUDED.${name}`;
+    });
   // The check above read the row a moment ago. If someone else stored this
   // very session in between, it is theirs: the update is skipped, not won by
   // whoever came last. A copy replaces only a copy.
@@ -866,6 +875,7 @@ const TOTAL_COLUMNS = `
   count(*) FILTER (WHERE ${COST_PARTIAL}) AS sessions_with_cost_partial,
   sum(active_ms) AS active_ms, coalesce(sum(active_ms) FILTER (WHERE cost_usd IS NOT NULL AND active_ms > 0), 0) AS active_ms_with_cost,
   coalesce(sum(greatest(cost_usd, 0)) FILTER (WHERE active_ms > 0), 0) AS cost_usd_active, sum(prompts) AS prompts, sum(tool_calls) AS tool_calls,
+  ${RETRY_TOTALS},
   sum(tool_failures) AS tool_failures, sum(files_changed) AS files_changed,
   sum(lines_added) AS lines_added, sum(lines_removed) AS lines_removed,
   sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens,
@@ -1009,6 +1019,9 @@ function totals(row: Record<string, unknown>): Totals {
     prompts: num(row.prompts),
     tool_calls: num(row.tool_calls),
     tool_failures: num(row.tool_failures),
+    unchanged_retries_per_100: retriesPer100(row),
+    retry_calls: num(row.retry_calls),
+    retry_coverage: retryCoverage(row),
     files_changed: num(row.files_changed),
     lines_added: num(row.lines_added),
     lines_removed: num(row.lines_removed),
@@ -1092,7 +1105,7 @@ export async function listSessions(
   db: OrgDb,
   viewer: Principal,
   filters: Filters,
-  page: { limit: number; offset: number },
+  page: { limit: number; offset: number; retries?: boolean },
 ): Promise<{ sessions: SessionRow[]; total: number }> {
   const { sql, params } = where(viewer, filters);
   const rows = await db.query(
@@ -1102,11 +1115,11 @@ export async function listSessions(
               WHERE coalesce(p->'text'->>'preview', '') <> ''
               ORDER BY n LIMIT 1) AS first_prompt,
             started_at, duration_ms, active_ms, cost_usd, cost_source, unpriced_requests, primary_model, prompts,
-            tool_calls, tool_failures, files_changed, lines_added, lines_removed, review_runs, content,
+            tool_calls, tool_failures, unchanged_retries, retry_reasons, files_changed, lines_added, lines_removed, review_runs, content,
             captured_by, rw_files_measured, rw_files_rewritten, rw_lines_added,
             rw_lines_surviving, updated_at
      FROM sessions ${sql}
-     ORDER BY ${SEEN_AT} DESC, session_id
+     ORDER BY ${page.retries ? "unchanged_retries DESC NULLS LAST," : ""} ${SEEN_AT} DESC, session_id, machine_id, source
      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
     [...params, page.limit, page.offset],
   );
@@ -1133,6 +1146,8 @@ export async function listSessions(
       prompts: num(r.prompts),
       tool_calls: num(r.tool_calls),
       tool_failures: num(r.tool_failures),
+      unchanged_retries: numOrNull(r.unchanged_retries),
+      retry_reasons: r.retry_reasons == null ? null : strings(r.retry_reasons) as SessionRow["retry_reasons"],
       files_changed: num(r.files_changed),
       lines_added: num(r.lines_added),
       lines_removed: num(r.lines_removed),
@@ -1158,9 +1173,12 @@ export async function getSession(
   db: OrgDb,
   viewer: Principal,
   key: { machine_id: string; source: string; session_id: string },
-): Promise<{ owner_email: string; updated_at: string; upload: Upload } | null> {
-  const rows = await db.query<{ owner_email: string; updated_at: unknown; payload: unknown; paths_checked: boolean | null }>(
-    `SELECT owner_email, updated_at, payload, paths_checked FROM sessions
+): Promise<SessionDetail | null> {
+  const rows = await db.query<{ owner_email: string; updated_at: unknown; payload: unknown; paths_checked: boolean | null; retries: string | null }>(
+    `SELECT owner_email, updated_at, payload, paths_checked,
+            (retry_breakdown || jsonb_build_object('unchanged', unchanged_retries, 'after_change', retries_after_change,
+                                                    'calls', retry_calls, 'reasons', retry_reasons))::text AS retries
+     FROM sessions
      WHERE org_id = $1 AND machine_id = $2 AND source = $3 AND session_id = $4`,
     [db.orgId, key.machine_id, key.source, key.session_id],
   );
@@ -1169,7 +1187,7 @@ export async function getSession(
   const payload = (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as Upload;
   // One stored before, not yet made what it would be stored as now (`keepWithinRepository` in db.ts), is shown as that.
   const upload = row.paths_checked ? payload : storedNow(payload);
-  return { owner_email: row.owner_email, updated_at: iso(row.updated_at) ?? "", upload };
+  return { owner_email: row.owner_email, updated_at: iso(row.updated_at) ?? "", upload, retries: row.retries ? JSON.parse(row.retries) : null };
 }
 
 /**

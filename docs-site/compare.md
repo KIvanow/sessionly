@@ -55,6 +55,7 @@ usual session did. When the first is outside the middle half of the sessions, it
 |---|---|---|
 | Spend | What the sessions cost, in USD. `~` marks a sum with estimates in it | sessions with a cost figure |
 | Cost per session | That, a session | sessions with a cost figure |
+| Unchanged retries per 100 calls | [Unchanged retries](dashboard.md#retries) across the row per 100 tool calls that could be checked, and the median of each session's rate | sessions with at least one such call |
 | Lines added a session | How large the work was, blank and punctuation lines too. Not a measure of how good it was | every session |
 | Lines kept at 1, 7 or 30 days | Of the tracked lines the agent added, the share still in the files that long after the session ended ([Rewrite rate](rewrite-rate.md#at-1-7-and-30-days)) | sessions measured at that age, with lines |
 | Cost per kept line | What sessions cost over the tracked lines they kept at that age: the cost and the lines of the same sessions | sessions measured at that age, with lines and a cost that covers the whole session |

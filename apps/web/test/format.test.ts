@@ -4,6 +4,16 @@ import { MIN_N } from "@sessionly/schema";
 import * as f from "../src/format.ts";
 import { MIN_PULLS } from "../src/pull.ts";
 
+test("retry rates distinguish a small rate from zero and missing data", () => {
+  assert.equal(f.retryRate(null), "–");
+  assert.equal(f.retryRate(0), "0.00");
+  assert.equal(f.retryRate(0.001), "<0.01");
+  assert.equal(f.retryRate(0.246), "0.25");
+  assert.match(f.retryReason(null), /not counted yet/);
+  assert.match(f.retryReason(["grok_edit"]), /file name/);
+  assert.equal(f.retryCoverage({ uncounted: 4, pending: 1, partial: 2 }), "1 pending, 3 without usable calls, 2 partly counted");
+});
+
 test("numbers and money", () => {
   assert.equal(f.count(1284.4), "1,284");
   assert.equal(f.compact(9_999), "9,999");

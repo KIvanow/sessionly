@@ -1,6 +1,6 @@
-import type { SessionDetail } from "@sessionly/schema";
+import type { RetryCounts, SessionDetail } from "@sessionly/schema";
 import { useId } from "react";
-import { compact, cost, count, counted, activityRows, dateTime, duration, keptAges, laterAges, percent, repoName, sessionCost, share, toolName, toolRows, usd } from "./format.ts";
+import { compact, cost, count, counted, activityRows, dateTime, duration, keptAges, laterAges, percent, repoName, retryReason, sessionCost, share, toolName, toolRows, usd } from "./format.ts";
 import { reviewTarget } from "./pull.ts";
 import { Loader } from "./Loader.tsx";
 import { Tile } from "./Overview.tsx";
@@ -19,6 +19,18 @@ function NotCompletedHead() {
         </span>
       </span>
     </th>
+  );
+}
+
+function Retried({ counts }: { counts?: RetryCounts }) {
+  const why = retryReason(counts?.reasons);
+  return (
+    <td className="num" title={why || undefined}>
+      {counts?.unchanged == null ? "–" : count(counts.unchanged)}
+      {why && counts?.unchanged != null && <span className="under">Partial</span>}
+      {why && <span className="sr-only">{why}</span>}
+      {!!counts?.after_change && <span className="under">{count(counts.after_change)} after a change</span>}
+    </td>
   );
 }
 
@@ -47,8 +59,10 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
       ? ""
       : `; covers ${count(s.cost.prompts_covered)} of ${counted(counts.prompts ?? 0, "prompt")}: only what the hooks saw`;
 
+  const retries = found.data.retries;
   const tools = toolRows(s.tool_calls);
   const activities = activityRows(s.tool_calls);
+  const activityReasons = retries && [...new Set(Object.values(retries.by_activity).flatMap(row => row.reasons))];
   const changed = (s.files ?? []).filter((f) => (f.writes ?? 0) > 0);
   const kept = new Map((rewrite?.files ?? []).map((f) => [f.path, f]));
 
@@ -314,6 +328,16 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
       {tools.length > 0 && (
         <section className="card">
           <h2>Tools</h2>
+          <p className="muted">
+            {retries?.unchanged != null && (
+              <>
+                <strong>{counted(retries.unchanged, "unchanged retry", "unchanged retries")}</strong> and{" "}
+                {count(retries.after_change ?? 0)} after a change. The Retried column counts times the same agent repeated
+                a failed input in the same turn before any file changed. A success ends the chain.{" "}
+              </>
+            )}
+            {retryReason(retries?.reasons)}
+          </p>
           <div className="scroll">
             <table>
               <thead>
@@ -321,6 +345,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                   <th scope="col">Tool</th>
                   <th scope="col" className="num">Calls</th>
                   <th scope="col" className="num">Failed</th>
+                  <th scope="col" className="num">Retried</th>
                   <NotCompletedHead />
                   <th scope="col" className="num">Total time</th>
                 </tr>
@@ -331,6 +356,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                     <th scope="row">{row.tool}</th>
                     <td className="num">{count(row.calls)}</td>
                     <td className="num">{count(row.failed)}</td>
+                    <Retried counts={retries?.by_tool[row.tool]} />
                     <td className="num">{count(row.unfinished)}</td>
                     <td className="num">{duration(row.ms)}</td>
                   </tr>
@@ -349,6 +375,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
             wrong, and not a measurement. A command can be in several rows. {count(activities.named)} of{" "}
             {counted(activities.named + activities.unnamed, "command")} named
             {activities.unnamed > 0 && `; the other ${count(activities.unnamed)} have no answer: the model was not sure of them, did not read them, or was not asked`}.
+            {activities.rows.length > 0 && <> {retryReason(activityReasons)}</>}
           </p>
           {activities.rows.length > 0 && (
             <div className="scroll">
@@ -358,6 +385,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                     <th scope="col">Activity</th>
                     <th scope="col" className="num">Commands</th>
                     <th scope="col" className="num">Failed</th>
+                    <th scope="col" className="num">Retried</th>
                     <th scope="col" className="num">Total time</th>
                   </tr>
                 </thead>
@@ -367,6 +395,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                       <th scope="row">{row.activity}</th>
                       <td className="num">{count(row.commands)}</td>
                       <td className="num">{count(row.failed)}</td>
+                      <Retried counts={retries?.by_activity[row.activity]} />
                       <td className="num">{duration(row.ms)}</td>
                     </tr>
                   ))}

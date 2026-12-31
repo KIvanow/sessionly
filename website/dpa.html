@@ -664,7 +664,9 @@
               added and removed; the folder the session ran in and the repository's folder
               (shortened to <code>~/&hellip;</code> when under the home directory); the permission
               modes used and the paths of the instruction files loaded; models, token counts and
-              cost; the rewrite measurement per file; what a model said each shell command was
+              cost; the rewrite measurement per file; the SHA-256 hash used to count retries
+              of each shell command or other tool input where available. The record also
+              includes what a model said each shell command was
               doing, where one was asked (the names of activities such as <code>test</code> or
               <code>git</code>, how sure it was, and the model's name; not the command); and how
               many later commits reverted, fixed or reworked the agent's lines, and how many of
@@ -777,7 +779,8 @@
               Before upload, file paths are made relative to the repository or to the home
               directory, and the content level is applied. The default level,
               <code>metadata</code>, removes all text from prompts, commands, search patterns,
-              URLs, errors and titles, and all content hashes. Previews and line hashes are each a
+              URLs, errors and titles. It includes a hash of the shell command or other tool
+              input where available to count retries. Previews and line hashes are each a
               separate, deliberate switch on the machine.
             </li>
             <li>

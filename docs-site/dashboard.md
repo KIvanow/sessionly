@@ -89,6 +89,50 @@ to choose:
 
 Someone signed in to more than one organisation in the same browser gets a switch between them.
 
+## Retries
+
+If an agent runs `cargo test`, it fails, and the same agent runs it again in the
+same turn, the second call is a **retry**. It counts even if it succeeds. A success
+ends the chain. Running the command again after that starts fresh.
+
+- An **unchanged retry** has no recorded file change between the failure and the retry.
+- A **retry after a change** follows a call that added or removed lines or a successful
+  file write or edit. For example, the agent may have fixed a test before running it
+  again. If that run also fails, the next retry is measured from that failure.
+
+Sessionly checks each agent and subagent separately. A file change by either can
+affect the next retry. A denied, rejected, interrupted or unfinished call neither
+counts as a retry nor opens or closes a chain. A new turn starts fresh. A retry
+can be reasonable, for example when a service was temporarily unavailable.
+
+For a shell command the text must match exactly, including whitespace. Changing a
+description or timeout makes no difference. For other tools, including MCP tools,
+the whole input must match. A read with a different range is a different input.
+See [what an upload contains](upload-contents.md) for how the collector makes the key.
+
+Open **Sessions** and select **Retries** to bring the most unchanged retries to
+the top. Select it again to return to the newest sessions. In a session, **Tools**
+and **Shell commands** show unchanged retries under **Retried**, with retries after
+a change listed separately. A command with several activity labels contributes to
+each of those rows and only once to the session total.
+
+**Overview** and **[Compare](compare.md)** give unchanged retries per 100 tool calls.
+They divide the total unchanged retries by the number of calls that could be checked,
+then multiply by 100. A partly counted session contributes only those calls. For
+example, 3 unchanged retries across 600 such calls give a rate of 0.50.
+
+A dash means there is no count. After an upgrade the server counts older sessions in
+the background. Until it reaches a session, its retries are pending. Once counted,
+a zero means the calls checked had no retries of that kind.
+
+- Claude Code, Codex and OpenCode support shell and other tools. A missing input or
+  turn identifier can still leave a call out.
+- Grok also supports both, except for file edits where the record keeps only a file name.
+- Cursor does not reliably record failures, so Sessionly leaves its retries unknown.
+- For older collectors the server uses the saved input hash for non-shell tools
+  when available. It cannot check shell commands without a command key. Older
+  metadata uploads may have no usable hashes at all.
+
 ## Needs attention
 
 On the Overview, under the cost per day. It is of the whole period with the filters as they

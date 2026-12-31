@@ -951,6 +951,7 @@ mod tests {
     fn a_whole_command_is_sent_only_when_it_is_put_back_and_its_activity_always() {
         let mut s = local_record();
         s.tool_calls[0].command = Some("cargo test --all # SECRET".into());
+        s.tool_calls[0].retry_key = crate::normalize::command_key("cargo test --all # SECRET");
         s.tool_calls[0].activity = Some(Activity {
             labels: Some(vec!["test".into()]),
             confidence: 0.93,
@@ -959,6 +960,7 @@ mod tests {
         for content in [Content::Metadata, Content::Previews] {
             let sent = redact_at_home(&s, content);
             assert_eq!(sent.tool_calls[0].command, None);
+            assert_eq!(sent.tool_calls[0].retry_key, s.tool_calls[0].retry_key);
             assert_eq!(sent.tool_calls[0].activity, s.tool_calls[0].activity);
         }
         // As records were before: neither is written where there is none.

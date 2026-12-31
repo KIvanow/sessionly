@@ -189,6 +189,11 @@
               name, status, duration and the size of its output, subagents, permission requests;
             </li>
             <li>
+              a retry key for each tool call where available, the SHA-256 hash of the shell
+              command or other tool input. A short or common input can be guessed and checked
+              against the hash.
+            </li>
+            <li>
               what a model said each shell command was doing, where one was asked: the names of
               activities (such as <code>test</code> or <code>git</code>), how sure it was, and the
               model's name. Not the command. The model runs on the machine, if it is installed

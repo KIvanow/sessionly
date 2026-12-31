@@ -442,6 +442,8 @@ struct Part {
     id: String,
     tool: String,
     input: Value,
+    /// The original input, before the import reduces it to a few fields.
+    retry_key: Option<String>,
     /// What a success answers with.
     result: Value,
     at: String,
@@ -454,6 +456,8 @@ struct Part {
 /// One file of an `apply_patch` call.
 struct FileEdit {
     path: String,
+    /// The entire patch section for this file, including context.
+    input: String,
     created: bool,
     /// `+added` and `-removed` lines.
     lines: Vec<String>,
@@ -648,6 +652,7 @@ fn file_parts(id: &str, changes: &Value, cwd: Option<&str>, like: &Part) -> Vec<
                 id: part_id(id, n),
                 tool: if kind == "add" { "Write" } else { "Edit" }.to_string(),
                 input: json!({ "file_path": resolve(path, cwd) }),
+                retry_key: crate::normalize::input_key(&json!({ path: change })),
                 result: edited(&lines, kind == "add"),
                 at: like.at.clone(),
                 turn: like.turn.clone(),
@@ -711,6 +716,7 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
             like.done = finished(item["error"]["message"].as_str().unwrap_or("failed"));
             let name = |key: &str| item[key].as_str().unwrap_or_default();
             like.tool = format!("mcp__{}__{}", name("server"), name("tool"));
+            like.retry_key = crate::normalize::input_key(&item["arguments"]);
             like.input = slim_input(&item["arguments"]);
             like.result = json!({ "_bytes": item["result"].to_string().len() });
             vec![like]
@@ -724,7 +730,9 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
         "CollabAgentToolCall" if item["tool"] == "spawn_agent" => {
             like.done = finished("failed");
             like.tool = "Agent".into();
-            like.input = slim_input(&json!({ "description": item["prompt"] }));
+            let input = json!({ "description": item["prompt"] });
+            like.retry_key = crate::normalize::input_key(&input);
+            like.input = slim_input(&input);
             vec![like]
         }
         _ => Vec::new(),
@@ -991,6 +999,7 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                                 id: id.clone(),
                                 tool: String::new(),
                                 input: Value::Null,
+                                retry_key: None,
                                 result: json!({ "_bytes": 0 }),
                                 at: time_of(&p["started_at_ms"]).unwrap_or(at.to_string()),
                                 turn: p["turn_id"].as_str().map(String::from).or(turn.clone()),
@@ -1021,6 +1030,7 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                             id: id.to_string(),
                             tool: String::new(),
                             input: Value::Null,
+                            retry_key: None,
                             result: Value::Null,
                             at: at.to_string(),
                             turn: turn.clone(),
@@ -1157,11 +1167,13 @@ fn resolve(path: &str, cwd: Option<&str>) -> String {
 /// and removes. A deleted file has none: the patch does not hold its content.
 fn patch_edits(patch: &str, cwd: Option<&str>) -> Vec<FileEdit> {
     let mut edits: Vec<FileEdit> = Vec::new();
-    for line in patch.lines() {
+    for raw in patch.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\r', '\n']);
         if line.starts_with("***") {
             let line = line.trim_end();
             let file = |path: &str, created| FileEdit {
                 path: resolve(path.trim(), cwd),
+                input: String::new(),
                 created,
                 lines: Vec::new(),
             };
@@ -1181,6 +1193,9 @@ fn patch_edits(patch: &str, cwd: Option<&str>) -> Vec<FileEdit> {
             if let Some(edit) = edits.last_mut() {
                 edit.lines.push(line.to_string());
             }
+        }
+        if let Some(edit) = edits.last_mut() {
+            edit.input.push_str(raw);
         }
     }
     edits
@@ -1391,7 +1406,8 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
         }
         None => None,
     };
-    let part = |id: String, tool: String, input: Value, result: Value| Part {
+    let part = |id: String, tool: String, input: Value, result: Value, retry_key| Part {
+        retry_key,
         id,
         tool,
         input,
@@ -1407,13 +1423,22 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
     if edits.is_empty() {
         let (tool, input) = canonical(call);
         let bytes = call.output.as_ref().map_or(0, |(_, text)| text.len());
+        let key = if tool == "Bash" {
+            None // The command is already whole.
+        } else {
+            crate::normalize::input_key(&call.input)
+        };
         return vec![part(
             call.id.clone(),
             tool,
             input,
             json!({ "_bytes": bytes }),
+            key,
         )];
     }
+    // A patch becomes one call per file. Identical keys on those calls
+    // would make a failed patch a retry of itself.
+    let many = edits.len() > 1;
     let edits = edits.into_iter().enumerate();
     edits
         .map(|(n, edit)| {
@@ -1423,6 +1448,13 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
                 tool.to_string(),
                 json!({ "file_path": edit.path }),
                 edited(&edit.lines, edit.created),
+                if many {
+                    crate::normalize::input_key(
+                        &json!({"file_path": edit.path, "patch": edit.input}),
+                    )
+                } else {
+                    crate::normalize::input_key(&call.input)
+                },
             )
         })
         .collect()
@@ -1450,6 +1482,9 @@ fn push_calls(
             "tool_name": part.tool,
             "tool_input": part.input,
         });
+        if let Some(key) = &part.retry_key {
+            base["_retry_key"] = json!(key);
+        }
         if let Some((agent_id, agent_type)) = agent {
             base["agent_id"] = json!(agent_id);
             base["agent_type"] = json!(agent_type);
@@ -2909,6 +2944,15 @@ pub(crate) mod tests {
         assert_eq!(ids.len(), 6, "{ids:?}");
         assert!(ids.iter().all(|id| !id.is_empty()));
         assert!(ids.contains(&"c1") && ids.contains(&"c2"));
+        let session = crate::normalize::from_events(&events, None, CODEX).unwrap();
+        for id in ["c1", "c2"] {
+            let call = session
+                .tool_calls
+                .iter()
+                .find(|c| c.tool_use_id == id)
+                .unwrap();
+            assert_eq!(call.retry_key, crate::normalize::command_key("make"));
+        }
         let mut events = events;
         let start = json!({"hook":"PreToolUse","received_at":ts(2),"payload":{"session_id":MAIN,"turn_id":"t1","tool_use_id":"c1","tool_name":"Bash"}});
         crate::changes::restore_starts(&mut events, &[start]);

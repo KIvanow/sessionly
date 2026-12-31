@@ -1173,7 +1173,10 @@ fn print_settings(config: &config::Config) {
         )
     );
     println!(
-        "Hashes:     {}{}",
+        "Retry keys: SHA-256 hashes of shell commands and other tool inputs are included in uploads"
+    );
+    println!(
+        "Line hashes: {}{}",
         if from_environment.upload_line_hashes {
             "on (hashes of the lines agents added are sent, for pull request reports)"
         } else {

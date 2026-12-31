@@ -18,7 +18,8 @@ There are three forms of a session, each made from the one before:
    commands too). It also stays on the machine.
 3. **[The upload](upload-contents.md)**: what is sent to a server, and only once you connect
    one. Paths are made relative, and by default all text is left out: no prompts, commands,
-   patterns, errors or titles.
+   patterns, errors or titles. Uploads include a [retry key](upload-contents.md) for
+   each call that can be identified, a hash of the command or other tool input.
 
 What a shell command was doing, where [a model on the machine](command-activity.md) said, is
 sent too: what it said (the names of the activities, how sure it was and the model's name), never

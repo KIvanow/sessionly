@@ -182,6 +182,7 @@ button.quiet {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
+thead button.quiet { font: inherit; letter-spacing: inherit; text-transform: inherit; padding: 0; }
 button.quiet:hover:not(:disabled) { background: none; text-decoration-thickness: 2px; }
 
 /* Header: the dark band */
@@ -438,6 +439,7 @@ td.title a { font-weight: 600; }
 td.title a.out { font-weight: 400; text-decoration: none; }
 /* A file's path, whole: it breaks rather than widening the table. */
 th.path { font-family: var(--mono); font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; min-width: 200px; }
+.retry-reason { white-space: normal; width: 13ch; }
 /* On a narrow screen a table scrolls sideways before its wording is squeezed to a letter a line. */
 table.rows td.title { min-width: 200px; }
 /* A row's name stays on one line; the whole of a long one is in its title. */

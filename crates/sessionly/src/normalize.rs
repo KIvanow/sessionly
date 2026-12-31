@@ -681,6 +681,45 @@ fn turn_of(p: &Value) -> Option<String> {
         .map(String::from)
 }
 
+/// Importers keep a reduced input. Hash the original before dropping
+/// fields or shortening strings, without keeping any more of the text.
+pub(crate) fn input_key(input: &Value) -> Option<String> {
+    (!input.is_null()).then(|| sha256_hex(input.to_string().as_bytes()))
+}
+
+pub(crate) fn command_key(command: &str) -> Option<String> {
+    (!command.is_empty()).then(|| sha256_hex(command.as_bytes()))
+}
+
+/// A different rule for matching attempts needs a new field. In particular
+/// neither a command preview nor the JSON around a command is its key.
+fn retry_key(source: &str, tool: &str, p: &Value, input: &Value, hash: &str) -> Option<String> {
+    if source == crate::paths::GROK
+        && matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+    {
+        return None;
+    }
+    if let Some(key) = p.get("_retry_key") {
+        return key
+            .as_str()
+            .filter(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+            .map(String::from);
+    }
+    if crate::activity::SHELL.contains(&tool) {
+        let command = input["command"].as_str()?;
+        // An older OpenCode import may have only the first 500 bytes.
+        if source == crate::paths::OPENCODE && command.ends_with('…') {
+            return None;
+        }
+        return command_key(command);
+    }
+    (!input.is_null()).then(|| hash.to_string())
+}
+
 /// Find or create the tool call a tool event refers to.
 fn tool_call<'a>(
     s: &'a mut Session,
@@ -715,6 +754,7 @@ fn tool_call<'a>(
                 input
             };
             let tool = renamed.or_else(|| text("tool_name")).unwrap_or_default();
+            let input_sha256 = sha256_hex(input.to_string().as_bytes());
             s.tool_calls.push(ToolCall {
                 tool_use_id: id.to_string(),
                 prompt_id: turn_of(p),
@@ -726,7 +766,8 @@ fn tool_call<'a>(
                     .iter()
                     .find_map(|k| input[*k].as_str())
                     .map(String::from),
-                input_sha256: sha256_hex(input.to_string().as_bytes()),
+                retry_key: retry_key(&s.source, &tool, p, input, &input_sha256),
+                input_sha256,
                 input_summary: input_summary(&tool, input),
                 skill: (tool == "Skill")
                     .then(|| input["skill"].as_str().and_then(skill_name))
@@ -950,6 +991,55 @@ mod tests {
             payload[k] = v.clone();
         }
         event(second, hook, payload)
+    }
+
+    #[test]
+    fn retry_keys_use_the_exact_command_or_the_whole_input() {
+        let command = format!("{}  x\n", "a".repeat(600));
+        let input = json!({"command": command, "description": "one"});
+        let read = json!({"file_path": "p", "offset": 1});
+        let events = [
+            tool(1, "PreToolUse", "a", "Bash", input, json!({})),
+            tool(
+                2,
+                "PreToolUse",
+                "b",
+                "Bash",
+                json!({"command": command, "description": "two", "timeout": 12}),
+                json!({}),
+            ),
+            tool(
+                3,
+                "PreToolUse",
+                "c",
+                "Bash",
+                json!({"command": command.trim()}),
+                json!({}),
+            ),
+            tool(4, "PreToolUse", "d", "Read", read.clone(), json!({})),
+            tool(
+                5,
+                "PreToolUse",
+                "e",
+                "Read",
+                json!({"file_path":"p", "offset":2}),
+                json!({}),
+            ),
+            tool(6, "PreToolUse", "f", "Bash", json!({}), json!({})),
+        ];
+        let calls = from_events(&events, None, "claude-code")
+            .unwrap()
+            .tool_calls;
+        assert_eq!(calls[0].retry_key, Some(sha256_hex(command.as_bytes())));
+        assert_eq!(calls[0].retry_key, calls[1].retry_key);
+        assert_ne!(calls[0].input_sha256, calls[1].input_sha256);
+        assert_ne!(calls[0].retry_key, calls[2].retry_key);
+        assert_eq!(
+            calls[3].retry_key,
+            Some(sha256_hex(read.to_string().as_bytes()))
+        );
+        assert_ne!(calls[3].retry_key, calls[4].retry_key);
+        assert_eq!(calls[5].retry_key, None);
     }
 
     #[test]

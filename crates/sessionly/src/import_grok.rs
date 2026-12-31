@@ -422,7 +422,13 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
                 reply.push_str(update["content"]["text"].as_str().unwrap_or_default());
             }
             // What a subagent was told is its parent's call, not the person's prompt.
-            "user_message_chunk" if agent.is_some() => {}
+            "user_message_chunk" if agent.is_some() => {
+                // Keep its turn separate for retries, without adding a prompt
+                // to the session or matching one of the parent's turn ids.
+                prompt_id = update["_meta"]["promptIndex"]
+                    .as_u64()
+                    .map(|index| format!("subagent-p{index}"));
+            }
             "user_message_chunk" => {
                 let index = update["_meta"]["promptIndex"].as_u64().unwrap_or(0);
                 let id = Some(format!("p{index}"));
@@ -571,9 +577,11 @@ fn call_payload(id: &str, call: &Call, agent: Option<&str>) -> Value {
         "tool_name": tool,
         "tool_input": input,
     });
+    if !matches!(tool.as_str(), "Bash" | "Edit" | "Write") {
+        payload["_retry_key"] = json!(crate::normalize::input_key(&call.input));
+    }
     if let Some(agent) = agent {
         payload["agent_id"] = json!(agent);
-        payload["prompt_id"] = Value::Null;
     }
     payload
 }
@@ -859,6 +867,12 @@ pub(crate) mod tests {
             Some("/work/repo/a.rs")
         );
         assert_eq!(s.tool_calls[1].duration_ms, Some(2000));
+        assert_eq!(s.tool_calls[1].retry_key, None);
+        assert_eq!(s.tool_calls[2].retry_key, None);
+        assert_eq!(
+            s.tool_calls[3].retry_key,
+            crate::normalize::command_key("false")
+        );
         assert_eq!(s.tool_calls[3].input_summary.as_deref(), Some("false"));
         assert_eq!(s.tool_calls[3].error.as_deref(), Some("Exit code 1"));
 
@@ -1074,6 +1088,7 @@ pub(crate) mod tests {
             .map(|c| (c.tool.as_str(), c.agent_id.as_deref()))
             .collect();
         assert_eq!(calls, [("spawn_subagent", None), ("Read", Some("r1"))]);
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("subagent-p0"));
         assert_eq!(s.files[0].reads, 1);
 
         let sub = &s.subagents[0];

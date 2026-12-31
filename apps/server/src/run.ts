@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp, type Accounts, type Extension, type Hosting, type Options } from "./app.ts";
 import { PROVIDER_LABELS, PROVIDER_NAMES, providerSettings } from "./auth.ts";
-import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, keepWithinRepository, misset, openDb, readAgentVersions, readCostByDay, readSessionContext, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
+import { count, countHashedLines, DB_COUNTS, keepOutcomesFromPayloads, keepWithinRepository, misset, openDb, readAgentVersions, readCostByDay, readRetries, readSessionContext, runMigrations, type Db, type Migrations, type OrgDb } from "./db.ts";
 import { tidy } from "./limits.ts";
 import { type PullAt, type SessionAt, splitReviews, UNCHARGED, UNSPLIT, unsplitPulls, UNWEIGHED, weighKeptSome } from "./pulls.ts";
 import { activityFrom } from "./activity.ts";
@@ -286,7 +286,8 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
       const unversioned = await left("reading sessions' agent versions", () => readAgentVersions(db));
       const unread = await left("reading MCP and first requests", () => readSessionContext(db));
       const undated = await left("reading what sessions spent on each day", () => readCostByDay(db));
-      if (unchecked || uncounted || unversioned || unread || undated) setTimeout(reading, 10 * 60_000).unref();
+      const retriesPending = await left("counting tool call retries", () => readRetries(db));
+      if (unchecked || uncounted || unversioned || unread || undated || retriesPending) setTimeout(reading, 10 * 60_000).unref();
     })();
   };
   reading();
@@ -314,7 +315,8 @@ export async function runServer(options: RunOptions = {}): Promise<void> {
     if (checking) return;
     checking = true;
     void keepWithinRepository(db)
-      .catch((err) => console.error("taking out files outside sessions' repositories failed:", err))
+      .then(() => readRetries(db))
+      .catch((err) => console.error("checking sessions for outside files and retries failed:", err))
       .finally(() => {
         checking = false;
       });

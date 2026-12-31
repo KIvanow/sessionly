@@ -1272,6 +1272,11 @@ fn push_event(out: &mut Builder, call: &Call, event: ToolEvent, scope: &Scope) {
         "tool_use_id": event.id,
         "tool_name": event.tool,
         "tool_input": event.input,
+        "_retry_key": if is_shell(&call.name) {
+            crate::normalize::command_key(&text_of(&call.input["command"]))
+        } else {
+            crate::normalize::input_key(&call.input)
+        },
     });
     if let Some((agent_id, agent_type)) = scope.agent {
         base["agent_id"] = json!(agent_id);
@@ -2446,6 +2451,11 @@ mod tests {
         assert_eq!(s.counts.lines_added, 2);
         assert_eq!(s.counts.compactions, 1);
         assert_eq!(s.active_ms, 490);
+        let bash = s.tool_calls.iter().find(|c| c.tool == "Bash").unwrap();
+        assert_eq!(
+            bash.retry_key,
+            crate::normalize::command_key("printf 'from-bash\\n' > from-bash.txt")
+        );
         let note = s
             .files
             .iter()
@@ -3449,6 +3459,55 @@ mod tests {
             .unwrap();
         assert!(made.created);
         assert_eq!(s.tool_calls.len(), 2);
+    }
+
+    #[test]
+    fn retry_keys_precede_shortening_commands_and_dropping_read_ranges() {
+        let (_dir, path) = fresh();
+        let conn = write(&path);
+        add_session(&conn, "s", None, "build", "test", 10, json!({}));
+        add_message(&conn, "u", "s", 10, json!({ "role": "user" }));
+        add_part(&conn, "t", "u", "s", 10, text_part("test"));
+        add_message(
+            &conn,
+            "a",
+            "s",
+            20,
+            assistant("u", "ollama/qwen2.5:7b", 0.0, 0, 0),
+        );
+        let long = "x".repeat(600);
+        let inputs = [
+            ("bash", json!({"command": format!("{long}a")})),
+            ("shell", json!({"command": format!("{long}b")})),
+            ("read", json!({"filePath":"a.txt","offset":1})),
+            ("read", json!({"filePath":"a.txt","offset":2})),
+        ];
+        for (i, (name, input)) in inputs.iter().enumerate() {
+            let at = 30 + 20 * i as i64;
+            let id = format!("c{i}");
+            add_part(
+                &conn,
+                &id,
+                "a",
+                "s",
+                at,
+                tool(name, &id, input.clone(), "completed", at),
+            );
+        }
+        drop(conn);
+        let calls = normalized(&path, "s").tool_calls;
+        assert_eq!(
+            calls[0].retry_key,
+            crate::normalize::command_key(&format!("{long}a"))
+        );
+        assert_eq!(
+            calls[2].retry_key,
+            crate::normalize::input_key(&inputs[2].1)
+        );
+        for n in [0, 2] {
+            assert_eq!(calls[n].input_sha256, calls[n + 1].input_sha256);
+            assert_ne!(calls[n].retry_key, calls[n + 1].retry_key);
+        }
     }
 
     #[test]

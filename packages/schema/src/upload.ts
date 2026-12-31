@@ -407,6 +407,12 @@ export interface ToolCall {
    */
   input_sha256?: string;
   /**
+   * SHA-256 of the exact shell command, or of the whole input (JSON)
+   * for other tools. Kept at every content level. Absent where attempts
+   * cannot be told apart, including Grok's file edits.
+   */
+  retry_key?: string | null;
+  /**
    * Short human-readable summary of the input: the command, pattern, URL
    * or description, depending on the tool.
    */
