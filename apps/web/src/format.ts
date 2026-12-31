@@ -9,6 +9,7 @@ const RETRY_REASON: Record<RetryReason, string> = {
   missing_command_key: "Some shell commands have no retry key. Older collectors omit it.",
   missing_input: "Some calls have no input hash.",
   missing_turn: "Some calls have no turn recorded.",
+  patch_part: "These edits were counted with the first file of their patch.",
   no_calls: "No tool calls recorded.",
 };
 

@@ -679,6 +679,11 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
     let id = item["id"].as_str().unwrap_or_default();
     let elapsed = || Some((parse_time(ended)? - parse_time(&like.at)?).num_milliseconds());
     let ms = duration_ms(&item["duration"]).or(elapsed().map(|ms| ms.max(0) as u64));
+    if like.at.is_empty() {
+        // Keep the duration unknown so a paired function can supply
+        // the start. Without a pair only completion is known.
+        like.at = ended.to_string();
+    }
     let end = |how: Outcome| Some((ended.to_string(), how, ms));
     let finished = |error: &str| match status {
         "declined" => end(Outcome::Rejected),
@@ -1019,7 +1024,7 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                                 input: Value::Null,
                                 retry_key: None,
                                 result: json!({ "_bytes": 0 }),
-                                at: item_start(p, at).unwrap_or_else(|| at.to_string()),
+                                at: item_start(p, at).unwrap_or_default(),
                                 turn: p["turn_id"].as_str().map(String::from).or(turn.clone()),
                                 model: model.clone(),
                                 done: None,
@@ -1165,6 +1170,14 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
                 // single line, losing the original quoting or whitespace.
                 if let Some(key) = shell_key(&call.input["command"]) {
                     part.retry_key = Some(key);
+                }
+                if let Some((end, _, ms @ None)) = &mut part.done {
+                    if let (Some(start), Some(stop)) = (parse_time(&call.at), parse_time(end)) {
+                        if start <= stop {
+                            part.at.clone_from(&call.at);
+                            *ms = Some((stop - start).num_milliseconds() as u64);
+                        }
+                    }
                 }
                 if !call.id.is_empty() {
                     part.id.clone_from(&call.id);
@@ -2981,6 +2994,8 @@ pub(crate) mod tests {
                 .find(|c| c.tool_use_id == id)
                 .unwrap();
             assert_eq!(call.retry_key, crate::normalize::command_key("make"));
+            assert_eq!(call.at, parse_time(&ts(if id == "c1" { 2 } else { 4 })));
+            assert_eq!(call.duration_ms, Some(1_000));
         }
         let paired = session
             .tool_calls

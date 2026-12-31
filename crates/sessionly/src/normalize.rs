@@ -518,6 +518,15 @@ pub(crate) fn assemble(
         if matches!(hook, "PostToolUse" | "PostToolUseFailure") {
             if let Some(&i) = p["tool_use_id"].as_str().and_then(|id| tool_ix.get(id)) {
                 let call = &mut s.tool_calls[i];
+                // A hook can rewrite a command between the request and
+                // execution. Prefer the actual command when reported.
+                if s.captured_by == CapturedBy::Hooks
+                    && crate::activity::SHELL.contains(&call.tool.as_str())
+                {
+                    if let Some(key) = p["tool_input"]["command"].as_str().and_then(command_key) {
+                        call.retry_key = Some(key);
+                    }
+                }
                 let duration = p["duration_ms"].as_u64();
                 if i == before || call.at.is_none() {
                     // With only a completion hook, the recorded time is
@@ -1631,6 +1640,44 @@ mod tests {
             from_events(&events, None, "claude-code").unwrap().active_ms,
             10_000
         );
+    }
+
+    #[test]
+    fn shell_retries_follow_the_command_after_a_hook_rewrite() {
+        let start = json!({"command":"make"});
+        let events = [
+            tool(1, "PreToolUse", "a", "Bash", start.clone(), json!({})),
+            tool(
+                2,
+                "PostToolUseFailure",
+                "a",
+                "Bash",
+                json!({"command":"make a"}),
+                json!({}),
+            ),
+            tool(3, "PreToolUse", "b", "Bash", start, json!({})),
+            tool(
+                4,
+                "PostToolUse",
+                "b",
+                "Bash",
+                json!({"command":"make b"}),
+                json!({}),
+            ),
+            tool(5, "PreToolUse", "c", "Bash", Value::Null, json!({})),
+            tool(
+                6,
+                "PostToolUse",
+                "c",
+                "Bash",
+                json!({"command":"make a"}),
+                json!({}),
+            ),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.tool_calls[0].retry_key, command_key("make a"));
+        assert_eq!(s.tool_calls[1].retry_key, command_key("make b"));
+        assert_eq!(s.tool_calls[2].retry_key, command_key("make a"));
     }
 
     #[test]

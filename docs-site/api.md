@@ -54,6 +54,8 @@ curl -H "Authorization: Bearer $SESSIONLY_TOKEN" https://sessionly.example.com/a
   could be checked. The list returns `unchanged_retries` and `retry_reasons`.
   Reasons are null while pending, empty for full coverage, or a list of
   `cursor`, `grok_edit`, `missing_command_key`, `missing_input`, `missing_turn` or `no_calls`.
+  In `by_tool`, `patch_part` means every edit in that row was counted with the
+  first file of a patch under another tool.
 - Summary groups and totals have `retry_calls` and `unchanged_retries_per_100`
   (null without calls). Compare gives `unchanged_retries_per_100` under each group's
   `sessions` using the usual sample thresholds. Both include `retry_coverage` with

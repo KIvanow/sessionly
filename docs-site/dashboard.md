@@ -119,7 +119,9 @@ Open **Sessions** and select **Retries** to bring the most unchanged retries to
 the top. Select it again to return to the newest sessions. In a session, **Tools**
 and **Shell commands** show unchanged retries under **Retried**, with retries after
 a change listed separately. A command with several activity labels contributes to
-each of those rows and only once to the session total.
+each of those rows and only once to the session total. Codex and OpenCode can
+record a patch as several file edits. The retry counts and rate treat them as one
+attempt under the first file's tool. All the file changes still count.
 
 **Overview** and **[Compare](compare.md)** give unchanged retries per 100 tool calls.
 They divide the total unchanged retries by the number of calls that could be checked,

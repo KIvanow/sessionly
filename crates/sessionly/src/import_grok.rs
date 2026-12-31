@@ -361,6 +361,8 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
     let mut prompt_text = String::new();
     let mut prompt_started = 0;
     let mut unindexed = 0;
+    let mut in_prompt = false;
+    let prefix = if agent.is_some() { "subagent-" } else { "" };
 
     // The prompt last pushed and what has been said in answer to it since
     // the last tool call: a review's reply says how many findings it has.
@@ -413,6 +415,7 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
         }
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         if kind != "user_message_chunk" {
+            in_prompt = false;
             if let Some(now) = flush_prompt(out, &prompt_id, &mut prompt_text, prompt_started) {
                 flush_reply(&mut thread.said, &mut asked, &mut reply);
                 asked = Some(now);
@@ -422,23 +425,22 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
             "agent_message_chunk" => {
                 reply.push_str(update["content"]["text"].as_str().unwrap_or_default());
             }
-            // What a subagent was told is its parent's call, not the person's prompt.
-            "user_message_chunk" if agent.is_some() => {
-                // Keep its turn separate for retries, without adding a prompt
-                // to the session or matching one of the parent's turn ids.
-                prompt_id = update["_meta"]["promptIndex"]
-                    .as_u64()
-                    .map(|index| format!("subagent-p{index}"));
-            }
             "user_message_chunk" => {
                 let id = match update["_meta"]["promptIndex"].as_u64() {
-                    Some(index) => Some(format!("p{index}")),
-                    None if !prompt_text.is_empty() => prompt_id.clone(),
+                    Some(index) => Some(format!("{prefix}p{index}")),
+                    None if in_prompt => prompt_id.clone(),
                     None => {
                         unindexed += 1;
-                        Some(format!("unindexed-{unindexed}"))
+                        Some(format!("{prefix}unindexed-{unindexed}"))
                     }
                 };
+                in_prompt = true;
+                // The subagent's assignment is part of the parent's
+                // tool call. Keep its turn without adding a user prompt.
+                if agent.is_some() {
+                    prompt_id = id;
+                    return;
+                }
                 if id != prompt_id {
                     if let Some(now) =
                         flush_prompt(out, &prompt_id, &mut prompt_text, prompt_started)
@@ -1114,6 +1116,40 @@ pub(crate) mod tests {
             facts.unwrap().starting_context,
             Some(crate::session::StartingContext::first(23, 7))
         );
+    }
+
+    #[test]
+    fn subagent_prompt_chunks_keep_their_turn_with_or_without_an_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, child) = reviewed(dir.path());
+        let mut f = fs::OpenOptions::new().append(true).open(&child).unwrap();
+        for (i, event) in [
+            json!({"sessionUpdate":"user_message_chunk","_meta":{"promptIndex":1}}),
+            json!({"sessionUpdate":"user_message_chunk"}),
+            tool("k2", "read_file"),
+            json!({"sessionUpdate":"user_message_chunk"}),
+            tool("k3", "read_file"),
+            tool("k4", "read_file"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writeln!(f, "{}", update(1_794_213_000 + i as i64, event)).unwrap();
+        }
+        let (events, facts) = session(&parent, &[child]).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), GROK).unwrap();
+        let turn = |id| {
+            s.tool_calls
+                .iter()
+                .find(|call| call.tool_use_id == id)
+                .unwrap()
+                .prompt_id
+                .as_deref()
+        };
+        assert_eq!(turn("k2"), Some("subagent-p1"));
+        assert!(turn("k3").is_some());
+        assert_ne!(turn("k2"), turn("k3"));
+        assert_eq!(turn("k3"), turn("k4"));
     }
 
     #[test]

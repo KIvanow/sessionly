@@ -87,6 +87,7 @@ export function countRetries(source: string, calls: readonly ToolCall[] = []): S
       if (chain && call.status === "failed") failed.set(chain, changes);
       continue;
     }
+    if (extra.has(call)) continue;
     const rows = [total, bucket(tools, tool)];
     const labels = call.activity?.labels;
     if (shell(tool) && Array.isArray(labels)) {
@@ -106,6 +107,10 @@ export function countRetries(source: string, calls: readonly ToolCall[] = []): S
         else row.after_change++;
       }
     }
+  }
+  // A mixed patch can be the only appearance of a tool in the table.
+  for (const part of extra) {
+    if (part.tool && !tools.has(part.tool)) tools.set(part.tool, { ...empty(), reasons: ["patch_part"] });
   }
   return { ...total, by_tool: Object.fromEntries(tools), by_activity: Object.fromEntries(activities) };
 }

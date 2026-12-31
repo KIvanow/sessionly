@@ -7,7 +7,7 @@ import { after, before, test } from "node:test";
 import { MIN_N, type Compare, type SessionDetail, type SessionList, type Summary, type ToolCall } from "@sessionly/schema";
 import { createApp } from "../src/app.ts";
 import { migrationAt, openDb, readRetries, type Db } from "../src/db.ts";
-import { countRetries } from "../src/retries.ts";
+import { countRetries, retriesPer100 } from "../src/retries.ts";
 import { testDb, testDbUrl, tokenFor } from "./helpers.ts";
 
 const key = "a".repeat(64);
@@ -58,6 +58,14 @@ test("one patch attempt can have multiple file edits, with or without a duration
       edit("ok", "b:0", 20, duration), edit("ok", "b:1", 20 + duration),
     ]);
     assert.deepEqual([open.unchanged, open.after_change], [1, 0]);
+    for (const counts of [result, open]) {
+      assert.equal(counts.calls, 2);
+      assert.equal(retriesPer100({ retry_calls: counts.calls, unchanged_retries: counts.unchanged }), 50);
+    }
+    const mixed = countRetries("codex", [patch[0]!, { ...patch[1]!, tool: "Edit" }]);
+    assert.deepEqual(mixed.by_tool.Edit, { calls: 0, unchanged: null, after_change: null, reasons: ["patch_part"] });
+    assert.equal(mixed.by_tool.Write!.calls, 1);
+    assert.deepEqual(mixed.reasons, []);
   }
   // An ID suffix on its own does not make two calls one patch.
   assert.equal(countRetries("codex", [edit("failed", "a", 0), edit("ok", "a#2", 1)]).unchanged, 1);

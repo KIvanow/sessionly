@@ -271,9 +271,11 @@ fn read_file(
             && row["turnOrigin"].is_null()
             && row["isMeta"] != true
             && row["isCompactSummary"] != true
-            && text_of(&row["message"]["content"])
-                .trim_start()
-                .starts_with("<command-name>");
+            && {
+                let text = text_of(&row["message"]["content"]);
+                let start = text.trim_start();
+                start.starts_with("<command-name>") || start.starts_with("<command-message>")
+            };
         if agent.is_some() || asked.is_none() || command {
             if let Some(id) = row["promptId"].as_str() {
                 prompt_id = Some(id.to_string());
@@ -1799,12 +1801,17 @@ mod tests {
                     json!({}),
                 ),
                 tool_use(6, "t2", "Bash", json!({"command":"make"})),
+                result(7, "t2", json!({}), json!({})),
+                json!({"type":"system","subtype":"turn_duration","timestamp":ts(8)}),
+                user(9, "p3", json!("<command-message>security-review</command-message>\n<command-name>/security-review</command-name>"),json!({})),
+                tool_use(10, "t3", "Bash", json!({"command":"make"})),
             ],
         );
         let events = events_from_transcript(&path).unwrap();
         let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
         assert_eq!(s.tool_calls[0].prompt_id.as_deref(), Some("p1"));
         assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("p2"));
+        assert_eq!(s.tool_calls[2].prompt_id.as_deref(), Some("p3"));
     }
 
     #[test]

@@ -1380,10 +1380,9 @@ pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
                     }
                     Some("PostToolUse" | "PostToolUseFailure") => {
                         ends.insert(id.to_owned());
-                        if record["changes"].is_array() {
-                            if let Some(at) = event_time(&record) {
-                                completed_at.insert(id.to_owned(), at);
-                            }
+                        // A cached diff can survive an end with no changes of its own.
+                        if let Some(at) = event_time(&record) {
+                            completed_at.insert(id.to_owned(), at);
                         }
                     }
                     _ => {}
@@ -3855,11 +3854,11 @@ mod tests {
         assert!(seen_in([&path].into_iter()).changes.contains_key("a"));
         let mut end = a.clone();
         end["hook"] = json!("PostToolUse");
+        end["received_at"] = json!("2026-11-10T00:00:04Z");
         crate::capture::append(&path, format!("{end}\n").as_bytes()).unwrap();
-        assert!(
-            seen_in([&path].into_iter()).changes.contains_key("a"),
-            "lost sidecar"
-        );
+        let seen = seen_in([&path].into_iter());
+        assert!(seen.changes.contains_key("a"), "lost sidecar");
+        assert_eq!(seen.completed_at["a"], event_time(&end).unwrap());
     }
     #[test]
     fn a_script_writing_a_different_path_does_not_match() {

@@ -538,7 +538,7 @@ export interface VersionTimeline {
 }
 
 /** Why a call could not be checked for retries. */
-export type RetryReason = "cursor" | "grok_edit" | "missing_command_key" | "missing_input" | "missing_turn" | "no_calls";
+export type RetryReason = "cursor" | "grok_edit" | "missing_command_key" | "missing_input" | "missing_turn" | "patch_part" | "no_calls";
 
 export interface RetryCounts {
   /** Both counts are null when no call could be checked. */
