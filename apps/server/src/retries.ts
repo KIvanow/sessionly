@@ -20,31 +20,24 @@ function identity(source: string, call: ToolCall, tool: string): { key: string }
 
 /**
  * A retry is decided when a call starts. Its outcome and file changes
- * take effect when it finishes. Calls arrive in start order, so only
- * overlapping groups need sorting. Equal times retain the recorded order.
- * Missing or decreasing timestamps end a group. Without duration, use
- * the call's position as both its start and finish.
+ * take effect when it finishes. Keep untimed calls in recorded order
+ * just before the next known start (or at the end), without forcing
+ * overlapping calls to finish. Stable sorting preserves ties.
  */
-function* events(calls: readonly ToolCall[]) {
+function events(calls: readonly ToolCall[]) {
   type Event = { call: ToolCall; at: number; finish: boolean };
-  const group: Event[] = [];
-  let last = -Infinity;
-  let end = -Infinity;
-  for (const call of calls) {
+  const ordered: Event[] = [];
+  let next = Infinity;
+  for (let i = calls.length - 1; i >= 0; i--) {
+    const call = calls[i];
     if (!call || typeof call !== "object") continue;
     const at = call.at ? Date.parse(call.at) : NaN;
-    if (group.length && !(at >= last && at < end)) {
-      if (group.length > 2) group.sort((a, b) => a.at - b.at);
-      yield* group;
-      group.length = 0;
-      end = -Infinity;
-    }
-    const until = at + (call.duration_ms ?? 0);
-    group.push({ call, at, finish: false }, { call, at: until, finish: true });
-    last = at;
-    end = Math.max(end, until);
+    const timed = Number.isFinite(at);
+    if (timed) next = at;
+    const end = timed ? at + (call.duration_ms ?? 0) : next;
+    ordered.push({ call, at: end, finish: true }, { call, at: next, finish: false });
   }
-  yield* group.sort((a, b) => a.at - b.at);
+  return ordered.reverse().sort((a, b) => a.at - b.at);
 }
 
 export function countRetries(source: string, calls: readonly ToolCall[] = []): SessionRetries {

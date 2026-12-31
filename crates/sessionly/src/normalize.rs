@@ -260,6 +260,7 @@ pub(crate) fn assemble(
     // Turns interrupted and not taken up again since: a stop that names one
     // later is a background task's, not its.
     let mut cut: HashSet<String> = HashSet::new();
+    let mut active_claude_prompt = None;
 
     for record in events {
         let p = &record["payload"];
@@ -301,6 +302,7 @@ pub(crate) fn assemble(
 
         let hook = record["hook"].as_str().unwrap_or_default();
         reviews.event(source, hook, p, at);
+        let before = s.tool_calls.len();
         let worked = p["tool_use_id"].is_string() || matches!(hook, "Stop" | "StopFailure");
         if let Some(at) = at.filter(|_| worked) {
             let call = p["tool_use_id"].as_str().map(String::from);
@@ -337,8 +339,14 @@ pub(crate) fn assemble(
                     s.captured_from_start = true;
                 }
             }
-            "SessionEnd" => s.end_reason = text("reason"),
+            "SessionEnd" => {
+                active_claude_prompt = None;
+                s.end_reason = text("reason");
+            }
             "UserPromptSubmit" => {
+                if source == crate::paths::CLAUDE_CODE && s.captured_by == CapturedBy::Hooks {
+                    active_claude_prompt = p["prompt_id"].as_str().filter(|id| !id.is_empty());
+                }
                 if let Some(id) = turn_of(p) {
                     cut.remove(&id);
                 }
@@ -359,6 +367,7 @@ pub(crate) fn assemble(
                 if id.as_ref().is_some_and(|id| cut.contains(id)) {
                     continue;
                 }
+                active_claude_prompt = None;
                 // A turn can stop more than once (a stop hook can make the agent
                 // continue); the latest stop is when it really ended.
                 // One taken up again keeps the end it had: a stop since ends
@@ -437,6 +446,9 @@ pub(crate) fn assemble(
                         interrupts.extend(at.map(|at| (id.clone(), at)));
                         cut.insert(id);
                     }
+                    if interrupted && own {
+                        active_claude_prompt = None;
+                    }
                     call.status = if interrupted {
                         ToolStatus::Interrupted
                     } else {
@@ -494,6 +506,23 @@ pub(crate) fn assemble(
                 }
             }
             _ => {}
+        }
+        // Claude Code hooks can adopt a task notification's ID while
+        // still answering the current prompt. Keep real prompt IDs intact.
+        if let Some(active) = active_claude_prompt {
+            for call in &mut s.tool_calls[before..] {
+                let Some(id) = call.prompt_id.as_deref() else {
+                    continue;
+                };
+                if id != active
+                    && !s
+                        .prompts
+                        .iter()
+                        .any(|prompt| prompt.prompt_id.as_deref() == Some(id))
+                {
+                    call.prompt_id = Some(active.to_string());
+                }
+            }
         }
     }
     if s.session_id.is_empty() {
@@ -722,10 +751,6 @@ fn retry_key(source: &str, tool: &str, p: &Value, input: &Value, hash: &str) -> 
     }
     if crate::activity::SHELL.contains(&tool) {
         let command = input["command"].as_str()?;
-        // An older OpenCode import may have only the first 500 bytes.
-        if source == crate::paths::OPENCODE && command.ends_with('…') {
-            return None;
-        }
         return command_key(command);
     }
     (!hash.is_empty()).then(|| hash.to_string())
@@ -768,9 +793,15 @@ fn tool_call<'a>(
             // Older imports may outlive their source. A reduced input
             // such as a read's path cannot recover the original range.
             // Leave no fallback hash on previews in this case either.
+            // Older Codex and OpenCode imports can also have flattened
+            // shell argument lists. Their display text is not an exact key.
             let reduced = s.captured_by == CapturedBy::Transcript
                 && s.source != crate::paths::CLAUDE_CODE
-                && !crate::activity::SHELL.contains(&tool.as_str())
+                && (!crate::activity::SHELL.contains(&tool.as_str())
+                    || matches!(
+                        s.source.as_str(),
+                        crate::paths::CODEX | crate::paths::OPENCODE
+                    ))
                 && !p["_retry_key"].is_string();
             let input_sha256 = if input.is_null() || reduced {
                 String::new()
@@ -788,7 +819,11 @@ fn tool_call<'a>(
                     .iter()
                     .find_map(|k| input[*k].as_str())
                     .map(String::from),
-                retry_key: retry_key(&s.source, &tool, p, input, &input_sha256),
+                retry_key: if reduced {
+                    None
+                } else {
+                    retry_key(&s.source, &tool, p, input, &input_sha256)
+                },
                 input_sha256,
                 input_summary: input_summary(&tool, input),
                 skill: (tool == "Skill")
@@ -1082,6 +1117,27 @@ mod tests {
         {
             assert!(call.retry_key.is_none());
             assert!(call.input_sha256.is_empty());
+        }
+    }
+
+    #[test]
+    fn joined_arguments_in_older_imports_cannot_recover_the_command() {
+        let mut old = tool(
+            1,
+            "PreToolUse",
+            "a",
+            "Bash",
+            json!({"command":"cat a b"}),
+            json!({}),
+        );
+        old["origin"] = json!("transcript");
+        for source in [crate::paths::CODEX, crate::paths::OPENCODE] {
+            let session = from_events(std::slice::from_ref(&old), None, source).unwrap();
+            assert!(session.tool_calls[0].retry_key.is_none());
+            assert_eq!(
+                session.tool_calls[0].input_summary.as_deref(),
+                Some("cat a b")
+            );
         }
     }
 
@@ -1531,6 +1587,37 @@ mod tests {
             from_events(&events, None, "claude-code").unwrap().active_ms,
             10_000
         );
+    }
+
+    #[test]
+    fn task_notifications_in_an_open_claude_turn_keep_the_prompt() {
+        let run = |t, id, prompt| {
+            tool(
+                t,
+                "PreToolUse",
+                id,
+                "Bash",
+                json!({"command":"make"}),
+                json!({"prompt_id":prompt}),
+            )
+        };
+        let events = [
+            event(1, "UserPromptSubmit", json!({"prompt_id":"p1"})),
+            run(2, "a", "p1"),
+            run(3, "b", "n1"),
+            event(4, "Stop", json!({"prompt_id":"n1"})),
+            run(5, "c", "n2"),
+            event(6, "UserPromptSubmit", json!({"prompt_id":"p2"})),
+            run(7, "d", "p1"),
+            run(8, "e", "n3"),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        let turns: Vec<_> = s
+            .tool_calls
+            .iter()
+            .map(|c| c.prompt_id.as_deref().unwrap())
+            .collect();
+        assert_eq!(turns, ["p1", "p1", "n2", "p1", "p2"]);
     }
 
     #[test]

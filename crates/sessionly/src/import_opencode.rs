@@ -1264,6 +1264,7 @@ struct ToolEvent {
     id: String,
     tool: String,
     input: Value,
+    retry_key: Option<String>,
     response: Option<Value>,
     changes: Option<Value>,
 }
@@ -1274,15 +1275,7 @@ fn push_event(out: &mut Builder, call: &Call, event: ToolEvent, scope: &Scope) {
         "tool_use_id": event.id,
         "tool_name": event.tool,
         "tool_input": event.input,
-        "_retry_key": if is_shell(&call.name) {
-            match &call.input["command"] {
-                Value::Array(words) => crate::normalize::argv_key(words),
-                Value::String(text) => crate::normalize::command_key(text),
-                _ => None,
-            }
-        } else {
-            crate::normalize::input_key(&call.input)
-        },
+        "_retry_key": event.retry_key,
     });
     if let Some((agent_id, agent_type)) = scope.agent {
         base["agent_id"] = json!(agent_id);
@@ -1369,6 +1362,15 @@ fn emit_calls(
             model: model.or(scope.model),
             ..*scope
         };
+        let retry_key = if is_shell(&call.name) {
+            match &call.input["command"] {
+                Value::Array(words) => crate::normalize::argv_key(words),
+                Value::String(text) => crate::normalize::command_key(text),
+                _ => None,
+            }
+        } else {
+            crate::normalize::input_key(&call.input)
+        };
         if call.status == CallStatus::Ok && !owned[index].is_empty() {
             let many = owned[index].len() > 1;
             for (nth, (diff_index, file)) in owned[index].iter().enumerate() {
@@ -1383,6 +1385,7 @@ fn emit_calls(
                 // long it took are said once, with the first.
                 let mut part = call.clone();
                 if nth > 0 {
+                    part.start = part.end.unwrap_or(part.start);
                     part.end = Some(part.start);
                     part.output_bytes = 0;
                 }
@@ -1394,6 +1397,7 @@ fn emit_calls(
                         id,
                         tool: file_tool_name(&call.name, diff.created).to_string(),
                         input: json!({ "file_path": file }),
+                        retry_key: crate::import::patch_key(retry_key.as_deref(), nth),
                         response: Some(patch_result(diff, bytes)),
                         changes: None,
                     },
@@ -1422,6 +1426,7 @@ fn emit_calls(
                 id: scoped_id(&call.id, scope.agent),
                 tool,
                 input,
+                retry_key,
                 response: Some(json!({ "_bytes": call.output_bytes })),
                 changes: changes.map(Value::Array),
             },
@@ -1454,6 +1459,7 @@ fn emit_calls(
                 id,
                 tool: tool.to_string(),
                 input: json!({ "file_path": absolute(&diff.file, cwd) }),
+                retry_key: None,
                 response: Some(patch_result(diff, None)),
                 changes: None,
             },
@@ -3630,6 +3636,13 @@ mod tests {
         assert_eq!(tools, ["Write", "Write", "Read"]);
         let durations: Vec<_> = s.tool_calls.iter().map(|c| c.duration_ms).collect();
         assert_eq!(durations, [Some(10), Some(0), Some(10)]);
+        assert_eq!(s.tool_calls[1].at, at(30));
+        assert_eq!(
+            s.tool_calls[0].retry_key,
+            crate::normalize::input_key(&json!({ "patchText": "*** Begin Patch" }))
+        );
+        assert!(s.tool_calls[1].retry_key.is_some());
+        assert_ne!(s.tool_calls[0].retry_key, s.tool_calls[1].retry_key);
     }
 
     #[test]

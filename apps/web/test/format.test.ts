@@ -11,6 +11,7 @@ test("retry rates distinguish a small rate from zero and missing data", () => {
   assert.equal(f.retryRate(0.246), "0.25");
   assert.match(f.retryReason(null), /not counted yet/);
   assert.match(f.retryReason(["grok_edit"]), /file name/);
+  assert.match(f.retryReason(["missing_command_key"]), /no retry key/);
   assert.equal(f.retryCoverage({ uncounted: 4, pending: 1, partial: 2 }), "1 pending, 3 without usable calls, 2 partly counted");
 });
 

@@ -195,6 +195,18 @@ pub(crate) fn edit_result(old: &str, new: &str, created: bool) -> Value {
     result
 }
 
+/// The first part is the original call. Later parts need distinct keys
+/// so a failed multi-file patch cannot match itself. Include the whole
+/// input in every key, hashing even a large patch only once.
+pub(crate) fn patch_key(key: Option<&str>, part: usize) -> Option<String> {
+    let key = key?;
+    if part == 0 {
+        Some(key.to_string())
+    } else {
+        crate::normalize::input_key(&json!({"patch_sha256": key, "part": part}))
+    }
+}
+
 /// Long strings in a tool's input, cut down: the import keeps what was asked
 /// for, not whole files.
 pub(crate) fn slim_input(input: &Value) -> Value {

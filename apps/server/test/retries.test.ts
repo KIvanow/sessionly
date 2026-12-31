@@ -32,6 +32,9 @@ test("parallel attempts only see finished failures, successes and edits", () => 
   const overlap = timed(ok, 1, 1);
   const edit = timed(call("ok", { tool: "Edit", retry_key: other }), 3, 5);
   assert.equal(countRetries("codex", [slow, overlap]).unchanged, 0);
+  const untimed = call("denied", { tool: "Read", agent_id: "child", at: null });
+  assert.equal(countRetries("codex", [slow, untimed, overlap]).unchanged, 0);
+  assert.equal(countRetries("codex", [slow, untimed, timed(ok, 10, 1)]).unchanged, 1);
   assert.equal(countRetries("codex", [slow, overlap, timed(ok, 10, 1)]).unchanged, 1);
   assert.equal(countRetries("codex", [slow, edit, timed(ok, 11, 1)]).unchanged, 1);
   assert.equal(countRetries("codex", [timed(failed, 0, 2), edit, timed(ok, 5, 5)]).unchanged, 1);
