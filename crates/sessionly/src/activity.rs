@@ -150,8 +150,9 @@ struct Sources<'a> {
 /// What `download` did.
 #[derive(Debug)]
 pub enum Downloaded {
-    /// Installed this model.
-    Installed(String),
+    /// Installed this model; `kept` when its files were the ones installed
+    /// already (only the worker is new), so what it said of commands stands.
+    Installed { model: String, kept: bool },
     /// This model, with the same files, was installed already.
     Already(String),
 }
@@ -189,15 +190,20 @@ fn outdated_with(data_dir: &Path, model_files: &[(&str, &str)]) -> Option<bool> 
     Some(!same_model(&kept, model_files))
 }
 
-/// Clear what downloads that were stopped left in `data_dir`: a download
-/// folder of a process that is gone, or of the one name earlier builds used.
+/// Clear what installs that were stopped left in `data_dir`: a download
+/// folder, or a model being put in place (`activity.new-<pid>`), of a
+/// process that is gone, or of the one name earlier builds used. Not a model
+/// moved aside (`activity.old-…`): one that could not be put back is there.
 fn clear_stopped_downloads(data_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(data_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(rest) = name.strip_prefix("activity.download") else {
+        let Some(rest) = ["activity.download", "activity.new"]
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix))
+        else {
             continue;
         };
         let running = rest
@@ -210,8 +216,24 @@ fn clear_stopped_downloads(data_dir: &Path) {
     }
 }
 
+/// Readable only by whoever this is, as everything else kept here.
+fn private_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// Whether a process `pid` is running.
 fn alive(pid: u32) -> bool {
+    // 0 is no process (to `kill`, it is this one's group).
+    if pid == 0 {
+        return false;
+    }
     #[cfg(unix)]
     {
         let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -261,7 +283,7 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Do
             if musl() { " without glibc" } else { "" }
         )
     })?;
-    let (release, model) = (&sources.release, &sources.model);
+    let (release, model_base) = (&sources.release, &sources.model);
     crate::paths::create_private_dir(data_dir)?;
     // Its own folder, while what downloads that were stopped left is cleared.
     clear_stopped_downloads(data_dir);
@@ -399,15 +421,24 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Do
             );
         }
         // The model: the files this build names, each as it must be.
+        let mut kept = keep_model;
         for (file, want) in sources.model_files {
-            let url = if keep_model {
-                format!("file://{}", there.join(file).display())
-            } else {
-                let url = format!("{model}/{file}");
-                eprintln!("  {file}: {url}");
-                url
-            };
-            let got = crate::upload::fetch_to_file(&url, &work.join(file), MOST_DOWNLOAD)
+            let to = work.join(file);
+            // The installed file, where it is the same model; one that is
+            // not as it was installed (changed, gone) is downloaded.
+            if keep_model {
+                let installed = format!("file://{}", there.join(file).display());
+                let same = crate::upload::fetch_to_file(&installed, &to, MOST_DOWNLOAD)
+                    .is_ok_and(|got| got == *want);
+                if same {
+                    continue;
+                }
+                kept = false;
+                eprintln!("  (the installed {file} is not as it was installed: downloaded again)");
+            }
+            let url = format!("{model_base}/{file}");
+            eprintln!("  {file}: {url}");
+            let got = crate::upload::fetch_to_file(&url, &to, MOST_DOWNLOAD)
                 .with_context(|| format!("could not download {url}"))?;
             ensure!(
                 got == *want,
@@ -416,13 +447,15 @@ fn download_with(data_dir: &Path, version: &str, sources: &Sources) -> Result<Do
         }
         let model = install(data_dir, &work)?;
         // What it was downloaded as, for telling later whether a newer sessionly names another.
-        if let Err(err) = std::fs::write(dir(data_dir).join("source"), &source) {
+        let recorded = dir(data_dir).join("source");
+        if let Err(err) = std::fs::write(&recorded, &source).and_then(|()| private_file(&recorded))
+        {
             eprintln!(
                 "  (installed; what it was downloaded as could not be kept ({err}), so the \
                  next install downloads it again)"
             );
         }
-        Ok(Downloaded::Installed(model))
+        Ok(Downloaded::Installed { model, kept })
     })();
     let _ = std::fs::remove_dir_all(&work);
     done
@@ -904,7 +937,9 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
         );
     }
     let to = dir(data_dir);
-    let new = to.with_extension("new");
+    // Its own, while another install may be putting one in place too.
+    clear_stopped_downloads(data_dir);
+    let new = to.with_extension(format!("new-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&new);
     // Readable only by whoever this is, as everything else kept here.
     crate::paths::create_private_dir(&new)?;
@@ -924,6 +959,7 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
         for notice in NOTICES.iter().filter(|notice| from.join(notice).is_file()) {
             std::fs::copy(from.join(notice), new.join(notice))
                 .with_context(|| format!("{notice} could not be copied"))?;
+            private_file(&new.join(notice))?;
         }
         let model = installed(&new).context("policy.json names no model")?;
         // Answers are uploaded under this name, and a server keeps them only under such a one.
@@ -974,7 +1010,7 @@ pub fn install(data_dir: &Path, from: &Path) -> Result<String> {
     // The model there is moved aside, not deleted, until the new one is in
     // its place: one that cannot be moved (a sync's worker holds it open, on
     // Windows) is left as it was, and so is it when the new one cannot be.
-    let old = to.with_extension("old");
+    let old = to.with_extension(format!("old-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&old);
     let had = to.exists();
     if had {
@@ -1296,7 +1332,7 @@ done"#;
         let ok = sources(&runtime);
         assert!(matches!(
             download_with(&data, version, &ok).unwrap(),
-            Downloaded::Installed(model) if model == "m1"
+            Downloaded::Installed { model, kept: false } if model == "m1"
         ));
         let there = dir(&data);
         assert!(there.join(WORKER).is_file());
@@ -1320,11 +1356,33 @@ done"#;
         worker_only.model = "file:///nowhere".to_string();
         assert!(matches!(
             download_with(&data, version, &worker_only).unwrap(),
-            Downloaded::Installed(_)
+            Downloaded::Installed { kept: true, .. }
         ));
         assert_eq!(std::fs::read(there.join(LIBRARY)).unwrap(), b"newer");
         assert_eq!(std::fs::read(there.join("model.onnx")).unwrap(), b"weights");
-        let ok = sources(&newer);
+        // An installed model file that is not as it was installed is
+        // downloaded again, not trusted, nor in the way.
+        std::fs::write(there.join("model.onnx"), "damaged").unwrap();
+        std::fs::write(pack.join(LIBRARY), "newest").unwrap();
+        tar(&all);
+        let newest = format!("{}  {archive}\n", sum(&packed));
+        assert!(matches!(
+            download_with(&data, version, &sources(&newest)).unwrap(),
+            Downloaded::Installed { kept: false, .. }
+        ));
+        assert_eq!(std::fs::read(there.join("model.onnx")).unwrap(), b"weights");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for kept in ["source", "NOTICE"] {
+                let mode = std::fs::metadata(there.join(kept))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o600, "{kept}");
+            }
+        }
+        let ok = sources(&newest);
         // A model file that is not the one the build names is not installed.
         std::fs::write(model.join("model.onnx"), "other weights").unwrap();
         std::fs::remove_file(there.join("source")).unwrap();
@@ -1339,7 +1397,7 @@ done"#;
         let err = download_with(&data, version, &ok).unwrap_err().to_string();
         assert!(err.contains(&format!("{archive} does not match")), "{err}");
         assert_eq!(installed(&there).as_deref(), Some("m1"));
-        assert_eq!(std::fs::read(there.join(LIBRARY)).unwrap(), b"newer");
+        assert_eq!(std::fs::read(there.join(LIBRARY)).unwrap(), b"newest");
 
         // Nor one whose worker points elsewhere, checksum or not.
         std::fs::remove_file(pack.join(WORKER)).unwrap();
@@ -1545,7 +1603,14 @@ echo '{"labels":["git"],"confidence":0.5}'"#;
         assert_eq!(install(data.path(), second.path()).unwrap(), "m2");
         assert_eq!(installed(&there).as_deref(), Some("m2"));
         // Nothing of the move is left beside it.
-        assert!(!there.with_extension("old").exists());
-        assert!(!there.with_extension("new").exists());
+        let aside = std::fs::read_dir(data.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("activity.old") || name.starts_with("activity.new")
+            })
+            .count();
+        assert_eq!(aside, 0);
     }
 }

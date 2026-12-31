@@ -363,7 +363,7 @@ keeps the names and never the command.
      archive=sessionly-activity-x86_64-unknown-linux-gnu.tar.gz
      curl -fsSLO "$release/$archive"
      curl -fsSL "$release/SHA256SUMS" | grep " $archive\$" | sha256sum -c
-     tar -xzf "$archive" libonnxruntime.so
+     tar --no-same-owner -xzf "$archive" libonnxruntime.so
      rm "$archive"
      chmod -R a+rX .
    )

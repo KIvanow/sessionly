@@ -800,8 +800,8 @@ fn run(command: Command) -> Result<()> {
                         );
                         if activity::outdated(&data_dir) == Some(true) {
                             println!(
-                                "sessionly {} downloads another model than this one: sessionly \
-                                 model install",
+                                "sessionly {} downloads a newer model than the one installed: \
+                                 sessionly model install",
                                 env!("CARGO_PKG_VERSION")
                             );
                         }
@@ -819,10 +819,10 @@ fn run(command: Command) -> Result<()> {
                     }
                 },
                 ModelAction::Install { from } => {
-                    let model = match from {
-                        Some(from) => activity::install(&data_dir, &from)?,
+                    let (model, kept) = match from {
+                        Some(from) => (activity::install(&data_dir, &from)?, false),
                         None => match activity::download(&data_dir, env!("CARGO_PKG_VERSION"))? {
-                            activity::Downloaded::Installed(model) => model,
+                            activity::Downloaded::Installed { model, kept } => (model, kept),
                             activity::Downloaded::Already(model) => {
                                 println!(
                                     "{model} is installed already, as sessionly {} \
@@ -838,11 +838,16 @@ fn run(command: Command) -> Result<()> {
                         "Installed {model} in {}.",
                         activity::dir(&data_dir).display()
                     );
-                    println!(
-                        "From now on a sync names what each new shell command was doing. For the \
-                         sessions already here: sessionly sync --force (about a tenth of a second \
-                         a command)."
-                    );
+                    if kept {
+                        // The same model: what it said of past commands stands.
+                        println!("The model is the one that was installed; its worker is new.");
+                    } else {
+                        println!(
+                            "From now on a sync names what each new shell command was doing. For \
+                             the sessions already here: sessionly sync --force (about a tenth of a \
+                             second a command)."
+                        );
+                    }
                 }
                 ModelAction::Remove => {
                     if activity::remove(&data_dir)? {
