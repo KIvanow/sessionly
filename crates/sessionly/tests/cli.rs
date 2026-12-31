@@ -3168,3 +3168,121 @@ fn a_worker_that_goes_away_leaves_commands_unnamed_and_the_sync_whole() {
     let log = fs::read_to_string(home.path().join("data/raw/_errors.log")).unwrap();
     assert!(log.contains("activity: the worker stopped"), "{log}");
 }
+
+/// What a release calls this machine's worker and runtime, as
+/// `activity::runtime_archive` does; None where there is none.
+#[cfg(unix)]
+fn runtime_archive() -> Option<String> {
+    let has = |path: &str| Path::new(path).exists();
+    let musl = has(&format!("/lib/ld-musl-{}.so.1", std::env::consts::ARCH))
+        && !has("/lib64/ld-linux-x86-64.so.2")
+        && !has("/lib/ld-linux-aarch64.so.1");
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", arch @ ("x86_64" | "aarch64")) if !musl => format!("{arch}-unknown-linux-gnu"),
+        ("macos", "aarch64") => "aarch64-apple-darwin".to_string(),
+        _ => return None,
+    };
+    Some(format!("sessionly-activity-{target}.tar.gz"))
+}
+
+#[cfg(unix)]
+#[test]
+fn model_install_installs_nothing_that_is_not_what_this_build_names() {
+    use sha2::{Digest, Sha256};
+    let Some(archive) = runtime_archive() else {
+        return;
+    };
+    let sum = |path: &Path| -> String {
+        Sha256::digest(fs::read(path).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let places = tempfile::tempdir().unwrap();
+    // A release of this version with this machine's worker archive.
+    let library = if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    };
+    let notices = [
+        "LICENSE",
+        "NOTICE",
+        "ONNXRUNTIME-LICENSE",
+        "ONNXRUNTIME-ThirdPartyNotices.txt",
+    ];
+    let pack = places.path().join("pack");
+    fs::create_dir_all(&pack).unwrap();
+    let worker = pack.join("sessionly-activity");
+    fs::write(
+        &worker,
+        "#!/bin/sh\n[ -f \"$1/policy.json\" ] || { echo 'policy.json could not be read' >&2; exit 1; }\necho '{\"model\":\"m1\"}'\nwhile read -r line; do echo '{\"labels\":[\"git\"],\"confidence\":0.5}'; done\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(pack.join(library), "").unwrap();
+    for notice in notices {
+        fs::write(pack.join(notice), notice).unwrap();
+    }
+    let release = places.path().join("release");
+    let version_dir = release.join(format!("v{}", env!("CARGO_PKG_VERSION")));
+    fs::create_dir_all(&version_dir).unwrap();
+    let packed = version_dir.join(&archive);
+    assert!(Command::new("tar")
+        .arg("-czf")
+        .arg(&packed)
+        .arg("-C")
+        .arg(&pack)
+        .arg("sessionly-activity")
+        .arg(library)
+        .args(notices)
+        .status()
+        .unwrap()
+        .success());
+    let sums = version_dir.join("SHA256SUMS");
+    fs::write(&sums, format!("{}  {archive}\n", "0".repeat(64))).unwrap();
+    // A model's files: not the published model's.
+    let model = places.path().join("model");
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("policy.json"), r#"{"model":"m1"}"#).unwrap();
+    fs::write(model.join("tokenizer.json"), "{}").unwrap();
+    fs::write(model.join("model.onnx"), "weights").unwrap();
+
+    let home = tempfile::tempdir().unwrap();
+    let install = || {
+        let mut cmd = sessionly(home.path());
+        cmd.env(
+            "SESSIONLY_RELEASE_BASE",
+            format!("file://{}", release.display()),
+        )
+        .env(
+            "SESSIONLY_MODEL_BASE",
+            format!("file://{}", model.display()),
+        )
+        .args(["model", "install"]);
+        cmd.output().unwrap()
+    };
+    let refused = |out: Output, why: &str| {
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains(why), "{}", stderr(&out));
+        // Nothing installed, and nothing of the download left.
+        assert!(stdout(run(home.path(), &["model"])).contains("not installed"));
+        let left: Vec<_> = fs::read_dir(home.path().join("data"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("activity"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    };
+    // A worker archive that is not the one the release names.
+    refused(install(), &format!("{archive} does not match its checksum"));
+    // The archive as named, and a model that is not the published one: the
+    // checksums this build names are what counts, wherever the files are.
+    fs::write(&sums, format!("{}  {archive}\n", sum(&packed))).unwrap();
+    refused(install(), "policy.json does not match its checksum");
+    // A release without this machine's worker says so.
+    fs::write(&sums, "").unwrap();
+    refused(install(), &format!("has no {archive}"));
+}

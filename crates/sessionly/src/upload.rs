@@ -1604,10 +1604,27 @@ fn root_certs(file: Option<&std::path::Path>) -> ureq::tls::RootCerts {
 }
 
 fn agent() -> ureq::Agent {
+    agent_with(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))))
+}
+
+/// One for a large download (a model of 161 MB): no limit on the whole of
+/// it, which on a slow line would end it partway, but on connecting, on the
+/// answer starting, and on each read: one that stalls for a minute ends it.
+fn download_agent() -> ureq::Agent {
+    agent_with(
+        ureq::Agent::config_builder()
+            .timeout_global(None)
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_recv_body(None)
+            .timeout_per_read(Some(Duration::from_secs(60))),
+    )
+}
+
+fn agent_with(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> ureq::Agent {
     let cert_file = std::env::var_os("SSL_CERT_FILE").filter(|v| !v.is_empty());
     let roots = root_certs(cert_file.as_deref().map(std::path::Path::new));
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+    config
         .http_status_as_error(false)
         .user_agent(USER_AGENT)
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots).build())
@@ -1646,6 +1663,47 @@ pub fn fetch_bytes(url: &str, limit: u64) -> Result<Vec<u8>> {
         .with_config()
         .limit(limit)
         .read_to_vec()?)
+}
+
+/// Download `url` into the file `to`, no more than `limit` bytes, and say
+/// the SHA-256 of what was written, as hex. Written as it arrives, so a
+/// large file (a model) is never held whole. `file://` reads a local file.
+pub fn fetch_to_file(url: &str, to: &std::path::Path, limit: u64) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let mut from: Box<dyn Read> = if let Some(path) = url.strip_prefix("file://") {
+        let size = std::fs::metadata(path)?.len();
+        if size > limit {
+            anyhow::bail!("{size} bytes, which is more than the {limit} expected");
+        }
+        Box::new(std::fs::File::open(path)?)
+    } else {
+        let response = download_agent().get(url).call()?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            anyhow::bail!("HTTP {status}");
+        }
+        Box::new(
+            response
+                .into_body()
+                .into_with_config()
+                .limit(limit)
+                .reader(),
+        )
+    };
+    let mut file = std::fs::File::create(to)?;
+    let mut hash = Sha256::new();
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let read = from.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&chunk[..read]);
+        file.write_all(&chunk[..read])?;
+    }
+    file.flush()?;
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Where the page at `url` sends on to, if it does: its `Location`, with the

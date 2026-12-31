@@ -253,12 +253,12 @@ enum LicenseAction {
 enum ModelAction {
     /// Show whether the model is installed
     Status,
-    /// Install the model from a folder that holds it
+    /// Install the model: download the published one, or put in a folder that holds one
     Install {
-        /// The folder: the model, its tokenizer and policy, the ONNX Runtime
-        /// library and the worker that runs them
+        /// A folder of your own instead: the model, its tokenizer and
+        /// policy, the ONNX Runtime library and the worker that runs them
         #[arg(long, value_name = "FOLDER")]
-        from: PathBuf,
+        from: Option<PathBuf>,
     },
     /// Remove the model. What it said of past commands is kept
     Remove,
@@ -798,23 +798,56 @@ fn run(command: Command) -> Result<()> {
                             "Each sync names what the new shell commands were doing; `sessionly \
                              sync --force` names the earlier ones too. Commands stay on this machine."
                         );
+                        if activity::outdated(&data_dir) == Some(true) {
+                            println!(
+                                "sessionly {} downloads another model than the one installed: \
+                                 sessionly model install puts it in",
+                                env!("CARGO_PKG_VERSION")
+                            );
+                        }
                     }
                     None => {
                         println!("Model:  not installed (no shell command is looked at)");
-                        println!("Install it with: sessionly model install --from <folder>");
+                        if activity::runtime_archive().is_some() {
+                            println!("Install it with: sessionly model install");
+                        } else {
+                            println!(
+                                "No worker is released for this machine; a folder of your own: \
+                                 sessionly model install --from <folder>"
+                            );
+                        }
                     }
                 },
                 ModelAction::Install { from } => {
-                    let model = activity::install(&data_dir, &from)?;
+                    let (model, kept) = match from {
+                        Some(from) => (activity::install(&data_dir, &from)?, false),
+                        None => match activity::download(&data_dir, env!("CARGO_PKG_VERSION"))? {
+                            activity::Downloaded::Installed { model, kept } => (model, kept),
+                            activity::Downloaded::Already(model) => {
+                                println!(
+                                    "{model} is installed already, as sessionly {} \
+                                         downloads it: nothing to do. To put it in again: \
+                                         sessionly model remove, then sessionly model install.",
+                                    env!("CARGO_PKG_VERSION")
+                                );
+                                return Ok(());
+                            }
+                        },
+                    };
                     println!(
                         "Installed {model} in {}.",
                         activity::dir(&data_dir).display()
                     );
-                    println!(
-                        "From now on a sync names what each new shell command was doing. For the \
-                         sessions already here: sessionly sync --force (about a tenth of a second \
-                         a command)."
-                    );
+                    if kept {
+                        // The same model: what it said of past commands stands.
+                        println!("The model is the one that was installed; its worker is new.");
+                    } else {
+                        println!(
+                            "From now on a sync names what each new shell command was doing. For \
+                             the sessions already here: sessionly sync --force (about a tenth of a \
+                             second a command)."
+                        );
+                    }
                 }
                 ModelAction::Remove => {
                     if activity::remove(&data_dir)? {

@@ -48,8 +48,12 @@ site; `README.md` stays short and points there.
 A release is made by pushing a tag: set `version` in `crates/sessionly/Cargo.toml`, commit
 (with the updated `Cargo.lock`), and push the tag `v<version>` on that commit. The Release
 workflow builds the Linux and macOS binaries and publishes them with `SHA256SUMS`; it stops if
-the tag and the version disagree. Run by hand from the Actions page, the workflow builds the
-same archives without publishing, which is a way to try the build.
+the tag and the version disagree. It first builds the command-activity worker with ONNX
+Runtime for each machine that has one, and checks each answers with the published model, which
+it downloads from Hugging Face (and ONNX Runtime from Microsoft's releases): the binaries are
+built with those archives' checksums in them, for `sessionly model install`. Run by hand from
+the Actions page, the workflow builds the same archives without publishing, which is a way to
+try the build.
 
 A published archive is never replaced: the script that `sessionly install --repo` writes into
 other people's repositories carries its checksum. A fix is a new version.
