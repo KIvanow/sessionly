@@ -3286,3 +3286,71 @@ fn model_install_installs_nothing_that_is_not_what_this_build_names() {
     fs::write(&sums, "").unwrap();
     refused(install(), &format!("has no {archive}"));
 }
+
+/// Cursor keeps what a chat is called in its editor's database, apart from
+/// anything its hooks send: a sync finds the name, notices a rename, and
+/// keeps the name once the chat is gone from the editor.
+#[test]
+fn a_cursor_chat_is_called_what_the_editor_names_it() {
+    let home = tempfile::tempdir().unwrap();
+    let settings = if cfg!(target_os = "macos") {
+        home.path().join("Library/Application Support")
+    } else {
+        home.path().join(".config")
+    };
+    let dir = settings.join("Cursor/User/globalStorage");
+    fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("state.vscdb")).unwrap();
+    db.execute_batch("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+        .unwrap();
+    let call = |name: &str| {
+        let chat = serde_json::json!({ "name": name, "createdAt": 1 }).to_string();
+        db.execute(
+            "INSERT INTO cursorDiskKV VALUES ('composerData:k1', ?1)",
+            [chat],
+        )
+        .unwrap();
+    };
+    call("Fix the login page");
+    for event in [
+        serde_json::json!({ "conversation_id": "k1", "generation_id": "g1", "cursor_version": "2.0",
+                            "hook_event_name": "beforeSubmitPrompt", "prompt": "fix it" }),
+        serde_json::json!({ "conversation_id": "k1", "generation_id": "g1", "cursor_version": "2.0",
+                            "hook_event_name": "stop", "status": "completed" }),
+    ] {
+        capture(home.path(), event);
+    }
+    let title = |sync: &[&str]| {
+        let out = sessionly(home.path()).args(sync).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json_of(home.path(), &["show", "k1", "--json"])["title"].clone()
+    };
+    assert_eq!(title(&["sync"]), "Fix the login page");
+    call("Login page, second try");
+    assert_eq!(
+        title(&["sync"]),
+        "Login page, second try",
+        "a rename is a change"
+    );
+    let again = stdout(sessionly(home.path()).arg("sync").output().unwrap());
+    assert!(
+        again.contains("0 updated, 1 unchanged"),
+        "a name already stored is no change: {again}"
+    );
+    db.execute("DELETE FROM cursorDiskKV", []).unwrap();
+    assert_eq!(
+        title(&["sync", "--force"]),
+        "Login page, second try",
+        "kept once the chat is gone"
+    );
+    fs::remove_file(home.path().join("data/ledger.db")).unwrap();
+    assert_eq!(
+        title(&["sync"]),
+        "Login page, second try",
+        "and when the ledger is built again"
+    );
+}

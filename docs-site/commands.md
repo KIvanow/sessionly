@@ -96,7 +96,7 @@ These are run by the agents, not by you:
 | `GROK_HOME` | Grok's folder, in place of `~/.grok`. |
 | `OPENCODE_DB` | OpenCode's database, in place of `opencode.db` in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode`. A path that is not absolute is under that folder, as OpenCode reads it. |
 | `XDG_DATA_HOME` | Where OpenCode's database is looked for when `OPENCODE_DB` is not set. |
-| `XDG_CONFIG_HOME` | Where OpenCode's config is looked for (`opencode/` under it), in place of `~/.config`. The plugin is written there when that directory exists. |
+| `XDG_CONFIG_HOME` | Where OpenCode's config is looked for (`opencode/` under it), in place of `~/.config`. The plugin is written there when that directory exists. On Linux, also where the Cursor editor's database is looked for (`Cursor/User/globalStorage/state.vscdb` under it), for chats' names. |
 
 The six that name a server and what is sent to it are meant for a
 [cloud environment](cloud-sessions.md), and are followed by `upload`, `exclude`, `include` and

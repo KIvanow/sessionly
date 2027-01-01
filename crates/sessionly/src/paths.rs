@@ -47,6 +47,37 @@ pub fn codex_home() -> Option<PathBuf> {
         .or_else(|| home_dir().map(|h| h.join(".codex")))
 }
 
+/// The database Cursor's editor keeps its chats' details in, names among
+/// them: `User/globalStorage/state.vscdb` in Cursor's settings folder
+/// (`$XDG_CONFIG_HOME/Cursor` or `~/.config/Cursor` on Linux,
+/// `~/Library/Application Support/Cursor` on macOS, `%APPDATA%\Cursor` on
+/// Windows).
+pub fn cursor_state_db() -> Option<PathBuf> {
+    // A unit test never reads the editor's database of whoever runs it.
+    if cfg!(test) {
+        return None;
+    }
+    let settings = if cfg!(target_os = "macos") {
+        home_dir().map(|h| h.join("Library").join("Application Support"))
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home_dir().map(|h| h.join(".config")))
+    };
+    Some(
+        settings?
+            .join("Cursor")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb"),
+    )
+}
+
 /// OpenCode's database, found the way OpenCode 1.19.6 finds it: `$OPENCODE_DB`
 /// as given when it is absolute, or else under OpenCode's data folder
 /// (`$XDG_DATA_HOME/opencode`, or `~/.local/share/opencode`); without it,

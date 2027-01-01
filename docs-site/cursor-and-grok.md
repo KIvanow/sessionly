@@ -21,7 +21,10 @@ Cursor             30      $0.89       26s      371        5324 (0)    183     +
 
 Both are read from the files the agent itself keeps, by `sessionly import`. The agents' tools
 are mapped to common names (Read, Edit, Write, Bash, Grep, and for Cursor Glob) so a row means
-the same thing whichever agent produced it. Sign-in files of either agent are never opened.
+the same thing whichever agent produced it. Sign-in files of either agent are never opened, with
+one exception: what Cursor calls a chat is in the editor's database (`state.vscdb`), which
+also holds its sign-in. Sessionly opens that file without writing to it and reads one value of
+it: the chat's name. It reads nothing from the table the sign-in is in.
 
 Both agents also run the hooks in `~/.claude/settings.json`, so after `sessionly install` their
 sessions are noticed as they happen and brought in at the next sync without running `import`.
@@ -36,7 +39,7 @@ not in the ledger.
 | | Read from | Has | Does not have |
 |---|---|---|---|
 | **Grok** | `~/.grok/sessions/<directory>/<session>/` (or under `$GROK_HOME`) | prompts, tool calls with their outcome, files and lines changed, times, model, tokens, Grok's own cost figure, and subagents. With the hooks: its version | permission prompts (a call that was not allowed counts as failed); its version for a session the hooks did not see |
-| **Cursor** | `~/.cursor/projects/<project>/agent-transcripts/`, plus the hook capture | prompts and the minute each was sent, tool calls with their input, files and lines changed, subagents. For turns the hooks saw: exact times, how long each tool call took and whether it failed, the model, and tokens | anything but prompts, tool calls and files for turns that ran before the hooks were installed; Cursor's own cost figure |
+| **Cursor** | `~/.cursor/projects/<project>/agent-transcripts/`, plus the hook capture, and the chat's name from the editor's `User/globalStorage/state.vscdb` | prompts and the minute each was sent, tool calls with their input, files and lines changed, subagents. For turns the hooks saw: exact times, how long each tool call took and whether it failed, the model, and tokens | anything but prompts, tool calls and files for turns that ran before the hooks were installed; Cursor's own cost figure |
 
 Grok runs a subagent as a session of its own, in a folder of its own, and its hooks capture it
 apart. It is read into the session that started it, as Claude Code's subagents are: its tool

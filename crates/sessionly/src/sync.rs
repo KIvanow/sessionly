@@ -472,6 +472,18 @@ impl Pass<'_> {
         found
     }
 
+    /// A Cursor chat called something else now than its stored session: Cursor
+    /// keeps names apart from the session's files, so a rename there changes
+    /// none of them.
+    fn renamed(&self, ledger: &Ledger, stem: &str) -> Result<bool> {
+        if self.dirs.source != crate::paths::CURSOR {
+            return Ok(false);
+        }
+        let now = crate::paths::cursor_state_db()
+            .and_then(|db| crate::import_cursor::chat_name(&db, stem));
+        Ok(now.is_some() && ledger.title(stem)? != now)
+    }
+
     /// Bring one session up to date. `subagent_raw` are the captures of
     /// subagents that are part of it.
     fn stem(&self, ledger: &mut Ledger, stem: &str, subagent_raw: &[PathBuf]) -> Result<Outcome> {
@@ -485,6 +497,7 @@ impl Pass<'_> {
                 if stored.built_with == self.built_with
                     && stored.raw_bytes == source_bytes
                     && stored.transcript_bytes == transcript_bytes
+                    && !self.renamed(ledger, stem)?
                 {
                     return Ok(Outcome::Unchanged(stem.to_string()));
                 }

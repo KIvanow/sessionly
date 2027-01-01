@@ -242,6 +242,11 @@ pub struct TranscriptSummary {
     pub reused_efforts: Vec<ReusedEffort>,
     /// What the main thread's last reply to a typed review says it found.
     pub review_replies: Vec<ReviewSaid>,
+    /// The latest name the session was given: with `/rename`, or as it
+    /// started.
+    pub custom_title: Option<String>,
+    /// The name Claude Code gave the session itself.
+    pub ai_title: Option<String>,
     messages: Vec<Message>,
 }
 
@@ -396,6 +401,7 @@ impl TranscriptSummary {
             git_branch: self.git_branch.clone(),
             version: self.version.clone(),
             entrypoint: self.entrypoint.clone(),
+            title: self.custom_title.clone().or(self.ai_title.clone()),
             cost: (!self.priced_nothing()).then_some(session::Cost {
                 total_usd: cost.total_usd,
                 source: cost.source,
@@ -496,6 +502,10 @@ pub struct Facts {
     pub git_branch: Option<String>,
     pub version: Option<String>,
     pub entrypoint: Option<String>,
+    /// What the session is called: the name it was given with `/rename`,
+    /// else the one Claude Code gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Null when the agent's files say nothing about cost.
     pub cost: Option<session::Cost>,
     pub usage: Vec<session::ModelUsage>,
@@ -765,6 +775,10 @@ fn scan(
             latest = Some(latest.map_or(ts, |l| l.max(ts)));
         }
         match row.get("type").and_then(Value::as_str) {
+            // A name, given or changed at any point: the latest counts, and an
+            // empty one takes it away.
+            Some("custom-title") if is_main => summary.custom_title = text("customTitle"),
+            Some("ai-title") if is_main => summary.ai_title = text("aiTitle"),
             // Something asked, and not a tool's result: the turn before it is
             // over. A review command typed here is the one answered next.
             Some("user") if is_main => {
@@ -1259,6 +1273,51 @@ mod tests {
             parse(&path).unwrap().facts().cost.unwrap().by_branch,
             recorded.by_branch
         );
+    }
+
+    #[test]
+    fn a_session_is_called_what_it_was_renamed_to_else_what_claude_code_named_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let named = |kind: &str, key: &str, name: &str| json!({ "type": kind, key: name });
+        let reply = assistant(
+            "m1",
+            "claude-opus-5-5",
+            usage(1, 1, 0, 0, 0),
+            "2026-11-13T10:00:01.000Z",
+        );
+        write_jsonl(
+            &path,
+            &[
+                named("ai-title", "aiTitle", "First guess"),
+                reply,
+                named("ai-title", "aiTitle", "Better guess"),
+            ],
+        );
+        let title = || parse(&path).unwrap().facts().title;
+        assert_eq!(
+            title().as_deref(),
+            Some("Better guess"),
+            "the latest name Claude Code gave"
+        );
+        append(&path, &named("custom-title", "customTitle", "My name"));
+        append(&path, &named("ai-title", "aiTitle", "Later guess"));
+        assert_eq!(
+            title().as_deref(),
+            Some("My name"),
+            "a rename outranks Claude Code's names"
+        );
+        append(&path, &named("custom-title", "customTitle", ""));
+        assert_eq!(
+            title().as_deref(),
+            Some("Later guess"),
+            "an empty rename takes the name away"
+        );
+
+        // A subagent's transcript names the subagent's work, not the session.
+        let sub = dir.path().join("s/subagents/agent-a1.jsonl");
+        write_jsonl(&sub, &[named("custom-title", "customTitle", "Subagent")]);
+        assert_eq!(title().as_deref(), Some("Later guess"));
     }
 
     #[test]
