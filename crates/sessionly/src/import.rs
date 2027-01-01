@@ -263,8 +263,10 @@ fn read_file(
         if facts.cwd.is_none() {
             facts.cwd = row["cwd"].as_str().map(String::from);
         }
-        // A task notification has its own id, but work it sets going
-        // belongs to the prompt still being answered or taken up again.
+        // A task notification has its own id, but work it sets going while
+        // a prompt is still being answered belongs to that prompt. Once the
+        // turn has stopped, the notification's work is its own turn, as
+        // the hooks record it.
         // Legacy slash commands have a turn ID even though the tagged
         // text is excluded from the person's prompt previews.
         let command = row["type"] == "user"
@@ -276,7 +278,7 @@ fn read_file(
                 let start = text.trim_start();
                 start.starts_with("<command-name>") || start.starts_with("<command-message>")
             };
-        if agent.is_some() || asked.is_none() || command {
+        if agent.is_some() || open_turn.is_none() || command {
             if let Some(id) = row["promptId"].as_str() {
                 prompt_id = Some(id.to_string());
             }
@@ -1889,6 +1891,9 @@ mod tests {
         let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
         assert_eq!(s.prompts.len(), 1);
         assert_eq!(s.active_ms, 4_000 + 4_000);
+        // The turn had stopped: what the notification set going is its own
+        // turn, as the hooks record it, so it is no retry of the prompt's.
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("n1"));
     }
 
     #[test]

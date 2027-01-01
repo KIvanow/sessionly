@@ -544,7 +544,7 @@ export interface RetryCounts {
   /** Both counts are null when no call could be checked. */
   unchanged: number | null;
   after_change: number | null;
-  /** Calls with enough information to check, including first attempts. */
+  /** Calls with enough information to check that succeeded or failed, including first attempts. */
   calls: number;
   /** Nonempty for a partial count too. */
   reasons: RetryReason[];

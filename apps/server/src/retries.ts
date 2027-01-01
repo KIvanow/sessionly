@@ -65,6 +65,11 @@ function extraPatchEdits(source: string, calls: readonly ToolCall[]) {
   return extra;
 }
 
+// OpenCode changes a turn recorded but no tool claimed are kept as
+// stand-in edits (diff:<message>:<n>). They are no call to check.
+const standIn = (source: string, call: ToolCall) =>
+  source === "opencode" && typeof call.tool_use_id === "string" && /(?:^|:)diff:[^:]+:\d+$/.test(call.tool_use_id);
+
 export function countRetries(source: string, calls: readonly ToolCall[] = []): SessionRetries {
   const total = empty();
   const tools = new Map<string, RetryCounts>();
@@ -90,7 +95,7 @@ export function countRetries(source: string, calls: readonly ToolCall[] = []): S
       if (chain && call.status === "failed") failed.set(chain, changes);
       continue;
     }
-    if (extra.has(call)) continue;
+    if (extra.has(call) || standIn(source, call)) continue;
     const rows = [total, bucket(tools, tool)];
     const labels = call.activity?.labels;
     if (shell(tool) && Array.isArray(labels)) {
@@ -102,9 +107,12 @@ export function countRetries(source: string, calls: readonly ToolCall[] = []): S
     }
     const previous = chain ? failed.get(chain) : undefined;
     for (const row of rows) {
-      row.calls++;
       row.unchanged ??= 0;
       row.after_change ??= 0;
+      // A denied, interrupted or unfinished call can never be a retry, so
+      // it stays out of the calls a rate is taken over.
+      if (!completed) continue;
+      row.calls++;
       if (previous !== undefined) {
         if (previous === changes) row.unchanged++;
         else row.after_change++;

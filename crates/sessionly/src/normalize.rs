@@ -777,6 +777,11 @@ pub(crate) fn argv_key(words: &[Value]) -> Option<String> {
 /// A different rule for matching attempts needs a new field. In particular
 /// neither a command preview nor the JSON around a command is its key.
 fn retry_key(source: &str, tool: &str, p: &Value, input: &Value, hash: &str) -> Option<String> {
+    // Cursor does not reliably record failures, so its retries are not
+    // counted, and a hash sent for them would serve no purpose.
+    if source == crate::paths::CURSOR {
+        return None;
+    }
     if source == crate::paths::GROK
         && matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
     {

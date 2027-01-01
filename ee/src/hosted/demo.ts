@@ -296,6 +296,11 @@ function toolOf(tool: string | undefined, key?: string): string | undefined {
   return `mcp__server-${tag(server)}__tool-${tag(server, tool.slice(split + 2))}`;
 }
 
+// Which calls repeat one input, so that retries count as they did where the session came from: keyed again, so
+// that without SESSIONLY_HASH_KEY nobody can check a guess of a command against it. None without the key.
+const retryKeyOf = (retryKey: string | null | undefined, key?: string): string | null =>
+  retryKey && key ? createHmac("sha256", key).update(JSON.stringify(["demo-retry", retryKey])).digest("hex") : null;
+
 // A branch is named by the person, and one never pushed is theirs alone. Only a cloud session's is shown: it is how
 // that session is matched to its pull request (`claimsFor`), and a cloud agent named it.
 const rewriteOf = (r: RewriteMeasurement | null | undefined, rules: Rules, cloud: boolean): RewriteMeasurement | null =>
@@ -357,11 +362,13 @@ export function shown(upload: Upload, rules: Rules, key?: string): Upload {
       // When, and how each ended. Of what was typed, not its length even: nor a hash, which a short one is found by.
       prompts: (s.prompts ?? []).map((p) => ({ prompt_id: p.prompt_id, at: p.at, ended_at: p.ended_at, outcome: p.outcome })),
       // Which tool, when, and how it went, and what a model said a shell command was doing: not what it was given, nor what it said went wrong.
+      // Whether it repeated an earlier call's input, by a key of the demo's own (`retryKeyOf`).
       tool_calls: (s.tool_calls ?? []).map((t) => ({
         tool_use_id: t.tool_use_id,
         prompt_id: t.prompt_id,
         agent_id: t.agent_id,
         tool: toolOf(t.tool, key),
+        retry_key: retryKeyOf(t.retry_key, key),
         // A team's own skill is named by it; a review's is one of a known few, and a plugin's name for it is left out.
         skill: reviewSkill(t.skill),
         model: t.model,

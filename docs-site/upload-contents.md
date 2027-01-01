@@ -117,7 +117,7 @@ the list as JSON to keep argument boundaries.
 Codex and OpenCode can record one patch as several file edits. They share the
 whole input hash. Each file edit is kept, and only the first can count as a
 retry of the patch. Grok file edits and MCP calls with only an arguments file
-have no key. A key adds no command or input text. Equal inputs give equal hashes, and someone with
+have no key. Cursor calls have no key either: Sessionly does not count Cursor's retries. A key adds no command or input text. Equal inputs give equal hashes, and someone with
 the hash can check a guess such as a short or common command. Older servers
 ignore this optional field when computing figures.
 

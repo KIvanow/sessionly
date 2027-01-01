@@ -378,19 +378,27 @@ const OUTCOME_TOTALS: &str = "
      FROM outcome_checkpoints GROUP BY session_id) o";
 
 /// Give the shell calls of `session` that have no answer the one `other`
-/// has for the same call.
+/// has for the same call, unless a hook changed the command in between.
 fn keep_answers(session: &mut Session, other: &Session) {
-    let kept: std::collections::HashMap<&str, &crate::session::Activity> = other
+    let kept: std::collections::HashMap<&str, (&crate::session::Activity, Option<&str>)> = other
         .tool_calls
         .iter()
-        .filter_map(|call| Some((call.tool_use_id.as_str(), call.activity.as_ref()?)))
+        .filter_map(|call| {
+            Some((
+                call.tool_use_id.as_str(),
+                (call.activity.as_ref()?, call.retry_key.as_deref()),
+            ))
+        })
         .collect();
     for call in session
         .tool_calls
         .iter_mut()
         .filter(|c| c.activity.is_none())
     {
-        call.activity = kept.get(call.tool_use_id.as_str()).map(|a| (*a).clone());
+        call.activity = kept
+            .get(call.tool_use_id.as_str())
+            .filter(|(_, key)| !matches!((key, call.retry_key.as_deref()), (Some(a), Some(b)) if *a != b))
+            .map(|(a, _)| (*a).clone());
     }
 }
 
@@ -2082,6 +2090,37 @@ mod tests {
             now.tool_calls[0].activity.as_ref().unwrap().labels,
             Some(vec!["git".to_string()])
         );
+    }
+
+    #[test]
+    fn an_answer_is_not_kept_for_a_command_a_hook_changed() {
+        let call = |key: Option<&str>, labels: Option<&str>| crate::session::ToolCall {
+            tool_use_id: "t1".into(),
+            tool: "Bash".into(),
+            retry_key: key.and_then(crate::normalize::command_key),
+            activity: labels.map(|label| crate::session::Activity {
+                labels: Some(vec![label.into()]),
+                confidence: 0.5,
+                model: "m1".into(),
+            }),
+            ..Default::default()
+        };
+        let mut other = session("s1");
+        other.tool_calls = vec![call(Some("cargo build"), Some("build"))];
+        for (key, kept) in [
+            (Some("cargo test"), None),
+            (Some("cargo build"), Some("build")),
+            (None, Some("build")),
+        ] {
+            let mut own = session("s1");
+            own.tool_calls = vec![call(key, None)];
+            keep_answers(&mut own, &other);
+            let labels = own.tool_calls[0]
+                .activity
+                .as_ref()
+                .and_then(|a| a.labels.clone());
+            assert_eq!(labels, kept.map(|l| vec![l.to_string()]), "{key:?}");
+        }
     }
 
     #[test]

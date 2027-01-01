@@ -125,7 +125,9 @@ attempt under the first file's tool. All the file changes still count.
 
 **Overview** and **[Compare](compare.md)** give unchanged retries per 100 tool calls.
 They divide the total unchanged retries by the number of calls that could be checked,
-then multiply by 100. A partly counted session contributes only those calls. For
+then multiply by 100. Only calls that succeeded or failed are counted: a denied,
+rejected, interrupted or unfinished call can never be a retry, so it would only
+lower the rate. A partly counted session contributes only those calls. For
 example, 3 unchanged retries across 600 such calls give a rate of 0.50.
 
 A dash means there is no count. After an upgrade the server counts older sessions in

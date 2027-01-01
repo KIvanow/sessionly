@@ -49,7 +49,7 @@ curl -H "Authorization: Bearer $SESSIONLY_TOKEN" https://sessionly.example.com/a
 **[Retries](dashboard.md#retries)** are computed from the stored tool calls.
 
 - A session's `retries` is null until counted. It then has `unchanged`, `after_change`,
-  `calls` (calls checked), `reasons` and the same four fields for each key in
+  `calls` (calls checked that succeeded or failed), `reasons` and the same four fields for each key in
   `by_tool` and `by_activity`. Counts of both kinds of retry are null when no call
   could be checked. The list returns `unchanged_retries` and `retry_reasons`.
   Reasons are null while pending, empty for full coverage, or a list of

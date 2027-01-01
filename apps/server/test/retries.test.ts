@@ -88,7 +88,23 @@ test("calls without an outcome neither open, count in, nor close a retry chain",
   for (const status of ["denied", "interrupted", "rejected", "no_result", "unknown"] as const) {
     assert.equal(countRetries("codex", [call(status), ok]).unchanged, 0);
     assert.equal(countRetries("codex", [failed, call(status), ok]).unchanged, 1);
+    // Nor in the calls a rate is taken over, which they could only lower.
+    const counted = countRetries("codex", [failed, call(status), call(status), ok]);
+    assert.deepEqual([counted.calls, counted.by_tool.Bash!.calls, counted.reasons], [2, 2, []]);
+    const none = countRetries("codex", [call(status)]);
+    assert.deepEqual([none.unchanged, none.calls, none.reasons], [0, 0, []]);
   }
+});
+
+test("OpenCode's stand-ins for changes no tool claimed count as changes, not as calls", () => {
+  const standIn = (id: string): ToolCall => ({ tool: "Edit", tool_use_id: id, prompt_id: "one", status: "ok", input_sha256: "", lines_added: 1 });
+  for (const id of ["diff:msg_1:0", "agent-1:diff:msg_1:2"]) {
+    const counted = countRetries("opencode", [failed, standIn(id), ok]);
+    assert.deepEqual([counted.unchanged, counted.after_change, counted.calls, counted.reasons], [0, 1, 2, []]);
+    assert.equal(counted.by_tool.Edit, undefined);
+  }
+  // Elsewhere an edit without an input hash is still one that could not be checked.
+  assert.deepEqual(countRetries("claude-code", [failed, standIn("diff:msg_1:0"), ok]).reasons, ["missing_input"]);
 });
 
 test("only changes between attempts count, and each failure resets the reference point", () => {

@@ -141,25 +141,6 @@ fn end_turn(out: &mut Builder, turn: &Turn, prompt_id: String) {
     }
 }
 
-fn keep_input_key(payload: &mut Value, input: &Value) {
-    let builtin = payload["tool_name"] == "CallDynamicTool" && input["namespace"] == "cursor";
-    let (tool, input) = if builtin {
-        (&input["toolName"], &input["arguments"])
-    } else {
-        (&payload["tool_name"], input)
-    };
-    payload["_retry_key"] = if tool
-        .as_str()
-        .is_some_and(|name| crate::activity::SHELL.contains(&name))
-    {
-        json!(input["command"]
-            .as_str()
-            .and_then(crate::normalize::command_key))
-    } else {
-        json!(crate::normalize::input_key(input))
-    };
-}
-
 /// Cursor's tool and its input under the names used for Claude Code's tools,
 /// with the result an edit implies.
 fn canonical(name: &str, input: &Value) -> (String, Value, Value) {
@@ -318,7 +299,6 @@ fn read_file(
                         "tool_name": tool,
                         "tool_input": input,
                     });
-                    keep_input_key(&mut payload, &block["input"]);
                     if let Some(agent) = agent_id {
                         payload["agent_id"] = json!(agent);
                     }
@@ -631,7 +611,6 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
                 "tool_name": tool,
                 "tool_input": input,
             });
-            keep_input_key(&mut payload, &seen.input);
             if let Some(model) = turn.model.as_deref() {
                 payload["model"] = json!(model);
             }
@@ -673,7 +652,6 @@ pub fn session_from_hooks(capture: &Path) -> Result<(Vec<Value>, Option<Facts>)>
                 "tool_use_id": format!("{session_id}-{calls}"),
                 "tool_name": "Edit",
                 "tool_input": { "file_path": edit.path },
-                "_retry_key": null,
             });
             if let Some(model) = turn.model.as_deref() {
                 payload["model"] = json!(model);
@@ -856,10 +834,8 @@ mod tests {
             ]
         );
         assert_eq!(s.active_ms, 21_000);
-        assert_eq!(
-            s.tool_calls[0].retry_key,
-            crate::normalize::command_key("gh issue list")
-        );
+        // Cursor's retries are not counted, so its calls carry no key.
+        assert!(s.tool_calls.iter().all(|c| c.retry_key.is_none()));
         let calls: Vec<_> = s
             .tool_calls
             .iter()

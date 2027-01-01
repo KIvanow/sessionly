@@ -138,7 +138,8 @@ function Row({ s, reviews }: { s: SessionRow; reviews: boolean }) {
         {s.unchanged_retries == null ? "–" : count(s.unchanged_retries)}
         {reason && (
           <span className="under retry-reason">
-            {s.unchanged_retries == null ? reason : <>Partial<span className="sr-only">. {reason}</span></>}
+            {s.unchanged_retries == null ? "Unknown" : "Partial"}
+            <span className="sr-only">. {reason}</span>
           </span>
         )}
       </td>

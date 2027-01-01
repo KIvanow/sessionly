@@ -5,6 +5,7 @@ import { createApp, type Env } from "../../../apps/server/src/app.ts";
 import type { Db, OrgDb } from "../../../apps/server/src/db.ts";
 import { newOrg, testDb, tokenFor } from "../../../apps/server/test/helpers.ts";
 import { SEEN_AT } from "../../../apps/server/src/seen-at.ts";
+import { countRetries } from "../../../apps/server/src/retries.ts";
 import { hostedNotes as unheeded } from "../../src/hosted/config.ts";
 import { demoFrom, hideFrom, importDemo, inRepo, repoOf, reportsShownIn, shown, shownReport, type Rules } from "../../src/hosted/demo.ts";
 import { hosting, type HostingSettings } from "../../src/hosted/index.ts";
@@ -144,6 +145,26 @@ test("a session's review runs are shown, and of skills only a review's name", ()
   const older = session("s2", REPO) as any;
   delete older.session.reviews;
   assert.equal(shown(older, KNOWN).session?.counts?.reviews, undefined);
+});
+
+test("a demo copy counts the retries its source counted, by keys of its own", () => {
+  const command = (c: string) => c.repeat(64);
+  const upload = { session: { source: "claude-code", tool_calls: [
+    { tool_use_id: "t1", tool: "Bash", prompt_id: "p1", status: "failed", retry_key: command("a") },
+    { tool_use_id: "t2", tool: "Bash", prompt_id: "p1", status: "failed", retry_key: command("a") },
+    { tool_use_id: "t3", tool: "Bash", prompt_id: "p1", status: "ok", retry_key: command("b") },
+  ] } } as never;
+  const keys = (key?: string) => shown(upload, KNOWN, key).session!.tool_calls!.map((t) => t.retry_key ?? null);
+  const [first, second, third] = keys("key");
+  assert.match(first!, /^[a-f0-9]{64}$/);
+  assert.equal(first, second);
+  assert.notEqual(first, third);
+  assert.notEqual(first, command("a"));
+  assert.notDeepEqual(keys("key"), keys("other"));
+  // Without the key there is nothing to key them by.
+  assert.deepEqual(keys(), [null, null, null]);
+  const counted = (calls: unknown) => countRetries("claude-code", calls as never);
+  assert.deepEqual(counted(shown(upload, KNOWN, "key").session!.tool_calls), counted((upload as any).session.tool_calls));
 });
 
 test("a pull request's report is kept without the files that are not shown", () => {
