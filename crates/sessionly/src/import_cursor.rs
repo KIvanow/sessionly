@@ -78,24 +78,9 @@ pub fn chat_name_kept(db: Option<&Path>, chat: &str, kept: &Path) -> Option<Stri
     };
     if fs::read_to_string(kept).ok().as_deref() != Some(name.as_str()) {
         // A name not kept is read again next time, while Cursor has it.
-        let _ = keep(kept, &name);
+        let _ = crate::paths::replace_private(kept, name.as_bytes());
     }
     Some(name)
-}
-
-fn keep(path: &Path, name: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        crate::paths::create_private_dir(dir)?;
-    }
-    let tmp = path.with_extension("name.tmp");
-    fs::write(&tmp, name)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
 }
 
 /// Combined size of the files a session is imported from.
