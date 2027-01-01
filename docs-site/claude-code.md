@@ -8,8 +8,8 @@ parent: Agents
 
 Claude Code is the agent Sessionly knows most about. A session's activity (prompts, tool
 calls, files, subagents, errors) comes from the hooks `sessionly install` adds to
-`~/.claude/settings.json`, and its tokens, cost, models and branch from the transcript Claude
-Code keeps. Together they make [the session record](session-record.md).
+`~/.claude/settings.json`, and its tokens, cost, models, branch and name from the transcript
+Claude Code keeps. Together they make [the session record](session-record.md).
 
 - [Install](install.md) is how the hooks get there, and what that does to the settings file.
 - [Cost and transcripts](cost.md) is how the cost is worked out.

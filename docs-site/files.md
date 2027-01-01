@@ -15,7 +15,7 @@ Files and folders there are created readable only by you (0600 and 0700).
 | `raw/<tool>/<session_id>.jsonl` | Every hook event as it arrived. See [Raw capture](raw-capture.md). |
 | `raw/_errors.log` | What went wrong in a capture, which never shows in the agent. |
 | `imported/<tool>/<session>.jsonl` | Sessions rebuilt by `sessionly import`. See [Past sessions](past-sessions.md). |
-| `transcript-facts/<tool>/<session>.json` | Cost, usage, models and branch kept from a transcript, which the agent may delete. |
+| `transcript-facts/<tool>/<session>.json` | Cost, usage, models, branch and the session's name kept from a transcript, which the agent may delete. |
 | `worktrees/<tool>/<session>.jsonl` | The other worktrees of its repository a session's files were in, and the repository, noted while they were there. See [What an upload contains](upload-contents.md). |
 | `agent-versions/<tool>/<session>` | The version of the agent a session started on, where only the hooks could note it: [Grok](cursor-and-grok.md)'s. |
 | `activity/` | The model that names what shell commands were doing, where `sessionly model install` put one, with `source`: the checksums of what was downloaded. See [What commands were doing](command-activity.md). |
@@ -59,4 +59,5 @@ Files and folders there are created readable only by you (0600 and 0700).
 - In a repository set up for cloud sessions: `.sessionly/hook.sh`, entries in
   `.claude/settings.json` and `.cursor/hooks.json`, and a section of `AGENTS.md`.
 - The agents' own files are read and never written: `~/.claude/projects`, `~/.cursor/projects`,
-  `~/.grok`, `~/.codex` and OpenCode's `opencode.db`.
+  `~/.grok`, `~/.codex`, OpenCode's `opencode.db`, and the Cursor editor's `state.vscdb`, for a
+  chat's name only.

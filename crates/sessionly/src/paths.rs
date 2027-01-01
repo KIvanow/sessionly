@@ -53,6 +53,10 @@ pub fn codex_home() -> Option<PathBuf> {
 /// `~/Library/Application Support/Cursor` on macOS, `%APPDATA%\Cursor` on
 /// Windows).
 pub fn cursor_state_db() -> Option<PathBuf> {
+    // A unit test never reads the editor's database of whoever runs it.
+    if cfg!(test) {
+        return None;
+    }
     let settings = if cfg!(target_os = "macos") {
         home_dir().map(|h| h.join("Library").join("Application Support"))
     } else if cfg!(windows) {

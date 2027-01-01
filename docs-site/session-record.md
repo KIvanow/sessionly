@@ -11,7 +11,7 @@ parent: Data and privacy
 branch). Records are stored in `~/.sessionly/ledger.db` (SQLite).
 
 Claude Code deletes old transcripts, so after each read Sessionly saves what it needs from one
-(cost, usage, models, branch) under `~/.sessionly/transcript-facts/`. The ledger itself is
+(cost, usage, models, branch, the session's name) under `~/.sessionly/transcript-facts/`. The ledger itself is
 derived data: delete it and `sessionly sync --force` rebuilds it from the raw capture and those
 saved facts. A normal sync never removes a session; `--force` also drops sessions whose raw
 capture has been deleted. (The one exception: the thread of a Codex subagent that was first
@@ -49,10 +49,10 @@ The record holds metadata and short previews, not full content:
 
   | Agent | Where the name comes from |
   |---|---|
-  | Claude Code | The transcript: the name given with `/rename`, else the one Claude Code gave the session. The latest counts. Kept when the transcript is deleted. |
+  | Claude Code | The transcript: the name given with `/rename` or as the session started, else the one Claude Code gave it. The latest counts. Kept when the transcript is deleted. |
   | Codex | `session_index.jsonl` in Codex's folder: the thread's latest name. |
-  | Cursor | The editor's database (`User/globalStorage/state.vscdb` in Cursor's settings folder), read without writing to it: the chat's name. Only that one value is read. |
-  | Grok | Its session summary: the generated title. |
+  | Cursor | The editor's database (`User/globalStorage/state.vscdb` in Cursor's settings folder), read without writing to it: the chat's name. Only that one value is read. A rename there is picked up at the next sync, and a chat deleted there keeps the name it had. |
+  | Grok | Its session summary: the generated title, else the summary itself. |
   | OpenCode | The session's title. |
 - Full prompts, file contents and successful command output stay in the raw capture.
 

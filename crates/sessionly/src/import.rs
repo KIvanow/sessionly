@@ -628,8 +628,9 @@ fn source_bytes(found: &Found, data_dir: &Path) -> u64 {
     }
 }
 
-/// What a session is called, as a stamp: only Codex keeps that apart from the
-/// files, so a rename there has to redo the import.
+/// What a session is called, as a stamp: Codex keeps that apart from the
+/// files, so a rename there has to redo the import. (Cursor does too; a sync
+/// looks its names up itself.)
 fn name_hash(found: &Found) -> u64 {
     match found.source {
         CODEX => crate::import_codex::name_hash(found.name.as_deref()),

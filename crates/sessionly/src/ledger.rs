@@ -732,6 +732,19 @@ impl Ledger {
         Ok(Ledger { conn })
     }
 
+    /// What a stored session is called.
+    pub fn title(&self, session_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT title FROM sessions WHERE session_id = ?1",
+                [session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     pub fn fingerprint(&self, session_id: &str) -> Result<Option<Fingerprint>> {
         Ok(self
             .conn

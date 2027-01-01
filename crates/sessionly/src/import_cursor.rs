@@ -48,7 +48,6 @@ fn subagent_files(transcript: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Combined size of the files a session is imported from.
 /// The name Cursor gave a chat, or the one it was renamed to, from the
 /// editor's database (`paths::cursor_state_db`). Nothing when the database or
 /// the chat is not there, or cannot be read: a name is never worth failing a
@@ -68,6 +67,7 @@ pub fn chat_name(db: &Path, chat: &str) -> Option<String> {
     name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
 }
 
+/// Combined size of the files a session is imported from.
 pub fn session_bytes(transcript: &Path) -> u64 {
     std::iter::once(transcript.to_path_buf())
         .chain(subagent_files(transcript))

@@ -242,7 +242,8 @@ pub struct TranscriptSummary {
     pub reused_efforts: Vec<ReusedEffort>,
     /// What the main thread's last reply to a typed review says it found.
     pub review_replies: Vec<ReviewSaid>,
-    /// The name the session was given with `/rename`, latest first.
+    /// The latest name the session was given: with `/rename`, or as it
+    /// started.
     pub custom_title: Option<String>,
     /// The name Claude Code gave the session itself.
     pub ai_title: Option<String>,
