@@ -31,6 +31,8 @@ The record holds metadata and short previews, not full content:
 - **Prompts:** SHA-256, length and the first 200 characters.
 - **Tool calls:** tool, status, duration, file path, SHA-256 of the input, size of the output,
   and a one-line summary (the shell command, search pattern or URL, cut to 200 characters).
+  The optional `retry_key` hashes the exact shell command or the whole input for
+  another tool, before shortening it for the record. See [Retries](dashboard.md#retries).
   A failed call also keeps the first 200 characters of its error, which for a shell command is
   the start of its output (for a command of Codex's, the end of it).
   A shell command may also have an `activity`: what a model said it was doing (`labels`, null

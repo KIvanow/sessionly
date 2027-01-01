@@ -900,6 +900,8 @@ mod tests {
             ]
         );
         assert_eq!(s.active_ms, 21_000);
+        // Cursor's retries are not counted, so its calls carry no key.
+        assert!(s.tool_calls.iter().all(|c| c.retry_key.is_none()));
         let calls: Vec<_> = s
             .tool_calls
             .iter()
@@ -1272,6 +1274,8 @@ mod tests {
                 ("MCP:move", ToolStatus::NoResult, None, Some("p1")),
             ]
         );
+        // Cursor's retries are not counted, whatever a hook reported.
+        assert!(s.tool_calls.iter().all(|c| c.retry_key.is_none()));
         assert_eq!(s.models, ["claude-opus-5-5"]);
         assert_eq!(s.agent_version.as_deref(), Some("3.27.22"));
         assert_eq!(s.cost.unwrap().total_usd, 4.0);
@@ -1701,6 +1705,7 @@ mod tests {
         let s = crate::normalize::from_events(&events, facts.as_ref(), CURSOR).unwrap();
         assert_eq!(s.tool_calls.len(), 1);
         assert_eq!(s.tool_calls[0].tool, "Edit");
+        assert!(s.tool_calls[0].retry_key.is_none());
         assert_eq!((s.files[0].lines_added, s.files[0].lines_removed), (3, 1));
         assert!(!s.files[0].created);
     }

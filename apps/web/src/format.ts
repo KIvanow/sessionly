@@ -1,7 +1,35 @@
 // How numbers, times and names are shown. Pure functions, tested in test/.
-import { costIsFloor, MIN_N, pricedNothing, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RewriteCheckpoint, type RewriteTotals, type ToolCall } from "@sessionly/schema";
+import { costIsFloor, MIN_N, pricedNothing, type KeptAt, type OutcomeCheckpoint, type OutcomesAt, type RetryCoverage, type RetryReason, type RewriteCheckpoint, type RewriteTotals, type ToolCall } from "@sessionly/schema";
 
 const whole = new Intl.NumberFormat("en-US");
+
+const RETRY_REASON: Record<RetryReason, string> = {
+  cursor: "Cursor does not reliably record failures.",
+  grok_edit: "Grok file edits are not checked for retries.",
+  missing_command_key: "Some shell commands have no retry key. Older collectors omit it.",
+  missing_input: "Some calls have no input hash.",
+  missing_turn: "Some calls have no turn recorded.",
+  patch_part: "These edits were counted with the first file of their patch.",
+  no_calls: "No tool calls recorded.",
+};
+
+export function retryReason(reasons: RetryReason[] | null | undefined): string {
+  return reasons == null ? "Retries not counted yet." : reasons.map(reason => RETRY_REASON[reason]).join(" ");
+}
+
+export function retryRate(n: number | null): string {
+  if (n == null) return "–";
+  return n > 0 && n < 0.01 ? "<0.01" : n.toFixed(2);
+}
+
+export function retryCoverage(coverage: RetryCoverage): string {
+  const { uncounted, pending, partial } = coverage;
+  return [
+    pending && `${count(pending)} pending`,
+    uncounted > pending && `${count(uncounted - pending)} without usable calls`,
+    partial && `${count(partial)} partly counted`,
+  ].filter(Boolean).join(", ");
+}
 
 /** 1284 -> "1,284" */
 export function count(n: number): string {

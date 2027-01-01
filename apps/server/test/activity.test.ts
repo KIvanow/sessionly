@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Hono } from "hono";
-import { activityFrom, named, workerActivity, type Activity, type Named } from "../src/activity.ts";
+import { activityFrom, keptActivities, named, workerActivity, type Activity, type Named } from "../src/activity.ts";
 import { createApp, type Env } from "../src/app.ts";
 import { DEFAULT_ORG } from "../src/auth.ts";
 import { storeUpload } from "../src/sessions.ts";
@@ -50,7 +50,7 @@ async function call(app: Hono<Env>, method: string, path: string, body?: unknown
   return { status: response.status, body: (await response.json()) as any };
 }
 
-type Sent = { id: string; command?: string; activity?: unknown; tool?: string };
+type Sent = { id: string; command?: string; activity?: unknown; tool?: string; retry_key?: string; prompt_id?: string; status?: string };
 
 function upload(id: string, calls: Sent[], cloud = true) {
   return {
@@ -83,6 +83,29 @@ async function stored(id: string): Promise<{ text: string; calls: any[] }> {
   const text = String(row!.payload);
   return { text, calls: JSON.parse(text).session.tool_calls };
 }
+
+test("a rewritten command gets a fresh activity for its retry, even with the same call ID", async () => {
+  const model = firstWord();
+  const app = createApp(db, { activity: model });
+  const first = { id: "a", retry_key: "a".repeat(64), prompt_id: "turn", status: "failed", command: "test SECRET" };
+  const again = { ...first, id: "b", status: "ok" };
+  const build = { ...again, retry_key: "b".repeat(64), command: "build SECRET" };
+  const id = "rewritten";
+  assert.equal((await put(app, upload(id, [first, build]))).status, 200);
+  assert.equal((await put(app, upload(id, [first, again]))).status, 200);
+  assert.deepEqual(model.asked, ["test SECRET", "build SECRET", "test SECRET"]);
+  const kept = await stored(id);
+  assert.ok(!kept.text.includes("SECRET"));
+  assert.deepEqual(kept.calls[1].activity.labels, ["test"]);
+  const [row] = await db.asOrg(DEFAULT_ORG, scoped => scoped.query<{ n: string }>(
+    "SELECT retry_breakdown #>> '{by_activity,test,unchanged}' AS n FROM sessions WHERE org_id = $1 AND session_id = $2",
+    [scoped.orgId, id],
+  ));
+  assert.equal(row!.n, "1");
+  // A plain upload cannot put back the stale answer at storage time either.
+  assert.equal((await put(app, upload(id, [first, build]), "plain")).status, 200);
+  assert.equal((await stored(id)).calls[1].activity, undefined);
+});
 
 test("a command sent whole is named and not kept, and is asked about once", async () => {
   const model = firstWord();
@@ -337,7 +360,7 @@ test("a command not asked again in one organisation is still asked in another", 
     stop() {},
   };
   const sent = upload("two-orgs", [{ id: "t1", command: "a very long heredoc" }]) as any;
-  const kept = new Map([["t1", { labels: null, confidence: 0, model: "m1" }]]);
+  const kept = keptActivities([{ tool_use_id: "t1", activity: { labels: null, confidence: 0, model: "m1" } }]);
   await named(sent, kept, declining, undefined, "org-a");
   await named(sent, kept, declining, undefined, "org-a");
   await named(sent, kept, declining, undefined, "org-b");

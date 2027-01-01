@@ -442,6 +442,8 @@ struct Part {
     id: String,
     tool: String,
     input: Value,
+    /// The original input, before the import reduces it to a few fields.
+    retry_key: Option<String>,
     /// What a success answers with.
     result: Value,
     at: String,
@@ -584,7 +586,8 @@ fn text_of(output: &Value) -> String {
 /// `{secs, nanos}` as milliseconds.
 fn duration_ms(duration: &Value) -> Option<u64> {
     let secs = duration["secs"].as_u64()?;
-    Some(secs * 1000 + duration["nanos"].as_u64().unwrap_or(0) / 1_000_000)
+    secs.checked_mul(1000)?
+        .checked_add(duration["nanos"].as_u64().unwrap_or(0) / 1_000_000)
 }
 
 /// What the person typed. The editor extension puts the open files and the
@@ -601,6 +604,15 @@ fn typed(message: &str) -> &str {
 fn time_of(ms: &Value) -> Option<String> {
     let time = DateTime::from_timestamp_millis(ms.as_i64()?)?;
     Some(time.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+/// Some paginated items record only the completion time and duration.
+fn item_start(payload: &Value, ended: &str) -> Option<String> {
+    time_of(&payload["started_at_ms"]).or_else(|| {
+        let ms = duration_ms(&payload["item"]["duration"])?;
+        let start = crate::normalize::start_time(parse_time(ended)?, ms)?;
+        Some(start.to_rfc3339_opts(SecondsFormat::Millis, true))
+    })
 }
 
 /// The response to a successful edit that put in and took out `lines`.
@@ -627,6 +639,7 @@ fn file_parts(id: &str, changes: &Value, cwd: Option<&str>, like: &Part) -> Vec<
         let content = content.as_str().unwrap_or_default();
         content.lines().map(|l| format!("{sign}{l}")).collect()
     };
+    let key = crate::normalize::input_key(changes);
     let files = changes.as_object().into_iter().flatten().enumerate();
     files
         .map(|(n, (path, change))| {
@@ -648,6 +661,7 @@ fn file_parts(id: &str, changes: &Value, cwd: Option<&str>, like: &Part) -> Vec<
                 id: part_id(id, n),
                 tool: if kind == "add" { "Write" } else { "Edit" }.to_string(),
                 input: json!({ "file_path": resolve(path, cwd) }),
+                retry_key: key.clone(),
                 result: edited(&lines, kind == "add"),
                 at: like.at.clone(),
                 turn: like.turn.clone(),
@@ -665,6 +679,11 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
     let id = item["id"].as_str().unwrap_or_default();
     let elapsed = || Some((parse_time(ended)? - parse_time(&like.at)?).num_milliseconds());
     let ms = duration_ms(&item["duration"]).or(elapsed().map(|ms| ms.max(0) as u64));
+    if like.at.is_empty() {
+        // Keep the duration unknown so a paired function can supply
+        // the start. Without a pair only completion is known.
+        like.at = ended.to_string();
+    }
     let end = |how: Outcome| Some((ended.to_string(), how, ms));
     let finished = |error: &str| match status {
         "declined" => end(Outcome::Rejected),
@@ -699,6 +718,7 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
                 .as_str()
                 .map(|d| d.trim_start_matches("file://"));
             like.tool = "Bash".into();
+            like.retry_key = shell_key(&item["command"]);
             like.input = json!({ "command": command_line(&item["command"]), "workdir": dir });
             like.result = json!({ "_bytes": output.len() });
             vec![like]
@@ -711,6 +731,7 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
             like.done = finished(item["error"]["message"].as_str().unwrap_or("failed"));
             let name = |key: &str| item[key].as_str().unwrap_or_default();
             like.tool = format!("mcp__{}__{}", name("server"), name("tool"));
+            like.retry_key = crate::normalize::input_key(&item["arguments"]);
             like.input = slim_input(&item["arguments"]);
             like.result = json!({ "_bytes": item["result"].to_string().len() });
             vec![like]
@@ -718,13 +739,20 @@ fn item_parts(item: &Value, cwd: Option<&str>, ended: &str, mut like: Part) -> V
         "WebSearch" => {
             like.done = end(Outcome::Ok);
             like.tool = "WebSearch".into();
-            like.input = json!({ "query": item["query"] });
+            if !item["query"].is_null() {
+                like.input = json!({ "query": item["query"] });
+                like.retry_key = crate::normalize::input_key(&like.input);
+            }
             vec![like]
         }
         "CollabAgentToolCall" if item["tool"] == "spawn_agent" => {
             like.done = finished("failed");
             like.tool = "Agent".into();
-            like.input = slim_input(&json!({ "description": item["prompt"] }));
+            if !item["prompt"].is_null() {
+                let input = json!({ "description": item["prompt"] });
+                like.retry_key = crate::normalize::input_key(&input);
+                like.input = slim_input(&input);
+            }
             vec![like]
         }
         _ => Vec::new(),
@@ -851,12 +879,17 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                         else {
                             return;
                         };
-                        if paginated && kept_as_items(name, p) {
+                        // Keep direct exec_command starts until they have
+                        // been paired with their CommandExecution items.
+                        if paginated && name != "exec_command" && kept_as_items(name, p) {
                             return;
                         }
-                        let arguments = p["arguments"].as_str().unwrap_or_default();
-                        let input = serde_json::from_str(arguments)
-                            .unwrap_or_else(|_| Value::String(arguments.to_string()));
+                        let input = match &p["arguments"] {
+                            Value::String(text) if text.is_empty() => Value::Null,
+                            Value::String(text) => serde_json::from_str(text)
+                                .unwrap_or_else(|_| Value::String(text.clone())),
+                            value => value.clone(),
+                        };
                         call(id, name, input);
                     }
                     "custom_tool_call" => {
@@ -991,8 +1024,9 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                                 id: id.clone(),
                                 tool: String::new(),
                                 input: Value::Null,
+                                retry_key: None,
                                 result: json!({ "_bytes": 0 }),
-                                at: time_of(&p["started_at_ms"]).unwrap_or(at.to_string()),
+                                at: item_start(p, at).unwrap_or_default(),
                                 turn: p["turn_id"].as_str().map(String::from).or(turn.clone()),
                                 model: model.clone(),
                                 done: None,
@@ -1021,6 +1055,7 @@ fn read(path: &Path, thread: &str) -> Result<Thread> {
                             id: id.to_string(),
                             tool: String::new(),
                             input: Value::Null,
+                            retry_key: None,
                             result: Value::Null,
                             at: at.to_string(),
                             turn: turn.clone(),
@@ -1122,7 +1157,7 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
     t.calls.retain(|call| {
         if !matches!(
             call.name.as_str(),
-            "shell" | "shell_command" | "local_shell" | "container.exec"
+            "shell" | "shell_command" | "local_shell" | "container.exec" | "exec_command"
         ) {
             return true;
         }
@@ -1133,12 +1168,27 @@ fn drop_shell_calls_kept_as_items(t: &mut Thread) {
             .and_then(Vec::pop)
         {
             Some(part) => {
+                // The item may have rendered an argument vector as a
+                // single line, losing the original quoting or whitespace.
+                if let Some(key) = call_shell_key(call) {
+                    part.retry_key = Some(key);
+                }
+                if let Some((end, _, ms @ None)) = &mut part.done {
+                    if let (Some(start), Some(stop)) = (parse_time(&call.at), parse_time(end)) {
+                        if start <= stop {
+                            part.at.clone_from(&call.at);
+                            *ms = Some((stop - start).num_milliseconds() as u64);
+                        }
+                    }
+                }
                 if !call.id.is_empty() {
                     part.id.clone_from(&call.id);
                 }
                 false
             }
-            _ => true,
+            // The paginated layout records exec_command outcomes only
+            // as items. Keep the existing behavior for unmatched calls.
+            _ => call.name != "exec_command",
         }
     });
 }
@@ -1212,6 +1262,30 @@ fn script_of<'a>(shell: &str, flag: &str, script: &'a str) -> Option<&'a str> {
         }
     }
     Some(script)
+}
+
+/// A shell wrapper holds the exact script. Other argument vectors have
+/// no command text: keep argument boundaries lost by the display string.
+fn shell_key(command: &Value) -> Option<String> {
+    if let Some(text) = command.as_str() {
+        return crate::normalize::command_key(text);
+    }
+    let words = command.as_array()?;
+    if let [shell, flag, script] = words.as_slice() {
+        if script_of(shell.as_str()?, flag.as_str()?, script.as_str()?).is_some() {
+            return crate::normalize::command_key(script.as_str()?);
+        }
+    }
+    crate::normalize::argv_key(words)
+}
+
+fn call_shell_key(call: &Call) -> Option<String> {
+    let field = if call.name == "exec_command" {
+        "cmd"
+    } else {
+        "command"
+    };
+    shell_key(&call.input[field])
 }
 
 fn command_line(command: &Value) -> Option<String> {
@@ -1391,7 +1465,8 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
         }
         None => None,
     };
-    let part = |id: String, tool: String, input: Value, result: Value| Part {
+    let part = |id: String, tool: String, input: Value, result: Value, retry_key| Part {
+        retry_key,
         id,
         tool,
         input,
@@ -1407,13 +1482,21 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
     if edits.is_empty() {
         let (tool, input) = canonical(call);
         let bytes = call.output.as_ref().map_or(0, |(_, text)| text.len());
+        let key = if tool == "Bash" {
+            // The model's own text, including a literal shell wrapper.
+            call_shell_key(call)
+        } else {
+            crate::normalize::input_key(&call.input)
+        };
         return vec![part(
             call.id.clone(),
             tool,
             input,
             json!({ "_bytes": bytes }),
+            key,
         )];
     }
+    let key = crate::normalize::input_key(&call.input);
     let edits = edits.into_iter().enumerate();
     edits
         .map(|(n, edit)| {
@@ -1423,6 +1506,7 @@ fn call_parts(call: &Call, seen: Option<&Seen>) -> Vec<Part> {
                 tool.to_string(),
                 json!({ "file_path": edit.path }),
                 edited(&edit.lines, edit.created),
+                key.clone(),
             )
         })
         .collect()
@@ -1449,6 +1533,7 @@ fn push_calls(
             "tool_use_id": part.id,
             "tool_name": part.tool,
             "tool_input": part.input,
+            "_retry_key": part.retry_key,
         });
         if let Some((agent_id, agent_type)) = agent {
             base["agent_id"] = json!(agent_id);
@@ -2838,6 +2923,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn paginated_exec_commands_preserve_their_overlapping_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("rollout-2026-11-16T12-00-00-{MAIN}.jsonl"));
+        let done = |second, id, code| {
+            event(
+                second,
+                "item_completed",
+                json!({
+                    "thread_id":MAIN,"turn_id":"t1","item":{"id":id,"type":"CommandExecution",
+                        "command":["bash","-lc","make"],"status":"completed","exit_code":code}
+                }),
+            )
+        };
+        write(
+            &path,
+            &[
+                meta(MAIN, json!({"history_mode":"paginated"})),
+                event(0, "task_started", json!({"turn_id":"t1"})),
+                function(1, "c1", "exec_command", json!({"cmd":"make"})),
+                function(2, "c2", "exec_command", json!({"cmd":"make"})),
+                done(3, "i1", 1),
+                done(4, "i2", 0),
+            ],
+        );
+        let (events, _) = session(&path, &[], None).unwrap();
+        let s = crate::normalize::from_events(&events, None, CODEX).unwrap();
+        assert_eq!(s.tool_calls.len(), 2);
+        for (i, c) in s.tool_calls.iter().enumerate() {
+            assert_eq!(c.at, parse_time(&ts(i as u32 + 1)));
+            assert_eq!(c.duration_ms, Some(2000));
+            assert_eq!(c.retry_key, crate::normalize::command_key("make"));
+        }
+    }
+
+    #[test]
     fn a_paginated_shell_call_and_its_item_are_one_command() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(format!(
@@ -2909,6 +3031,23 @@ pub(crate) mod tests {
         assert_eq!(ids.len(), 6, "{ids:?}");
         assert!(ids.iter().all(|id| !id.is_empty()));
         assert!(ids.contains(&"c1") && ids.contains(&"c2"));
+        let session = crate::normalize::from_events(&events, None, CODEX).unwrap();
+        for id in ["c1", "c2"] {
+            let call = session
+                .tool_calls
+                .iter()
+                .find(|c| c.tool_use_id == id)
+                .unwrap();
+            assert_eq!(call.retry_key, crate::normalize::command_key("make"));
+            assert_eq!(call.at, parse_time(&ts(if id == "c1" { 2 } else { 4 })));
+            assert_eq!(call.duration_ms, Some(1_000));
+        }
+        let paired = session
+            .tool_calls
+            .iter()
+            .find(|c| c.tool_use_id == "c4")
+            .unwrap();
+        assert_eq!(paired.retry_key, crate::normalize::command_key("rg TODO"));
         let mut events = events;
         let start = json!({"hook":"PreToolUse","received_at":ts(2),"payload":{"session_id":MAIN,"turn_id":"t1","tool_use_id":"c1","tool_name":"Bash"}});
         crate::changes::restore_starts(&mut events, &[start]);
@@ -3094,6 +3233,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn missing_arguments_do_not_become_retry_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("rollout-2026-11-16T12-00-00-{MAIN}.jsonl"));
+        write(
+            &path,
+            &[
+                meta(MAIN, json!({})),
+                event(1, "task_started", json!({ "turn_id": "t1" })),
+                item(
+                    2,
+                    "function_call",
+                    json!({ "name": "mcp__test__search", "call_id": "m1" }),
+                ),
+                item(
+                    3,
+                    "function_call",
+                    json!({ "name": "mcp__test__search", "call_id": "m2", "arguments":null }),
+                ),
+                event(
+                    4,
+                    "item_completed",
+                    json!({ "thread_id":MAIN, "turn_id":"t1", "item": {
+                "type":"CollabAgentToolCall", "id":"a", "tool":"spawn_agent","status":"failed" } }),
+                ),
+            ],
+        );
+        let (events, _) = session(&path, &[], None).unwrap();
+        let s = crate::normalize::from_events(&events, None, CODEX).unwrap();
+        assert_eq!(s.tool_calls.len(), 3);
+        for call in s.tool_calls {
+            assert!(call.retry_key.is_none());
+            assert!(call.input_sha256.is_empty());
+        }
+    }
+
+    #[test]
     fn reads_the_paginated_layout() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(format!(
@@ -3221,6 +3398,7 @@ pub(crate) mod tests {
         );
         assert_eq!(s.tool_calls[0].input_summary.as_deref(), Some("make"));
         assert_eq!(s.tool_calls[0].duration_ms, Some(2500));
+        assert_eq!(s.tool_calls[0].at, parse_time("2026-11-16T10:00:02.500Z"));
         let error = s.tool_calls[0].error.as_deref().unwrap();
         assert_eq!(error.chars().count(), 200);
         assert!(error.ends_with("useful tail"), "{error:?}");
@@ -3275,11 +3453,45 @@ pub(crate) mod tests {
         assert_eq!(moved[0].lines, ["-x", "+y"]);
 
         let patch = call("apply_patch", json!(PATCH));
+        let parts = call_parts(&patch, None);
+        let corrected = call_parts(
+            &call("apply_patch", json!(PATCH.replace("new_one", "fixed"))),
+            None,
+        );
+        assert_eq!(
+            parts[0].retry_key,
+            crate::normalize::input_key(&patch.input)
+        );
+        assert_eq!(parts[0].retry_key, parts[1].retry_key);
+        for (before, after) in parts.iter().zip(&corrected) {
+            assert_ne!(before.retry_key, after.retry_key);
+        }
+        let moved = |from: &str| {
+            file_parts(
+                "m",
+                &json!({(from): {"move_path":"c", "type":"update"}}),
+                None,
+                &parts[0],
+            )
+        };
+        assert_ne!(moved("a")[0].retry_key, moved("b")[0].retry_key);
+        assert_ne!(
+            shell_key(&json!(["cat", "a b"])),
+            shell_key(&json!(["cat", "a", "b"]))
+        );
+        assert_eq!(
+            shell_key(&json!(["bash", "-lc", " test  "])),
+            crate::normalize::command_key(" test  ")
+        );
         assert!(matches!(
             outcome(&patch, None, "patch does not apply", true).0,
             Outcome::Failed(_)
         ));
         let shell = call("exec_command", json!({ "cmd": "sleep 9" }));
+        assert_eq!(
+            call_parts(&shell, None)[0].retry_key,
+            crate::normalize::command_key("sleep 9")
+        );
         let cut = "Wall time: 2.0 seconds\naborted by user";
         assert!(matches!(
             outcome(&shell, None, cut, false),

@@ -278,6 +278,10 @@ export interface Totals {
    */
   review_runs: number;
   sessions_reviews_unknown: number;
+  /** Pooled across calls that could be checked, null when there were none. */
+  unchanged_retries_per_100: number | null;
+  retry_calls: number;
+  retry_coverage: RetryCoverage;
   /** The agents the sessions ran in (`claude-code`, `cursor`, `grok`, `codex`, `opencode`), in name order. */
   tools: string[];
   /** The main model of each session, in name order. Agents that record none add nothing. */
@@ -364,6 +368,8 @@ export interface CompareSessions {
   cost_per_kept_line: CompareStat & { zero_kept: number; excluded_floor: number };
   /** Share of measured files rewritten, over sessions that ended 7 days ago or more. */
   rewrite_rate: CompareStat;
+  unchanged_retries_per_100: CompareStat;
+  retry_coverage: RetryCoverage;
 }
 
 export interface CompareGroup {
@@ -531,6 +537,32 @@ export interface VersionTimeline {
   }[];
 }
 
+/** Why a call could not be checked for retries. */
+export type RetryReason = "cursor" | "grok_edit" | "missing_command_key" | "missing_input" | "missing_turn" | "patch_part" | "no_calls";
+
+export interface RetryCounts {
+  /** Both counts are null when no call could be checked. */
+  unchanged: number | null;
+  after_change: number | null;
+  /** Calls with enough information to check that succeeded or failed, including first attempts. */
+  calls: number;
+  /** Nonempty for a partial count too. */
+  reasons: RetryReason[];
+}
+
+export interface SessionRetries extends RetryCounts {
+  by_tool: Record<string, RetryCounts>;
+  by_activity: Record<string, RetryCounts>;
+}
+
+export interface RetryCoverage {
+  /** Sessions contributing no calls, including those still waiting to be counted. */
+  uncounted: number;
+  pending: number;
+  /** Sessions contributing only some of their calls. */
+  partial: number;
+}
+
 export interface SessionRow {
   machine_id: string;
   /** The agent the session ran in: `claude-code`, `cursor`, `grok`, `codex` or `opencode`. */
@@ -564,6 +596,9 @@ export interface SessionRow {
   lines_removed: number;
   /** Review runs (`/code-review` and the like). Null when the collector that sent it did not count them, or for a Codex session whose rollout was not there to read. */
   review_runs: number | null;
+  unchanged_retries: number | null;
+  /** Null until the session has been counted. */
+  retry_reasons: RetryReason[] | null;
   content: string;
   captured_by: string | null;
   rewrite: RewriteTotals | null;
@@ -577,6 +612,8 @@ export interface SessionList {
 }
 
 export interface SessionDetail {
+  /** Null until counted. A counted session can still have no usable calls. */
+  retries: SessionRetries | null;
   owner_email: string;
   updated_at: string;
   upload: Upload;

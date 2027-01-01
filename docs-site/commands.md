@@ -52,8 +52,11 @@ The filters of `list` and `summary`: `--repo`, `--user`, `--model`, `--tool`, `-
 
 ## Settings
 
-`sessionly settings` shows what is set. With an option it changes one, in
-`~/.sessionly/config.json`:
+`sessionly settings` shows what is set. It lists [retry keys](dashboard.md#retries)
+separately from line hashes. Retry keys are included at both content levels.
+The line hash setting controls only the hashes used for pull request reports.
+
+Options change the settings in `~/.sessionly/config.json` as follows.
 
 | Option | Default | |
 |---|---|---|

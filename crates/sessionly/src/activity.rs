@@ -884,12 +884,17 @@ impl Namer {
         before: Option<&Session>,
     ) {
         let cloud = session.runtime.is_some();
-        let kept: HashMap<&str, &Activity> = before
+        let kept: HashMap<_, _> = before
             .map(|before| {
                 before
                     .tool_calls
                     .iter()
-                    .filter_map(|call| Some((call.tool_use_id.as_str(), call.activity.as_ref()?)))
+                    .filter_map(|call| {
+                        Some((
+                            call.tool_use_id.as_str(),
+                            (call.retry_key.as_ref(), call.activity.as_ref()?),
+                        ))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -904,7 +909,16 @@ impl Namer {
             let command = commands.get(&call.tool_use_id).filter(|command| {
                 !command.trim().is_empty() && !command.ends_with('…') && command.len() <= MOST_BYTES
             });
-            let was = kept.get(call.tool_use_id.as_str()).copied();
+            // A hook can change the command after the first capture.
+            // Older sessions have no key and can only be matched by ID.
+            let was = kept
+                .get(call.tool_use_id.as_str())
+                .copied()
+                .and_then(|(key, answer)| {
+                    key.zip(call.retry_key.as_ref())
+                        .is_none_or(|(a, b)| a == b)
+                        .then_some(answer)
+                });
             match self {
                 Namer::Off => call.activity = was.cloned(),
                 Namer::Keep => {
@@ -928,6 +942,23 @@ impl Namer {
     }
 }
 
+/// Hooks may rewrite a command after PreToolUse. Prefer the actual
+/// command reported on completion for both retries and activity.
+pub(crate) fn completed_command(event: &Value) -> Option<&str> {
+    if event["origin"] != "transcript"
+        && matches!(
+            event["hook"].as_str(),
+            Some("PostToolUse" | "PostToolUseFailure")
+        )
+    {
+        event["payload"]["tool_input"]["command"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    }
+}
+
 /// The whole command of each shell call in a capture's events, by tool call.
 pub fn commands(events: &[Value]) -> HashMap<String, String> {
     let mut found = HashMap::new();
@@ -937,9 +968,13 @@ pub fn commands(events: &[Value]) -> HashMap<String, String> {
             p["tool_use_id"].as_str(),
             p["tool_input"]["command"].as_str(),
         ) {
-            found
-                .entry(id.to_string())
-                .or_insert_with(|| command.to_string());
+            if let Some(executed) = completed_command(event) {
+                found.insert(id.to_string(), executed.to_string());
+            } else {
+                found
+                    .entry(id.to_string())
+                    .or_insert_with(|| command.to_string());
+            }
         }
     }
     found
@@ -1126,6 +1161,17 @@ mod tests {
         assert_eq!(session.tool_calls[0].activity, Some(said(&["test"], "m1")));
         assert_eq!(session.tool_calls[1].activity, None);
         assert!(session.tool_calls.iter().all(|call| call.command.is_none()));
+    }
+
+    #[test]
+    fn a_rewritten_command_does_not_inherit_the_requested_commands_activity() {
+        let mut before = of(vec![shell("t1")]);
+        before.tool_calls[0].retry_key = crate::normalize::command_key("cargo build");
+        before.tool_calls[0].activity = Some(said(&["build"], "m1"));
+        let mut session = of(vec![shell("t1")]);
+        session.tool_calls[0].retry_key = crate::normalize::command_key("cargo test");
+        Namer::Off.name(&mut session, &HashMap::new(), Some(&before));
+        assert!(session.tool_calls[0].activity.is_none());
     }
 
     #[test]

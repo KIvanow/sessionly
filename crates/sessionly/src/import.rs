@@ -263,14 +263,32 @@ fn read_file(
         if facts.cwd.is_none() {
             facts.cwd = row["cwd"].as_str().map(String::from);
         }
-        if let Some(id) = row["promptId"].as_str() {
-            prompt_id = Some(id.to_string());
+        // A task notification has its own id, but work it sets going while
+        // a prompt is still being answered belongs to that prompt. Once the
+        // turn has stopped, the notification's work is its own turn, as
+        // the hooks record it.
+        // Legacy slash commands have a turn ID even though the tagged
+        // text is excluded from the person's prompt previews.
+        let command = row["type"] == "user"
+            && row["turnOrigin"].is_null()
+            && row["isMeta"] != true
+            && row["isCompactSummary"] != true
+            && {
+                let text = text_of(&row["message"]["content"]);
+                let start = text.trim_start();
+                start.starts_with("<command-name>") || start.starts_with("<command-message>")
+            };
+        if agent.is_some() || open_turn.is_none() || command {
+            if let Some(id) = row["promptId"].as_str() {
+                prompt_id = Some(id.to_string());
+            }
         }
         match row["type"].as_str() {
             Some("user") if is_prompt(&row) && agent.is_none() => {
                 if let (Some(id), Some(done)) = (open_turn.take(), answered_at.take()) {
                     out.push(&done, "Stop", json!({ "prompt_id": id }));
                 }
+                prompt_id = row["promptId"].as_str().map(String::from);
                 open_turn = Some(row["promptId"].clone());
                 asked = open_turn.clone();
                 taken_up = false;
@@ -532,7 +550,7 @@ impl AgentHomes {
 
 /// Raised when an importer reads more, or differently, from the same files,
 /// so that sessions imported by an older binary are imported again.
-const IMPORT_VERSION: u64 = 18;
+const IMPORT_VERSION: u64 = 19;
 
 fn import_start(import_file: &Path) -> Option<Value> {
     use std::io::BufRead;
@@ -1769,6 +1787,37 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_slash_command_starts_its_own_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p/command.jsonl");
+        write_rows(
+            &path,
+            &[
+                user(1, "p1", json!("go"), json!({})),
+                tool_use(2, "t1", "Bash", json!({"command":"make"})),
+                result(3, "t1", json!({"is_error":true}), json!({})),
+                json!({"type":"system","subtype":"turn_duration","timestamp":ts(4)}),
+                user(
+                    5,
+                    "p2",
+                    json!("<command-name>/security-review</command-name>"),
+                    json!({}),
+                ),
+                tool_use(6, "t2", "Bash", json!({"command":"make"})),
+                result(7, "t2", json!({}), json!({})),
+                json!({"type":"system","subtype":"turn_duration","timestamp":ts(8)}),
+                user(9, "p3", json!("<command-message>security-review</command-message>\n<command-name>/security-review</command-name>"),json!({})),
+                tool_use(10, "t3", "Bash", json!({"command":"make"})),
+            ],
+        );
+        let events = events_from_transcript(&path).unwrap();
+        let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.tool_calls[0].prompt_id.as_deref(), Some("p1"));
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("p2"));
+        assert_eq!(s.tool_calls[2].prompt_id.as_deref(), Some("p3"));
+    }
+
+    #[test]
     fn a_turn_ends_for_its_prompt_when_a_background_task_reported_in_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p/notified.jsonl");
@@ -1808,6 +1857,7 @@ mod tests {
             Some(crate::session::Outcome::Completed)
         );
         assert_eq!(s.prompts[0].ended_at.unwrap().timestamp() % 60, 8);
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("p1"));
     }
 
     #[test]
@@ -1842,6 +1892,9 @@ mod tests {
         let s = crate::normalize::from_events(&events, None, "claude-code").unwrap();
         assert_eq!(s.prompts.len(), 1);
         assert_eq!(s.active_ms, 4_000 + 4_000);
+        // The turn had stopped: what the notification set going is its own
+        // turn, as the hooks record it, so it is no retry of the prompt's.
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("n1"));
     }
 
     #[test]

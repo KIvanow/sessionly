@@ -5,7 +5,7 @@
 import type { Compare, CompareGroup, CompareStat } from "@sessionly/schema";
 import type { ReactNode } from "react";
 import { costBasis, skewed, statCell } from "./comparison.ts";
-import { count, percent, unpriced, usd, usdEach } from "./format.ts";
+import { count, percent, retryCoverage, retryRate, retryReason, unpriced, usd, usdEach } from "./format.ts";
 
 export interface ColumnDef {
   id: string;
@@ -181,6 +181,19 @@ export const COLUMNS: ColumnDef[] = [
       if (g.tool === "cursor") return <>Not known for Cursor<span className="under">0 of {total}</span></>;
       return <Figure stat={{ ...stat, value: stat.median }} show={count} median={false} skew={false}
         more={<span className="under">{count(stat.n)} of {total} known</span>} />;
+    },
+  },
+  {
+    id: "retries",
+    group: "sessions",
+    label: () => "Unchanged retries per 100 calls",
+    help: "The same agent tried the same input again in one turn after a failure, with no file change between. Only calls that can be checked count.",
+    available: (c) => c.groups.every((g) => g.sessions.unchanged_retries_per_100 != null),
+    cell: (g) => {
+      if (g.tool === "cursor") return <>–<span className="under retry-reason">{retryReason(["cursor"])}</span></>;
+      const coverage = retryCoverage(g.sessions.retry_coverage);
+      return <Figure stat={g.sessions.unchanged_retries_per_100} show={retryRate}
+        more={coverage && <span className="under retry-reason">{coverage}</span>} />;
     },
   },
   {

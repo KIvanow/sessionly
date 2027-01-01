@@ -89,6 +89,15 @@ pub fn build_with(
     let Some((mut session, reviews)) = assemble(&events, facts.as_ref(), source) else {
         return Ok(None);
     };
+    // An edit may have a captured end even if the rollout lost its
+    // outcome. Its lines only became visible when the command finished.
+    for call in &mut session.tool_calls {
+        if call.status == ToolStatus::NoResult && applied.contains(&call.tool_use_id) {
+            if let Some(end) = seen.completed_at.get(&call.tool_use_id) {
+                call.duration_ms = elapsed_ms(call.at, Some(end.to_utc()));
+            }
+        }
+    }
     session.counts.shell_capture = seen.coverage.clone().map(|mut stats| {
         stats.recovered = applied.intersection(&seen.missing).count() as u64;
         stats
@@ -268,6 +277,7 @@ pub(crate) fn assemble(
     // Turns interrupted and not taken up again since: a stop that names one
     // later is a background task's, not its.
     let mut cut: HashSet<String> = HashSet::new();
+    let mut active_claude_prompt = None;
 
     for record in events {
         let p = &record["payload"];
@@ -309,6 +319,7 @@ pub(crate) fn assemble(
 
         let hook = record["hook"].as_str().unwrap_or_default();
         reviews.event(source, hook, p, at);
+        let before = s.tool_calls.len();
         let worked = p["tool_use_id"].is_string() || matches!(hook, "Stop" | "StopFailure");
         if let Some(at) = at.filter(|_| worked) {
             let call = p["tool_use_id"].as_str().map(String::from);
@@ -345,8 +356,21 @@ pub(crate) fn assemble(
                     s.captured_from_start = true;
                 }
             }
-            "SessionEnd" => s.end_reason = text("reason"),
+            "SessionEnd" => {
+                active_claude_prompt = None;
+                s.end_reason = text("reason");
+            }
             "UserPromptSubmit" => {
+                if source == crate::paths::CLAUDE_CODE && s.captured_by == CapturedBy::Hooks {
+                    // A submit can carry the id of a turn that already
+                    // stopped. The work after it is not that turn's.
+                    active_claude_prompt = p["prompt_id"]
+                        .as_str()
+                        .filter(|id| {
+                            !id.is_empty() && !stops.iter().any(|(stopped, _)| stopped == id)
+                        })
+                        .zip(at);
+                }
                 if let Some(id) = turn_of(p) {
                     cut.remove(&id);
                 }
@@ -367,6 +391,7 @@ pub(crate) fn assemble(
                 if id.as_ref().is_some_and(|id| cut.contains(id)) {
                     continue;
                 }
+                active_claude_prompt = None;
                 // A turn can stop more than once (a stop hook can make the agent
                 // continue); the latest stop is when it really ended.
                 // One taken up again keeps the end it had: a stop since ends
@@ -414,7 +439,6 @@ pub(crate) fn assemble(
             "PostToolUse" => {
                 if let Some(call) = tool_call(&mut s, &mut tool_ix, p, at) {
                     call.status = ToolStatus::Ok;
-                    call.duration_ms = p["duration_ms"].as_u64();
                     let response = &p["tool_response"];
                     // An imported result is reduced and carries its original size.
                     call.output_bytes = Some(
@@ -437,16 +461,22 @@ pub(crate) fn assemble(
                     // ends here too (a subagent's is stopped with the call
                     // that ran it).
                     let own = p["agent_id"].is_null();
-                    if let Some(id) = turn_of(p).filter(|_| interrupted && own) {
+                    // OpenCode also marks tools interrupted when cleaning
+                    // up a step. Only the reply tells how its turn ended.
+                    if let Some(id) = turn_of(p)
+                        .filter(|_| interrupted && own && source != crate::paths::OPENCODE)
+                    {
                         interrupts.extend(at.map(|at| (id.clone(), at)));
                         cut.insert(id);
+                    }
+                    if interrupted && own {
+                        active_claude_prompt = None;
                     }
                     call.status = if interrupted {
                         ToolStatus::Interrupted
                     } else {
                         ToolStatus::Failed
                     };
-                    call.duration_ms = p["duration_ms"].as_u64();
                     call.error = p["error"].as_str().map(|e| truncate(e, PREVIEW_CHARS));
                 }
             }
@@ -498,6 +528,48 @@ pub(crate) fn assemble(
                 }
             }
             _ => {}
+        }
+        if matches!(hook, "PostToolUse" | "PostToolUseFailure") {
+            if let Some(&i) = p["tool_use_id"].as_str().and_then(|id| tool_ix.get(id)) {
+                let call = &mut s.tool_calls[i];
+                if s.captured_by == CapturedBy::Hooks
+                    && source != crate::paths::CURSOR
+                    && crate::activity::SHELL.contains(&call.tool.as_str())
+                {
+                    if let Some(command) = crate::activity::completed_command(record) {
+                        call.retry_key = command_key(command);
+                    }
+                }
+                let duration = p["duration_ms"].as_u64();
+                if i == before || call.at.is_none() {
+                    // With only a completion hook, the recorded time is
+                    // the end. Adding the duration to it delays the result.
+                    call.at = duration.and_then(|ms| start_time(at?, ms)).or(at);
+                }
+                call.duration_ms = duration.or_else(|| elapsed_ms(call.at, at));
+            }
+        }
+        // Claude Code hooks can adopt a task notification's ID while
+        // still answering the current prompt. Keep real prompt IDs intact.
+        if let (Some((active, last)), Some(now)) = (active_claude_prompt, at.filter(|_| worked)) {
+            active_claude_prompt = Some((active, now));
+            for call in &mut s.tool_calls[before..] {
+                let Some(id) = call.prompt_id.as_deref() else {
+                    continue;
+                };
+                if id != active
+                    && !s
+                        .prompts
+                        .iter()
+                        .any(|prompt| prompt.prompt_id.as_deref() == Some(id))
+                {
+                    if (now - last).num_milliseconds() > PAUSE_MS {
+                        active_claude_prompt = None;
+                        break;
+                    }
+                    call.prompt_id = Some(active.to_string());
+                }
+            }
         }
     }
     if s.session_id.is_empty() {
@@ -680,6 +752,17 @@ fn last_work(
     end
 }
 
+fn elapsed_ms(start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) -> Option<u64> {
+    let ms = (end? - start?).num_milliseconds();
+    (ms > 0).then_some(ms as u64)
+}
+
+pub(crate) fn start_time(end: DateTime<Utc>, duration_ms: u64) -> Option<DateTime<Utc>> {
+    end.checked_sub_signed(chrono::TimeDelta::try_milliseconds(
+        duration_ms.try_into().ok()?,
+    )?)
+}
+
 /// The turn a hook event belongs to. Claude Code names it `prompt_id`;
 /// Codex's hooks name it `turn_id`.
 fn turn_of(p: &Value) -> Option<String> {
@@ -687,6 +770,53 @@ fn turn_of(p: &Value) -> Option<String> {
         .into_iter()
         .find_map(|id| id.as_str().filter(|id| !id.is_empty()))
         .map(String::from)
+}
+
+/// Importers keep a reduced input. Hash the original before dropping
+/// fields or shortening strings, without keeping any more of the text.
+pub(crate) fn input_key(input: &Value) -> Option<String> {
+    (!input.is_null()).then(|| sha256_hex(input.to_string().as_bytes()))
+}
+
+pub(crate) fn command_key(command: &str) -> Option<String> {
+    (!command.is_empty()).then(|| sha256_hex(command.as_bytes()))
+}
+
+/// Where only an argument vector was recorded, hash its JSON representation
+/// so that a space within an argument is distinct from an argument boundary.
+pub(crate) fn argv_key(words: &[Value]) -> Option<String> {
+    (!words.is_empty() && words.iter().all(Value::is_string))
+        .then(|| sha256_hex(serde_json::to_string(words).unwrap().as_bytes()))
+}
+
+/// A different rule for matching attempts needs a new field. In particular
+/// neither a command preview nor the JSON around a command is its key.
+fn retry_key(source: &str, tool: &str, p: &Value, input: &Value, hash: &str) -> Option<String> {
+    // Cursor does not reliably record failures, so its retries are not
+    // counted, and a hash sent for them would serve no purpose.
+    if source == crate::paths::CURSOR {
+        return None;
+    }
+    if source == crate::paths::GROK
+        && matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+    {
+        return None;
+    }
+    if let Some(key) = p.get("_retry_key") {
+        return key
+            .as_str()
+            .filter(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+            .map(String::from);
+    }
+    if crate::activity::SHELL.contains(&tool) {
+        let command = input["command"].as_str()?;
+        return command_key(command);
+    }
+    (!hash.is_empty()).then(|| hash.to_string())
 }
 
 /// Find or create the tool call a tool event refers to.
@@ -723,6 +853,30 @@ fn tool_call<'a>(
                 input
             };
             let tool = renamed.or_else(|| text("tool_name")).unwrap_or_default();
+            // Older imports may outlive their source. A reduced input
+            // such as a read's path cannot recover the original range.
+            // Leave no fallback hash on previews in this case either.
+            // Older Codex and OpenCode imports can also have flattened
+            // shell argument lists. Their display text is not an exact key.
+            let reduced = s.captured_by == CapturedBy::Transcript
+                && s.source != crate::paths::CLAUDE_CODE
+                && (!crate::activity::SHELL.contains(&tool.as_str())
+                    || matches!(
+                        s.source.as_str(),
+                        crate::paths::CODEX | crate::paths::OPENCODE
+                    ))
+                && !p["_retry_key"].is_string();
+            // A Grok MCP wrapper can point to an arguments file whose
+            // contents may change between calls without changing its name.
+            let file_only = s.source == crate::paths::GROK
+                && input["tool_input"].is_null()
+                && (input["tool_input_file"].is_string()
+                    || (p["tool_name"] == "use_tool" && input["file"].is_string()));
+            let input_sha256 = if input.is_null() || reduced || file_only {
+                String::new()
+            } else {
+                sha256_hex(input.to_string().as_bytes())
+            };
             s.tool_calls.push(ToolCall {
                 tool_use_id: id.to_string(),
                 prompt_id: turn_of(p),
@@ -734,7 +888,12 @@ fn tool_call<'a>(
                     .iter()
                     .find_map(|k| input[*k].as_str())
                     .map(String::from),
-                input_sha256: sha256_hex(input.to_string().as_bytes()),
+                retry_key: if reduced || file_only {
+                    None
+                } else {
+                    retry_key(&s.source, &tool, p, input, &input_sha256)
+                },
+                input_sha256,
                 input_summary: input_summary(&tool, input),
                 skill: (tool == "Skill")
                     .then(|| input["skill"].as_str().and_then(skill_name))
@@ -965,6 +1124,97 @@ mod tests {
     }
 
     #[test]
+    fn retry_keys_use_the_exact_command_or_the_whole_input() {
+        let command = format!("{}  x\n", "a".repeat(600));
+        let input = json!({"command": command, "description": "one"});
+        let read = json!({"file_path": "p", "offset": 1});
+        let events = [
+            tool(1, "PreToolUse", "a", "Bash", input, json!({})),
+            tool(
+                2,
+                "PreToolUse",
+                "b",
+                "Bash",
+                json!({"command": command, "description": "two", "timeout": 12}),
+                json!({}),
+            ),
+            tool(
+                3,
+                "PreToolUse",
+                "c",
+                "Bash",
+                json!({"command": command.trim()}),
+                json!({}),
+            ),
+            tool(4, "PreToolUse", "d", "Read", read.clone(), json!({})),
+            tool(
+                5,
+                "PreToolUse",
+                "e",
+                "Read",
+                json!({"file_path":"p", "offset":2}),
+                json!({}),
+            ),
+            tool(6, "PreToolUse", "f", "Bash", json!({}), json!({})),
+        ];
+        let calls = from_events(&events, None, "claude-code")
+            .unwrap()
+            .tool_calls;
+        assert_eq!(calls[0].retry_key, Some(sha256_hex(command.as_bytes())));
+        assert_eq!(calls[0].retry_key, calls[1].retry_key);
+        assert_ne!(calls[0].input_sha256, calls[1].input_sha256);
+        assert_ne!(calls[0].retry_key, calls[2].retry_key);
+        assert_eq!(
+            calls[3].retry_key,
+            Some(sha256_hex(read.to_string().as_bytes()))
+        );
+        assert_ne!(calls[3].retry_key, calls[4].retry_key);
+        assert_eq!(calls[5].retry_key, None);
+    }
+
+    #[test]
+    fn missing_inputs_and_reduced_old_imports_have_no_retry_identity() {
+        let missing = tool(1, "PreToolUse", "a", "Read", Value::Null, json!({}));
+        let mut old = tool(
+            2,
+            "PreToolUse",
+            "b",
+            "Read",
+            json!({"file_path":"a"}),
+            json!({}),
+        );
+        old["origin"] = json!("transcript");
+        for call in from_events(&[missing, old], None, "opencode")
+            .unwrap()
+            .tool_calls
+        {
+            assert!(call.retry_key.is_none());
+            assert!(call.input_sha256.is_empty());
+        }
+    }
+
+    #[test]
+    fn joined_arguments_in_older_imports_cannot_recover_the_command() {
+        let mut old = tool(
+            1,
+            "PreToolUse",
+            "a",
+            "Bash",
+            json!({"command":"cat a b"}),
+            json!({}),
+        );
+        old["origin"] = json!("transcript");
+        for source in [crate::paths::CODEX, crate::paths::OPENCODE] {
+            let session = from_events(std::slice::from_ref(&old), None, source).unwrap();
+            assert!(session.tool_calls[0].retry_key.is_none());
+            assert_eq!(
+                session.tool_calls[0].input_summary.as_deref(),
+                Some("cat a b")
+            );
+        }
+    }
+
+    #[test]
     fn wrappers_resolve_when_the_record_is_built() {
         let events = [
             tool(
@@ -986,6 +1236,8 @@ mod tests {
         ];
         let s = from_events(&events, None, crate::paths::GROK).unwrap();
         assert_eq!(s.tool_calls[0].tool, "mcp__my_server__move");
+        assert!(s.tool_calls[0].retry_key.is_none());
+        assert!(s.tool_calls[0].input_sha256.is_empty());
         assert!(s.tool_calls[0].input_summary.is_none());
         let events = [tool(
             1,
@@ -1413,6 +1665,129 @@ mod tests {
     }
 
     #[test]
+    fn shell_retries_follow_the_command_after_a_hook_rewrite() {
+        let start = json!({"command":"make"});
+        let events = [
+            tool(1, "PreToolUse", "a", "Bash", start.clone(), json!({})),
+            tool(
+                2,
+                "PostToolUseFailure",
+                "a",
+                "Bash",
+                json!({"command":"make a"}),
+                json!({}),
+            ),
+            tool(3, "PreToolUse", "b", "Bash", start, json!({})),
+            tool(
+                4,
+                "PostToolUse",
+                "b",
+                "Bash",
+                json!({"command":"make b"}),
+                json!({}),
+            ),
+            tool(5, "PreToolUse", "c", "Bash", Value::Null, json!({})),
+            tool(
+                6,
+                "PostToolUse",
+                "c",
+                "Bash",
+                json!({"command":"make a"}),
+                json!({}),
+            ),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.tool_calls[0].retry_key, command_key("make a"));
+        assert_eq!(s.tool_calls[1].retry_key, command_key("make b"));
+        assert_eq!(s.tool_calls[2].retry_key, command_key("make a"));
+        let commands = crate::activity::commands(&events);
+        assert_eq!(commands["a"], "make a");
+        assert_eq!(commands["b"], "make b");
+    }
+
+    #[test]
+    fn hook_times_fill_in_missing_starts_and_durations() {
+        let input = json!({"command":"make"});
+        let events = [
+            tool(1, "PreToolUse", "a", "Bash", input.clone(), json!({})),
+            tool(
+                5,
+                "PostToolUseFailure",
+                "a",
+                "Bash",
+                input.clone(),
+                json!({}),
+            ),
+            tool(
+                9,
+                "PostToolUse",
+                "b",
+                "Bash",
+                input,
+                json!({"duration_ms": 4000}),
+            ),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.tool_calls[0].duration_ms, Some(4000));
+        assert_eq!(s.tool_calls[1].duration_ms, Some(4000));
+        assert_eq!(s.tool_calls[1].at.unwrap().timestamp() % 60, 5);
+    }
+
+    #[test]
+    fn task_notifications_in_an_open_claude_turn_keep_the_prompt() {
+        let run = |t, id, prompt| {
+            tool(
+                t,
+                "PreToolUse",
+                id,
+                "Bash",
+                json!({"command":"make"}),
+                json!({"prompt_id":prompt}),
+            )
+        };
+        let events = [
+            event(1, "UserPromptSubmit", json!({"prompt_id":"p1"})),
+            run(2, "a", "p1"),
+            run(3, "b", "n1"),
+            event(4, "Stop", json!({"prompt_id":"n1"})),
+            run(5, "c", "n2"),
+            event(6, "UserPromptSubmit", json!({"prompt_id":"p2"})),
+            run(7, "d", "p1"),
+            run(8, "e", "n3"),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        let turns: Vec<_> = s
+            .tool_calls
+            .iter()
+            .map(|c| c.prompt_id.as_deref().unwrap())
+            .collect();
+        assert_eq!(turns, ["p1", "p1", "n2", "p1", "p2"]);
+    }
+
+    #[test]
+    fn a_submit_under_a_stopped_turns_id_does_not_take_in_the_next_turn() {
+        let run = |t, id, prompt| {
+            tool(
+                t,
+                "PreToolUse",
+                id,
+                "Bash",
+                json!({"command":"make"}),
+                json!({"prompt_id":prompt}),
+            )
+        };
+        let events = [
+            event(1, "UserPromptSubmit", json!({"prompt_id":"p1"})),
+            run(2, "a", "p1"),
+            event(3, "Stop", json!({"prompt_id":"p1"})),
+            event(4, "UserPromptSubmit", json!({"prompt_id":"p1"})),
+            run(5, "b", "p2"),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("p2"));
+    }
+
+    #[test]
     fn a_turn_whose_stop_names_something_else_still_ends() {
         // A background task finished in the turn: what followed came under
         // the notification's id, which is no prompt's.
@@ -1522,6 +1897,7 @@ mod tests {
         ];
         let s = from_events(&events, None, "claude-code").unwrap();
         assert_eq!(s.active_ms, 2_000);
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("n1"));
         assert_eq!(s.prompts[0].outcome, None);
 
         events.insert(3, event(3, "Stop", n("p1")));

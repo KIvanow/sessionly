@@ -2,7 +2,7 @@ import { costIsFloor, type SessionList, type SessionRow } from "@sessionly/schem
 import { useEffect, useState } from "react";
 import { query } from "./api.ts";
 import { scopeParams, type Scope } from "./App.tsx";
-import { activeTime, cost, count, dateTime, modelName, repoName, toolName, usd } from "./format.ts";
+import { activeTime, cost, count, dateTime, modelName, repoName, retryReason, toolName, usd } from "./format.ts";
 import { Loader } from "./Loader.tsx";
 import { useApi } from "./useApi.ts";
 
@@ -16,6 +16,7 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
   const [typed, setTyped] = useState("");
   const [q, setQ] = useState("");
   const [offset, setOffset] = useState(0);
+  const [byRetries, setByRetries] = useState(false);
   // Search as you type, after a short pause.
   useEffect(() => {
     const timer = setTimeout(() => setQ(typed.trim()), 300);
@@ -25,7 +26,7 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
 
   const list = useApi<SessionList>(
     token,
-    `/sessions${query({ ...scopeParams(scope), q, limit: PAGE, offset })}`,
+    `/sessions${query({ ...scopeParams(scope), q, sort: byRetries ? "retries" : undefined, limit: PAGE, offset })}`,
     onSignOut,
   );
   const total = list.data?.total ?? 0;
@@ -54,7 +55,7 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
             <table className="rows">
               <thead>
                 <tr>
-                  <th scope="col">Started</th>
+                  <th scope="col" aria-sort={byRetries ? undefined : "descending"}>Started</th>
                   <th scope="col">Person</th>
                   <th scope="col">Repository</th>
                   <th scope="col">Session</th>
@@ -62,6 +63,15 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
                   <th scope="col">Model</th>
                   <th scope="col" className="num">Active</th>
                   <th scope="col" className="num">Cost</th>
+                  <th scope="col" className="num nowrap" aria-sort={byRetries ? "descending" : undefined}>
+                    <button
+                      className="quiet"
+                      title={byRetries ? "Show newest sessions first" : "Show the most unchanged retries first"}
+                      onClick={() => { setOffset(0); setByRetries(!byRetries); }}
+                    >
+                      Retries{byRetries && " ↓"}
+                    </button>
+                  </th>
                   <th scope="col" className="num">Files</th>
                   <th scope="col" className="num">Lines</th>
                   <th scope="col" className="num">Rewritten</th>
@@ -80,10 +90,10 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
               {count(offset + 1)}–{count(Math.min(offset + PAGE, total))} of {count(total)}
             </span>
             <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-              Newer
+              {byRetries ? "Previous" : "Newer"}
             </button>
             <button disabled={offset + PAGE >= total} onClick={() => setOffset(offset + PAGE)}>
-              Older
+              {byRetries ? "Next" : "Older"}
             </button>
           </div>
         </>
@@ -94,6 +104,7 @@ export function Sessions({ token, scope, onSignOut }: { token: string; scope: Sc
 }
 
 function Row({ s, reviews }: { s: SessionRow; reviews: boolean }) {
+  const reason = retryReason(s.retry_reasons);
   const name = s.title || s.first_prompt || `${s.session_id.slice(0, 8)}…`;
   // A cost that leaves requests out (to models without a known price) is a floor.
   const partial = s.cost_usd != null && costIsFloor({ source: s.cost_source, unpriced_requests: s.unpriced_requests });
@@ -122,6 +133,21 @@ function Row({ s, reviews }: { s: SessionRow; reviews: boolean }) {
         }
       >
         {cost(s.cost_usd, s.cost_source, usd, partial)}
+      </td>
+      <td className="num" title={reason || "Unchanged retries"}>
+        {s.unchanged_retries == null ? "–" : count(s.unchanged_retries)}
+        {reason && (
+          <span className="under retry-reason">
+            {s.retry_reasons == null
+              ? "Pending"
+              : s.retry_reasons.includes("no_calls")
+                ? "No calls"
+                : s.unchanged_retries == null
+                  ? "Unknown"
+                  : "Partial"}
+            <span className="sr-only">. {reason}</span>
+          </span>
+        )}
       </td>
       <td className="num">{count(s.files_changed)}</td>
       <td className="num nowrap">

@@ -3,6 +3,7 @@
 import { sizeCuts, type Compare, type CompareBy, type CompareGroup, type CompareNote, type CompareSessions } from "@sessionly/schema";
 import type { Principal } from "../auth.ts";
 import type { OrgDb } from "../db.ts";
+import { RETRY_TOTALS, retriesPer100, retryCoverage } from "../retries.ts";
 import { ENDED_AT } from "../seen-at.ts";
 import { CHECKPOINTS, NAMED_VERSION, UNKNOWN, where, type Filters } from "../sessions.ts";
 import { stat } from "./stats.ts";
@@ -57,6 +58,8 @@ const spread = (name: string, x: string, when: string) =>
 
 const COLUMNS = `
   count(*) AS sessions,
+  ${RETRY_TOTALS},
+  ${spread("retries", "100.0 * unchanged_retries / nullif(retry_calls, 0)", "retry_calls > 0")},
   count(DISTINCT owner_email) AS people,
   count(DISTINCT repo) AS repos,
   count(*) FILTER (WHERE runtime = 'cloud') AS cloud,
@@ -127,6 +130,7 @@ export async function compareSessions(
     SELECT source, ${model} AS model, ${version} AS version, owner_email, repo, runtime, ${ENDED_AT} AS ended,
            CASE WHEN cost_usd < 0 THEN 0 ELSE cost_usd END AS cost, cost_source, unpriced_requests,
            (payload->'session'->'cost'->>'prompts_covered') IS NOT NULL AS cost_partial,
+           unchanged_retries, retry_calls, retry_reasons,
            lines_added AS lines, starting_context, mcp IS NULL AND source <> 'cursor' AS unread,
            rw_files_measured::double precision AS rw_measured, rw_files_rewritten::double precision AS rw_rewritten,
            rw_lines_added AS rw_added, rw_lines_surviving AS rw_surviving,
@@ -204,6 +208,8 @@ export async function compareSessions(
     const side: CompareSessions = {
       sessions,
       people: num(row.people),
+      unchanged_retries_per_100: stat(num(row.retries_n), retriesPer100(row), quartiles(row, "retries")),
+      retry_coverage: retryCoverage(row),
       repos: num(row.repos),
       share_cloud: ratio(row.cloud, sessions),
       top_repo_share: ratio(topOf.get(key) ?? 0, sessions),

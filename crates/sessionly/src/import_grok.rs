@@ -360,6 +360,9 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
     let mut prompt_id: Option<String> = None;
     let mut prompt_text = String::new();
     let mut prompt_started = 0;
+    let mut unindexed = 0;
+    let mut in_prompt = false;
+    let prefix = if agent.is_some() { "subagent-" } else { "" };
 
     // The prompt last pushed and what has been said in answer to it since
     // the last tool call: a review's reply says how many findings it has.
@@ -412,6 +415,7 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
         }
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         if kind != "user_message_chunk" {
+            in_prompt = false;
             if let Some(now) = flush_prompt(out, &prompt_id, &mut prompt_text, prompt_started) {
                 flush_reply(&mut thread.said, &mut asked, &mut reply);
                 asked = Some(now);
@@ -421,11 +425,22 @@ fn read_thread(updates: &Path, out: &mut Builder, agent: Option<&str>) -> Result
             "agent_message_chunk" => {
                 reply.push_str(update["content"]["text"].as_str().unwrap_or_default());
             }
-            // What a subagent was told is its parent's call, not the person's prompt.
-            "user_message_chunk" if agent.is_some() => {}
             "user_message_chunk" => {
-                let index = update["_meta"]["promptIndex"].as_u64().unwrap_or(0);
-                let id = Some(format!("p{index}"));
+                let id = match update["_meta"]["promptIndex"].as_u64() {
+                    Some(index) => Some(format!("{prefix}p{index}")),
+                    None if in_prompt => prompt_id.clone(),
+                    None => {
+                        unindexed += 1;
+                        Some(format!("{prefix}unindexed-{unindexed}"))
+                    }
+                };
+                in_prompt = true;
+                // The subagent's assignment is part of the parent's
+                // tool call. Keep its turn without adding a user prompt.
+                if agent.is_some() {
+                    prompt_id = id;
+                    return;
+                }
                 if id != prompt_id {
                     if let Some(now) =
                         flush_prompt(out, &prompt_id, &mut prompt_text, prompt_started)
@@ -571,9 +586,11 @@ fn call_payload(id: &str, call: &Call, agent: Option<&str>) -> Value {
         "tool_name": tool,
         "tool_input": input,
     });
+    if !matches!(tool.as_str(), "Bash" | "Edit" | "Write") {
+        payload["_retry_key"] = json!(crate::normalize::input_key(&call.input));
+    }
     if let Some(agent) = agent {
         payload["agent_id"] = json!(agent);
-        payload["prompt_id"] = Value::Null;
     }
     payload
 }
@@ -784,6 +801,47 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(remote.tool, "mcp__a_server__get");
         assert!(remote.input_summary.is_none());
+        assert!(remote.retry_key.is_some());
+    }
+
+    #[test]
+    fn unindexed_prompts_are_separate_and_file_only_arguments_have_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sample(dir.path());
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut at = 1794212750;
+        for id in ["one", "two"] {
+            for text in ["try ", "again"] {
+                let row = update(
+                    at,
+                    json!({"sessionUpdate":"user_message_chunk","content":{"text":text}}),
+                );
+                writeln!(f, "{row}").unwrap();
+            }
+            at += 1;
+            let row = update(
+                at,
+                json!({"sessionUpdate":"tool_call","title":"use_tool","toolCallId":id,
+                "rawInput":{"tool_name":"a_server__get","tool_input_file":"args"},"status":"failed"}),
+            );
+            writeln!(f, "{row}").unwrap();
+            at += 1;
+        }
+        let (events, facts) = session(&path, &[]).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), GROK).unwrap();
+        let calls: Vec<_> = s
+            .tool_calls
+            .iter()
+            .filter(|c| c.tool == "mcp__a_server__get")
+            .collect();
+        assert_eq!(calls.len(), 2);
+        assert_ne!(calls[0].prompt_id.as_deref(), Some("p0"));
+        assert_ne!(calls[0].prompt_id, calls[1].prompt_id);
+        for call in calls {
+            assert!(call.retry_key.is_none());
+            assert!(call.input_sha256.is_empty());
+        }
+        assert_eq!(s.prompts.last().unwrap().text.preview, "try again");
     }
 
     #[test]
@@ -859,6 +917,12 @@ pub(crate) mod tests {
             Some("/work/repo/a.rs")
         );
         assert_eq!(s.tool_calls[1].duration_ms, Some(2000));
+        assert_eq!(s.tool_calls[1].retry_key, None);
+        assert_eq!(s.tool_calls[2].retry_key, None);
+        assert_eq!(
+            s.tool_calls[3].retry_key,
+            crate::normalize::command_key("false")
+        );
         assert_eq!(s.tool_calls[3].input_summary.as_deref(), Some("false"));
         assert_eq!(s.tool_calls[3].error.as_deref(), Some("Exit code 1"));
 
@@ -1055,6 +1119,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn subagent_prompt_chunks_keep_their_turn_with_or_without_an_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, child) = reviewed(dir.path());
+        let mut f = fs::OpenOptions::new().append(true).open(&child).unwrap();
+        for (i, event) in [
+            json!({"sessionUpdate":"user_message_chunk","_meta":{"promptIndex":1}}),
+            json!({"sessionUpdate":"user_message_chunk"}),
+            tool("k2", "read_file"),
+            json!({"sessionUpdate":"user_message_chunk"}),
+            tool("k3", "read_file"),
+            tool("k4", "read_file"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writeln!(f, "{}", update(1_794_213_000 + i as i64, event)).unwrap();
+        }
+        let (events, facts) = session(&parent, &[child]).unwrap();
+        let s = crate::normalize::from_events(&events, facts.as_ref(), GROK).unwrap();
+        let turn = |id| {
+            s.tool_calls
+                .iter()
+                .find(|call| call.tool_use_id == id)
+                .unwrap()
+                .prompt_id
+                .as_deref()
+        };
+        assert_eq!(turn("k2"), Some("subagent-p1"));
+        assert!(turn("k3").is_some());
+        assert_ne!(turn("k2"), turn("k3"));
+        assert_eq!(turn("k3"), turn("k4"));
+    }
+
+    #[test]
     fn a_subagent_is_read_into_the_session_that_started_it() {
         let dir = tempfile::tempdir().unwrap();
         let (parent, child) = reviewed(dir.path());
@@ -1074,6 +1172,7 @@ pub(crate) mod tests {
             .map(|c| (c.tool.as_str(), c.agent_id.as_deref()))
             .collect();
         assert_eq!(calls, [("spawn_subagent", None), ("Read", Some("r1"))]);
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("subagent-p0"));
         assert_eq!(s.files[0].reads, 1);
 
         let sub = &s.subagents[0];

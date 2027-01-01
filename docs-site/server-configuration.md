@@ -96,6 +96,11 @@ usage across imports. Changing it changes the labels on the next import. Without
 recognized MCP calls get the label `mcp` and stay off the MCP page. Cursor's `MCP:tool`
 calls without a server also get this label.
 
+The same key keys each tool call's retry key again (and, for a session uploaded before retry
+keys, the input hash counted in its place), so the demo counts the retries the first
+organisation counted without holding the hashes it holds. Without a valid key, the demo's
+calls have no retry key and its sessions show no retry counts.
+
 **Check ordinary tool names before sharing a demo.** When OpenCode's configuration is
 missing or no server matches, Sessionly treats a name such as `db_get` as an ordinary tool.
 The demo keeps that name verbatim, so it can reveal the service used.
@@ -107,11 +112,12 @@ nothing else:
   agent and its models, token counts and cost, how each prompt and tool call ended and the
   name of the tool, what a model said each shell command was doing (the
   [activities' names](command-activity.md), how sure it was and the published model's name,
-  never the command), whether it ran in the cloud and, for one that did, on which branch, the files it read or
+  never the command), which calls repeated an earlier call's input (by a key of the demo's
+  own, with `SESSIONLY_HASH_KEY`), whether it ran in the cloud and, for one that did, on which branch, the files it read or
   changed that are known to be in the repository (see below), and the hashes of the lines it
   added to them.
 - **Left out:** every prompt (its text, its length and its hash), the title, what a tool was
-  given and what it said went wrong, the original names of recognized MCP calls, what a subagent
+  given (its preview, its input hash and its retry key) and what it said went wrong, the original names of recognized MCP calls, what a subagent
   was asked to do and its type, the cloud platform's id of the
   session, the working directory and where the clone is, the branch of a session on the
   person's machine, the name of a worktree's folder, and every path that is outside the

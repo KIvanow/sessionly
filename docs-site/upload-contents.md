@@ -103,8 +103,23 @@ Before a record leaves the machine:
 
 | Level | What is sent |
 |---|---|
-| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count, and the file and line each finding points at), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (under the home directory only, as `~/…`) and repository folder (as `~/…` under the home directory, by its last name elsewhere, with a short hash of its path when it has no remote; both as they are for a cloud session), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles, and no content hashes. |
-| `previews` | The above, plus the 200-character previews and the hashes. A preview can contain anything you typed or ran, including secrets. |
+| `metadata` (default) | Counts, sizes, timings, tool names and skill names, statuses, review runs (command, effort, pull request number, where it ran, subagents, cost, findings count, and the file and line each finding points at), relative file paths, models, tokens, cost (for Claude Code also by branch, and for Claude Code and Codex by day), rewrite figures, later-commit counts (reverts, fixes, rework), git user, remote and branch, the working directory (under the home directory only, as `~/…`) and repository folder (as `~/…` under the home directory, by its last name elsewhere, with a short hash of its path when it has no remote; both as they are for a cloud session), the agent's version and how it was started, its permission modes, and the paths of the repository's instruction files it loaded (`CLAUDE.md`, rules). **No text** from prompts, commands, search patterns, URLs, errors or titles. Includes tool call retry keys (below). |
+| `previews` | The above, plus the 200-character previews, prompt hashes and `input_sha256` for tool calls. A preview can contain anything you typed or ran, including secrets. |
+
+**Retry keys** are sent at both levels. To count [retries](dashboard.md#retries),
+the collector adds a `retry_key` to each tool call where it can distinguish attempts.
+This is the SHA-256 hash in hexadecimal of the exact command text for a shell call,
+or of the full JSON input for another tool. When Codex records a script inside
+a shell argument list such as `["bash", "-lc", "make"]`, the collector hashes
+the exact script text (`make`). For other argument lists the collector hashes
+the list as JSON to keep argument boundaries.
+
+Codex and OpenCode can record one patch as several file edits. They share the
+whole input hash. Each file edit is kept, and only the first can count as a
+retry of the patch. Grok file edits and MCP calls with only an arguments file
+have no key. Cursor calls have no key either: Sessionly does not count Cursor's retries. A key adds no command or input text. Equal inputs give equal hashes, and someone with
+the hash can check a guess such as a short or common command. Older servers
+ignore this optional field when computing figures.
 
 **What a shell command was doing** (`explore`, `test`, `git`…), where [a model on the
 machine](command-activity.md) said, is sent at both levels: the names of the activities, how

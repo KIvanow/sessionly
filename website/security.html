@@ -63,7 +63,7 @@
       <section class="legal">
         <div class="wrap">
           <h1>Security</h1>
-          <p class="meta">Last updated 21 November 2026</p>
+          <p class="meta">Last updated 1 January 2027</p>
 
           <div class="summary">
             <h2>In short</h2>
@@ -227,9 +227,12 @@
               agent's version, its permission modes and the paths of its instruction files, and
               what a model said each shell command was doing (activity names, how sure it was and
               the model's name; not the command). It
-              sends no text from prompts, commands, search patterns, URLs, errors or titles, and
-              no content hashes. <code>previews</code>, which you switch on yourself, adds the
-              200-character previews and the hashes.
+              sends no text from prompts, commands, search patterns, URLs, errors or titles.
+              To count retries, it includes a SHA-256 hash of each shell command or other tool
+              input where available. A short or common command can be guessed and checked
+              against its hash. <code>previews</code>, which you switch on yourself, adds the
+              200-character previews, prompt hashes and the <code>input_sha256</code> field.
+              For non-shell tools this field can match the retry key already sent with metadata.
             </li>
             <li>
               <strong>Line hashes are a separate switch</strong>, off by default. When on, the
@@ -507,8 +510,10 @@
             <li>
               <strong>Paths and hashes still say something.</strong> A relative path names files
               in your repository. A line hash is 64 bits of a SHA-256: it does not give the line
-              back, but a short or common line can be guessed and checked against it. Treat line
-              hashes as you would the names of your files.
+              back, but a short or common line can be guessed and checked against it. The retry key
+              sent with every tool call by default is a whole SHA-256 of the shell command or
+              other tool input, and a short or common one can be guessed and checked the same
+              way. Treat line hashes and retry keys as you would the names of your files.
             </li>
             <li>
               <strong>A token is the whole key.</strong> Anyone holding an admin token can read

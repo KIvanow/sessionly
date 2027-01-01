@@ -372,7 +372,7 @@ export function App() {
 /** What each page is, said at its top. A single session names itself. */
 const HEADINGS: Record<string, { title: string; about: string }> = {
   "": { title: "Overview", about: "What the agents did, what it cost, and how much of what they wrote is still there." },
-  sessions: { title: "Sessions", about: "Every session that was uploaded, newest first." },
+  sessions: { title: "Sessions", about: "Browse by date or select Retries to see the most unchanged retries first." },
   versions: { title: "Agent versions", about: "Which agent and which version each person and machine runs, and who is behind." },
   mcp: { title: "MCP", about: "Calls to MCP servers and their tools, including calls by subagents." },
   compare: { title: "Compare", about: "Agents side by side, with the sample size next to every number." },

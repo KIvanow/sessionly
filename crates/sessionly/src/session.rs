@@ -348,6 +348,14 @@ pub struct ToolCall {
     pub file_path: Option<String>,
     /// SHA-256 of the full tool input (JSON), hex.
     pub input_sha256: String,
+    /// SHA-256 of the exact shell command, or of the whole input (JSON)
+    /// for other tools. Kept at every content level. Absent where attempts
+    /// cannot be told apart, including Grok's file edits, and for Cursor,
+    /// whose retries are not counted. A demo copy holds an HMAC of it
+    /// keyed by the server's SESSIONLY_HASH_KEY instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = "^[a-f0-9]{64}$"))]
+    pub retry_key: Option<String>,
     /// Short human-readable summary of the input: the command, pattern, URL
     /// or description, depending on the tool.
     pub input_summary: Option<String>,
@@ -592,10 +600,9 @@ pub enum Content {
     /// Previews kept (the first 200 characters of prompts, shell commands,
     /// search patterns, URLs and error output). Paths are made relative.
     Previews,
-    /// No text from prompts, commands or output at all: counts, sizes,
-    /// timings, tool names and relative file paths only. (A cloud session
-    /// whose environment asks for it sends its shell commands whole all the
-    /// same, apart from the content level: `command` on a tool call.)
+    /// Counts, sizes, timings, tool names, relative file paths and retry
+    /// keys. Prompt, command and output text is omitted. A cloud session
+    /// can separately opt in to sending whole shell commands (`command`).
     Metadata,
 }
 

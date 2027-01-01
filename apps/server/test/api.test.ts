@@ -1121,12 +1121,16 @@ test("checkpoints a server from before them kept in the payload are summed after
   // Up to the server before checkpoints were measured on the repository's files alone.
   const then = await openDb(url, { migrations: migrationAt("UPDATE sessions SET checkpoints = '{}'::jsonb, paths_checked = NULL") });
   try {
+    // This historical snapshot predates the retry columns read by today's
+    // summary. Leave them pending while checking the old checkpoints.
+    await then.query("ALTER TABLE sessions ADD COLUMN unchanged_retries integer, ADD COLUMN retry_calls integer, ADD COLUMN retry_reasons jsonb");
     const upgraded = createApp(then, {});
     const token = await tokenFor(then, { email: "boss@example.com", role: "admin" });
     const response = await upgraded.request("/api/v1/summary?by=tool", { headers: auth(token) });
     const total = ((await response.json()) as any).total;
     assert.deepEqual(total.kept_7d, { lines_added: 20, lines_surviving: 15, sessions_reached: 1, sessions_total: 4 });
     assert.deepEqual(total.kept_30d, { lines_added: 20, lines_surviving: 12, sessions_reached: 1, sessions_total: 4 });
+    await then.query("ALTER TABLE sessions DROP COLUMN unchanged_retries, DROP COLUMN retry_calls, DROP COLUMN retry_reasons");
     const [row] = await then.query<{ checkpoints: any }>(`SELECT checkpoints FROM sessions WHERE session_id = 'with'`);
     const kept = typeof row!.checkpoints === "string" ? JSON.parse(row!.checkpoints) : row!.checkpoints;
     assert.deepEqual(Object.keys(kept).sort(), ["30d", "7d"]);

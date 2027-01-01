@@ -1342,7 +1342,7 @@ fn patch_lines(patch: &str) -> Vec<Vec<String>> {
 pub struct Captured {
     pub changes: HashMap<String, Value>,
     pub fallback_starts: Vec<Value>,
-    completed_at: HashMap<String, chrono::DateTime<chrono::FixedOffset>>,
+    pub(crate) completed_at: HashMap<String, chrono::DateTime<chrono::FixedOffset>>,
     pub missing: HashSet<String>,
     pub coverage: Option<crate::session::ShellCapture>,
 }
@@ -1380,10 +1380,9 @@ pub fn seen_in<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Captured {
                     }
                     Some("PostToolUse" | "PostToolUseFailure") => {
                         ends.insert(id.to_owned());
-                        if record["changes"].is_array() {
-                            if let Some(at) = event_time(&record) {
-                                completed_at.insert(id.to_owned(), at);
-                            }
+                        // A cached diff can survive an end with no changes of its own.
+                        if let Some(at) = event_time(&record) {
+                            completed_at.insert(id.to_owned(), at);
                         }
                     }
                     _ => {}
@@ -1456,8 +1455,8 @@ fn event_time(event: &Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
 }
 
 impl Captured {
-    /// Only line accounting needs the actual completion order. Leave tool
-    /// identity, status and start time as reported by the rollout.
+    /// Replay lines in completion order. Leave tool identity, status and
+    /// start time as reported by the rollout.
     pub fn order_for_rewrite(&self, events: &mut [Value]) {
         let completion = |event: &Value| {
             if event["hook"] != "PreToolUse" || event["recovered_edit"] != true {
@@ -3767,7 +3766,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("calls.jsonl");
         let event = |id: &str, hook: &str, second: u8| json!({"hook":hook,"received_at":format!("2026-11-10T00:00:0{second}Z"),"payload":{"tool_name":"Bash","tool_use_id":id}});
-        let start = event("a", "PreToolUse", 1);
+        let mut start = event("a", "PreToolUse", 1);
+        start["payload"]["session_id"] = json!("s");
         let mut remove = event("b", "PostToolUse", 2);
         remove["changes"] =
             json!([{"path":"file","status":"M","lines":["-a substantial piece of text"]}]);
@@ -3776,6 +3776,15 @@ mod tests {
             json!([{"path":"file","status":"M","lines":["+a substantial piece of text"]}]);
         fs::write(&path, format!("{start}\n{remove}\n{add}\n")).unwrap();
         let captured = seen_in([&path].into_iter());
+        let rollout = dir.path().join("import.jsonl");
+        fs::write(&rollout, start.to_string()).unwrap();
+        let built = crate::normalize::build_with(&rollout, dir.path(), "codex", &captured)
+            .unwrap()
+            .unwrap();
+        let call = &built.session.tool_calls[0];
+        assert_eq!(call.duration_ms, Some(2_000));
+        assert_eq!(call.status, crate::session::ToolStatus::NoResult);
+        assert_eq!(call.lines_added, 1);
         let mut events = vec![start, remove];
         add_seen(&mut events, &captured.changes);
         captured.order_for_rewrite(&mut events);
@@ -3845,11 +3854,11 @@ mod tests {
         assert!(seen_in([&path].into_iter()).changes.contains_key("a"));
         let mut end = a.clone();
         end["hook"] = json!("PostToolUse");
+        end["received_at"] = json!("2026-11-10T00:00:04Z");
         crate::capture::append(&path, format!("{end}\n").as_bytes()).unwrap();
-        assert!(
-            seen_in([&path].into_iter()).changes.contains_key("a"),
-            "lost sidecar"
-        );
+        let seen = seen_in([&path].into_iter());
+        assert!(seen.changes.contains_key("a"), "lost sidecar");
+        assert_eq!(seen.completed_at["a"], event_time(&end).unwrap());
     }
     #[test]
     fn a_script_writing_a_different_path_does_not_match() {
