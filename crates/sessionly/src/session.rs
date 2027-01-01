@@ -350,7 +350,9 @@ pub struct ToolCall {
     pub input_sha256: String,
     /// SHA-256 of the exact shell command, or of the whole input (JSON)
     /// for other tools. Kept at every content level. Absent where attempts
-    /// cannot be told apart, including Grok's file edits.
+    /// cannot be told apart, including Grok's file edits, and for Cursor,
+    /// whose retries are not counted. A demo copy holds an HMAC of it
+    /// keyed by the server's SESSIONLY_HASH_KEY instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = "^[a-f0-9]{64}$"))]
     pub retry_key: Option<String>,

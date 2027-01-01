@@ -22,7 +22,11 @@ function NotCompletedHead() {
   );
 }
 
-function Retried({ counts }: { counts?: RetryCounts }) {
+// A counted session's tool with no call to check (only stand-ins for
+// changes, or calls that never finished) has no row of its own.
+const NOTHING: RetryCounts = { unchanged: null, after_change: null, calls: 0, reasons: [] };
+
+function Retried({ counts }: { counts?: RetryCounts | null }) {
   const why = retryReason(counts?.reasons);
   return (
     <td className="num" title={why || undefined}>
@@ -356,7 +360,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                     <th scope="row">{row.tool}</th>
                     <td className="num">{count(row.calls)}</td>
                     <td className="num">{count(row.failed)}</td>
-                    <Retried counts={retries?.by_tool[row.tool]} />
+                    <Retried counts={retries && (retries.by_tool[row.tool] ?? NOTHING)} />
                     <td className="num">{count(row.unfinished)}</td>
                     <td className="num">{duration(row.ms)}</td>
                   </tr>
@@ -395,7 +399,7 @@ export function SessionView({ token, address, onSignOut }: { token: string; addr
                       <th scope="row">{row.activity}</th>
                       <td className="num">{count(row.commands)}</td>
                       <td className="num">{count(row.failed)}</td>
-                      <Retried counts={retries?.by_activity[row.activity]} />
+                      <Retried counts={retries && (retries.by_activity[row.activity] ?? NOTHING)} />
                       <td className="num">{duration(row.ms)}</td>
                     </tr>
                   ))}

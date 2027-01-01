@@ -1208,6 +1208,8 @@ mod tests {
                 ("MCP:move", ToolStatus::NoResult, None, Some("p1")),
             ]
         );
+        // Cursor's retries are not counted, whatever a hook reported.
+        assert!(s.tool_calls.iter().all(|c| c.retry_key.is_none()));
         assert_eq!(s.models, ["claude-opus-5-5"]);
         assert_eq!(s.agent_version.as_deref(), Some("3.27.22"));
         assert_eq!(s.cost.unwrap().total_usd, 4.0);

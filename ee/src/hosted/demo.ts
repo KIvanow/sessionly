@@ -39,6 +39,7 @@ import {
   rematchPulls,
   RemovedPerson,
   reportedPaths,
+  retryInput,
   storeUpload,
   type OrgDb,
   type Principal,
@@ -297,7 +298,8 @@ function toolOf(tool: string | undefined, key?: string): string | undefined {
 }
 
 // Which calls repeat one input, so that retries count as they did where the session came from: keyed again, so
-// that without SESSIONLY_HASH_KEY nobody can check a guess of a command against it. None without the key.
+// that without SESSIONLY_HASH_KEY nobody can check a guess of a command against it. None without the key. An older
+// upload's input hash stands in where it has no retry key, as it does there (`retryInput`).
 const retryKeyOf = (retryKey: string | null | undefined, key?: string): string | null =>
   retryKey && key ? createHmac("sha256", key).update(JSON.stringify(["demo-retry", retryKey])).digest("hex") : null;
 
@@ -368,7 +370,7 @@ export function shown(upload: Upload, rules: Rules, key?: string): Upload {
         prompt_id: t.prompt_id,
         agent_id: t.agent_id,
         tool: toolOf(t.tool, key),
-        retry_key: retryKeyOf(t.retry_key, key),
+        retry_key: retryKeyOf(retryInput(t), key),
         // A team's own skill is named by it; a review's is one of a known few, and a plugin's name for it is left out.
         skill: reviewSkill(t.skill),
         model: t.model,

@@ -91,8 +91,12 @@ test("calls without an outcome neither open, count in, nor close a retry chain",
     // Nor in the calls a rate is taken over, which they could only lower.
     const counted = countRetries("codex", [failed, call(status), call(status), ok]);
     assert.deepEqual([counted.calls, counted.by_tool.Bash!.calls, counted.reasons], [2, 2, []]);
-    const none = countRetries("codex", [call(status)]);
-    assert.deepEqual([none.unchanged, none.calls, none.reasons], [0, 0, []]);
+    // Nor as a call that could not be checked.
+    for (const unsettled of [call(status), call(status, { retry_key: undefined }), call(status, { prompt_id: undefined })]) {
+      const none = countRetries("codex", [unsettled]);
+      assert.deepEqual([none.unchanged, none.after_change, none.calls, none.reasons], [null, null, 0, []]);
+      assert.equal(none.by_tool.Bash, undefined);
+    }
   }
 });
 

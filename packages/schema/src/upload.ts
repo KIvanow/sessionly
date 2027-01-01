@@ -409,7 +409,9 @@ export interface ToolCall {
   /**
    * SHA-256 of the exact shell command, or of the whole input (JSON)
    * for other tools. Kept at every content level. Absent where attempts
-   * cannot be told apart, including Grok's file edits.
+   * cannot be told apart, including Grok's file edits, and for Cursor,
+   * whose retries are not counted. A demo copy holds an HMAC of it
+   * keyed by the server's SESSIONLY_HASH_KEY instead.
    */
   retry_key?: string | null;
   /**

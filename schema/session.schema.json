@@ -912,7 +912,7 @@
           "default": ""
         },
         "retry_key": {
-          "description": "SHA-256 of the exact shell command, or of the whole input (JSON)\nfor other tools. Kept at every content level. Absent where attempts\ncannot be told apart, including Grok's file edits.",
+          "description": "SHA-256 of the exact shell command, or of the whole input (JSON)\nfor other tools. Kept at every content level. Absent where attempts\ncannot be told apart, including Grok's file edits, and for Cursor,\nwhose retries are not counted. A demo copy holds an HMAC of it\nkeyed by the server's SESSIONLY_HASH_KEY instead.",
           "type": [
             "string",
             "null"

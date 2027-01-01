@@ -354,8 +354,14 @@ pub(crate) fn assemble(
             }
             "UserPromptSubmit" => {
                 if source == crate::paths::CLAUDE_CODE && s.captured_by == CapturedBy::Hooks {
-                    active_claude_prompt =
-                        p["prompt_id"].as_str().filter(|id| !id.is_empty()).zip(at);
+                    // A submit can carry the id of a turn that already
+                    // stopped. The work after it is not that turn's.
+                    active_claude_prompt = p["prompt_id"]
+                        .as_str()
+                        .filter(|id| {
+                            !id.is_empty() && !stops.iter().any(|(stopped, _)| stopped == id)
+                        })
+                        .zip(at);
                 }
                 if let Some(id) = turn_of(p) {
                     cut.remove(&id);
@@ -519,6 +525,7 @@ pub(crate) fn assemble(
             if let Some(&i) = p["tool_use_id"].as_str().and_then(|id| tool_ix.get(id)) {
                 let call = &mut s.tool_calls[i];
                 if s.captured_by == CapturedBy::Hooks
+                    && source != crate::paths::CURSOR
                     && crate::activity::SHELL.contains(&call.tool.as_str())
                 {
                     if let Some(command) = crate::activity::completed_command(record) {
@@ -1743,6 +1750,29 @@ mod tests {
             .map(|c| c.prompt_id.as_deref().unwrap())
             .collect();
         assert_eq!(turns, ["p1", "p1", "n2", "p1", "p2"]);
+    }
+
+    #[test]
+    fn a_submit_under_a_stopped_turns_id_does_not_take_in_the_next_turn() {
+        let run = |t, id, prompt| {
+            tool(
+                t,
+                "PreToolUse",
+                id,
+                "Bash",
+                json!({"command":"make"}),
+                json!({"prompt_id":prompt}),
+            )
+        };
+        let events = [
+            event(1, "UserPromptSubmit", json!({"prompt_id":"p1"})),
+            run(2, "a", "p1"),
+            event(3, "Stop", json!({"prompt_id":"p1"})),
+            event(4, "UserPromptSubmit", json!({"prompt_id":"p1"})),
+            run(5, "b", "p2"),
+        ];
+        let s = from_events(&events, None, "claude-code").unwrap();
+        assert_eq!(s.tool_calls[1].prompt_id.as_deref(), Some("p2"));
     }
 
     #[test]

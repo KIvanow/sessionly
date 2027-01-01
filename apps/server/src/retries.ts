@@ -7,13 +7,19 @@ const NULL_INPUT = createHash("sha256").update("null").digest("hex");
 const shell = (tool: string) => tool === "Bash" || tool === "Shell";
 const empty = (): RetryCounts => ({ unchanged: null, after_change: null, calls: 0, reasons: [] });
 
-function identity(source: string, call: ToolCall, tool: string): { key: string } | { reason: RetryReason } {
-  if (source === "cursor") return { reason: "cursor" };
-  if (source === "grok" && WRITES.has(tool)) return { reason: "grok_edit" };
+/** What a call is matched by to find a retry, if anything. */
+export function retryInput(call: ToolCall, tool = call.tool ?? "?"): string | undefined {
   // Older uploads may have an input hash, but for a shell that includes
   // descriptions and timeouts. Never substitute it or a command preview.
   const key = call.retry_key || (!shell(tool) && call.input_sha256 !== NULL_INPUT && call.input_sha256);
-  if (!key || typeof key !== "string") return { reason: shell(tool) ? "missing_command_key" : "missing_input" };
+  return key && typeof key === "string" ? key : undefined;
+}
+
+function identity(source: string, call: ToolCall, tool: string): { key: string } | { reason: RetryReason } {
+  if (source === "cursor") return { reason: "cursor" };
+  if (source === "grok" && WRITES.has(tool)) return { reason: "grok_edit" };
+  const key = retryInput(call, tool);
+  if (!key) return { reason: shell(tool) ? "missing_command_key" : "missing_input" };
   if (typeof call.prompt_id !== "string" || !call.prompt_id) return { reason: "missing_turn" };
   return { key };
 }
@@ -95,7 +101,9 @@ export function countRetries(source: string, calls: readonly ToolCall[] = []): S
       if (chain && call.status === "failed") failed.set(chain, changes);
       continue;
     }
-    if (extra.has(call) || standIn(source, call)) continue;
+    // A denied, interrupted or unfinished call can never be a retry, so it
+    // is no call to check (its file changes still count when it finishes).
+    if (extra.has(call) || standIn(source, call) || !completed) continue;
     const rows = [total, bucket(tools, tool)];
     const labels = call.activity?.labels;
     if (shell(tool) && Array.isArray(labels)) {
@@ -109,9 +117,6 @@ export function countRetries(source: string, calls: readonly ToolCall[] = []): S
     for (const row of rows) {
       row.unchanged ??= 0;
       row.after_change ??= 0;
-      // A denied, interrupted or unfinished call can never be a retry, so
-      // it stays out of the calls a rate is taken over.
-      if (!completed) continue;
       row.calls++;
       if (previous !== undefined) {
         if (previous === changes) row.unchanged++;

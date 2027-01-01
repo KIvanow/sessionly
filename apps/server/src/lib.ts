@@ -32,6 +32,7 @@ export { chargeAgain, holdPull, holdPullSessions, IN_WORKTREE, iso, rematchPulls
 export { accountsFrom as coreAccountsFrom, COUNTS, HASH_KEY_LENGTH, hashKeyOf, reason, runJobs, runServer, unheeded, type Job, type OrgScope, type RunOptions } from "./run.ts";
 export { KEPT, mergeCiOf } from "./ci.ts";
 export { outcomesOf } from "./outcomes.ts";
+export { retryInput } from "./retries.ts";
 export { Conflict, forgetLines, RemovedPerson, storeUpload } from "./sessions.ts";
 export { globalSetup, globalTeardown, testDb, testDbUrl } from "./testing.ts";
 export { addUser, emailFrom, newUserId, UserProblem, type UserInfo } from "./users.ts";

@@ -510,8 +510,10 @@
             <li>
               <strong>Paths and hashes still say something.</strong> A relative path names files
               in your repository. A line hash is 64 bits of a SHA-256: it does not give the line
-              back, but a short or common line can be guessed and checked against it. Treat line
-              hashes as you would the names of your files.
+              back, but a short or common line can be guessed and checked against it. The retry key
+              sent with every tool call by default is a whole SHA-256 of the shell command or
+              other tool input, and a short or common one can be guessed and checked the same
+              way. Treat line hashes and retry keys as you would the names of your files.
             </li>
             <li>
               <strong>A token is the whole key.</strong> Anyone holding an admin token can read

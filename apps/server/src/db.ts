@@ -1342,6 +1342,10 @@ const MIGRATIONS: string[] = [
    END $f$`,
   `CREATE TRIGGER sessions_retry_counts BEFORE UPDATE OF payload ON sessions
    FOR EACH ROW EXECUTE FUNCTION sessions_retry_counts()`,
+  // Those waiting to be counted, in the order they are read in: the hourly
+  // pass finds them without going through the rest. Built while every row
+  // is waiting, so uploads wait for it once, on upgrade.
+  `CREATE INDEX sessions_retries_pending ON sessions (org_id, machine_id, source, session_id) WHERE retry_calls IS NULL`,
 ];
 
 /**
@@ -1729,11 +1733,11 @@ function rolesRace(err: unknown): boolean {
 }
 
 /**
- * Walk the existing primary key in batches. Building an index of all pending
- * rows in the migration would hold up uploads for the whole initial scan.
- * Read one session's calls at a time outside any transaction. Only lock the
- * unchanged row (same xmin) for the final update. A concurrent upload wins,
- * and a row still pending after a race will be tried on the next pass.
+ * Walk the sessions waiting to be counted in key order, in batches, by
+ * their index (`sessions_retries_pending`). Read one session's calls at a
+ * time outside any transaction. Only lock the unchanged row (same xmin)
+ * for the final update. A concurrent upload wins, and a row still pending
+ * after a race will be tried on the next pass.
  */
 export async function readRetries(db: Db, atOnce = 100): Promise<{ read: number; failed: number }> {
   let read = 0;

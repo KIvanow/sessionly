@@ -138,7 +138,13 @@ function Row({ s, reviews }: { s: SessionRow; reviews: boolean }) {
         {s.unchanged_retries == null ? "–" : count(s.unchanged_retries)}
         {reason && (
           <span className="under retry-reason">
-            {s.unchanged_retries == null ? "Unknown" : "Partial"}
+            {s.retry_reasons == null
+              ? "Pending"
+              : s.retry_reasons.includes("no_calls")
+                ? "No calls"
+                : s.unchanged_retries == null
+                  ? "Unknown"
+                  : "Partial"}
             <span className="sr-only">. {reason}</span>
           </span>
         )}
