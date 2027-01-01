@@ -106,8 +106,11 @@ pub fn build_with(
     }
     // Cursor's hooks never say what a chat is called; its editor knows.
     if source == crate::paths::CURSOR && session.title.is_none() {
-        session.title = crate::paths::cursor_state_db()
-            .and_then(|db| crate::import_cursor::chat_name(&db, &session.session_id));
+        session.title = crate::import_cursor::chat_name_kept(
+            crate::paths::cursor_state_db().as_deref(),
+            &session.session_id,
+            &saved.with_extension("name"),
+        );
     }
     let runtime = crate::runtime::Seen::of(&events);
     add_local_context(&mut session, facts.as_ref(), runtime.as_ref());

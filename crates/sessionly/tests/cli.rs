@@ -3336,10 +3336,21 @@ fn a_cursor_chat_is_called_what_the_editor_names_it() {
         "Login page, second try",
         "a rename is a change"
     );
+    let again = stdout(sessionly(home.path()).arg("sync").output().unwrap());
+    assert!(
+        again.contains("0 updated, 1 unchanged"),
+        "a name already stored is no change: {again}"
+    );
     db.execute("DELETE FROM cursorDiskKV", []).unwrap();
     assert_eq!(
         title(&["sync", "--force"]),
         "Login page, second try",
         "kept once the chat is gone"
+    );
+    fs::remove_file(home.path().join("data/ledger.db")).unwrap();
+    assert_eq!(
+        title(&["sync"]),
+        "Login page, second try",
+        "and when the ledger is built again"
     );
 }

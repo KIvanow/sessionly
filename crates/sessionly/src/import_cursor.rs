@@ -67,6 +67,37 @@ pub fn chat_name(db: &Path, chat: &str) -> Option<String> {
     name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
 }
 
+/// What a chat is called: its name in Cursor's database where that has one,
+/// kept in `kept` each time it is read; else the name kept there before. A
+/// chat deleted in Cursor keeps its name, and so does its session when the
+/// ledger is rebuilt: the editor's database is the only other place it is.
+pub fn chat_name_kept(db: Option<&Path>, chat: &str, kept: &Path) -> Option<String> {
+    let Some(name) = db.and_then(|db| chat_name(db, chat)) else {
+        let before = fs::read_to_string(kept).ok()?;
+        return Some(before.trim().to_string()).filter(|n| !n.is_empty());
+    };
+    if fs::read_to_string(kept).ok().as_deref() != Some(name.as_str()) {
+        // A name not kept is read again next time, while Cursor has it.
+        let _ = keep(kept, &name);
+    }
+    Some(name)
+}
+
+fn keep(path: &Path, name: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        crate::paths::create_private_dir(dir)?;
+    }
+    let tmp = path.with_extension("name.tmp");
+    fs::write(&tmp, name)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Combined size of the files a session is imported from.
 pub fn session_bytes(transcript: &Path) -> u64 {
     std::iter::once(transcript.to_path_buf())

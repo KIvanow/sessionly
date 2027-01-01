@@ -51,7 +51,7 @@ The record holds metadata and short previews, not full content:
   |---|---|
   | Claude Code | The transcript: the name given with `/rename` or as the session started, else the one Claude Code gave it. The latest counts. Kept when the transcript is deleted. |
   | Codex | `session_index.jsonl` in Codex's folder: the thread's latest name. |
-  | Cursor | The editor's database (`User/globalStorage/state.vscdb` in Cursor's settings folder), read without writing to it: the chat's name. Only that one value is read. A rename there is picked up at the next sync, and a chat deleted there keeps the name it had. |
+  | Cursor | The editor's database (`User/globalStorage/state.vscdb` in Cursor's settings folder), read without writing to it: the chat's name. Only that one value is read. A rename there is picked up at the next sync. The name is kept under `transcript-facts/`, so a chat deleted there keeps the one it had, also when the ledger is built again. |
   | Grok | Its session summary: the generated title, else the summary itself. |
   | OpenCode | The session's title. |
 - Full prompts, file contents and successful command output stay in the raw capture.

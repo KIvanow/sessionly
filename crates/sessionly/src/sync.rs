@@ -472,27 +472,32 @@ impl Pass<'_> {
         found
     }
 
+    /// A Cursor chat called something else now than its stored session: Cursor
+    /// keeps names apart from the session's files, so a rename there changes
+    /// none of them.
+    fn renamed(&self, ledger: &Ledger, stem: &str) -> Result<bool> {
+        if self.dirs.source != crate::paths::CURSOR {
+            return Ok(false);
+        }
+        let now = crate::paths::cursor_state_db()
+            .and_then(|db| crate::import_cursor::chat_name(&db, stem));
+        Ok(now.is_some() && ledger.title(stem)? != now)
+    }
+
     /// Bring one session up to date. `subagent_raw` are the captures of
     /// subagents that are part of it.
     fn stem(&self, ledger: &mut Ledger, stem: &str, subagent_raw: &[PathBuf]) -> Result<Outcome> {
         let (raw, imported) = (self.raw.get(stem), self.imported.get(stem));
         let source_bytes =
             size(raw) + size(imported) + subagent_raw.iter().map(|p| size(Some(p))).sum::<u64>();
-        // What Cursor calls the chat now: it keeps that apart from the
-        // session's files, so a rename there changes none of them.
-        let cursor_name = (self.dirs.source == crate::paths::CURSOR)
-            .then(crate::paths::cursor_state_db)
-            .flatten()
-            .and_then(|db| crate::import_cursor::chat_name(&db, stem));
         if !self.force {
             if let Some(stored) = ledger.fingerprint(stem)? {
                 let transcript_bytes = self
                     .transcript_bytes(stored.transcript_path.as_deref().map(Path::new), imported);
-                let renamed = cursor_name.is_some() && ledger.title(stem)? != cursor_name;
                 if stored.built_with == self.built_with
                     && stored.raw_bytes == source_bytes
                     && stored.transcript_bytes == transcript_bytes
-                    && !renamed
+                    && !self.renamed(ledger, stem)?
                 {
                     return Ok(Outcome::Unchanged(stem.to_string()));
                 }
@@ -524,14 +529,6 @@ impl Pass<'_> {
                 // A ledger that cannot be read ends the sync, as one that cannot be
                 // written does: nothing is rebuilt without the answers it holds.
                 let before = ledger.kept(&built.session.session_id)?;
-                // A chat deleted in Cursor keeps the name it had: nothing else
-                // holds it.
-                if self.dirs.source == crate::paths::CURSOR && built.session.title.is_none() {
-                    built.session.title = before
-                        .as_ref()
-                        .and_then(|kept| kept.session.as_ref())
-                        .and_then(|s| s.title.clone());
-                }
                 self.namer.borrow_mut().name(
                     &mut built.session,
                     &built.commands,
